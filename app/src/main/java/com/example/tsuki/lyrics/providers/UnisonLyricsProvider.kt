@@ -15,7 +15,7 @@ object UnisonLyricsProvider : LyricsProvider {
 
     override val name: String = "Unison"
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()

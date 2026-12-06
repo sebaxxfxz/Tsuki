@@ -25,6 +25,7 @@ fun PlayerScreen(
     onDismiss: () -> Unit,
     onMinimizeToPip: () -> Unit = onDismiss,
     onEnterSystemPip: () -> Unit = {},
+    attachVideoSurface: Boolean = true,
     modifier: Modifier = Modifier,
     videoMode: Boolean = isVideoMode
 ) {
@@ -41,6 +42,7 @@ fun PlayerScreen(
             onDismiss = onDismiss,
             onMinimizeToPip = onMinimizeToPip,
             onEnterSystemPip = onEnterSystemPip,
+            attachVideoSurface = attachVideoSurface,
             modifier = modifier
         )
     }

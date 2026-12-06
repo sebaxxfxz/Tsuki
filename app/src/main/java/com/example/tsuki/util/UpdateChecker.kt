@@ -21,9 +21,22 @@ data class UpdateInfo(
 
 object UpdateChecker {
     private const val API = "https://api.github.com/repos/sebaxxfxz/TSuki/releases/latest"
+    private const val PREFS_NAME = "tsuki_update_prefs"
+    private const val KEY_LAST_CHECK_MS = "last_update_check_ms"
+    private const val CHECK_INTERVAL_MS = 24L * 60L * 60_000L
 
-    suspend fun checkForUpdates(context: Context): Result<UpdateInfo> = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdates(context: Context, force: Boolean = false): Result<UpdateInfo> = withContext(Dispatchers.IO) {
         try {
+            if (!force && com.example.tsuki.network.AudioQualityPolicy.isActive()) {
+                return@withContext Result.failure(Exception("Skipped in data saver"))
+            }
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val lastCheck = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
+            if (!force && lastCheck > 0L && now - lastCheck < CHECK_INTERVAL_MS) {
+                return@withContext Result.failure(Exception("Throttled"))
+            }
+            prefs.edit().putLong(KEY_LAST_CHECK_MS, now).apply()
             val current = try {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
             } catch (_: Exception) { "1.0" }

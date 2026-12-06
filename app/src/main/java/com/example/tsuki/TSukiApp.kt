@@ -32,13 +32,21 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.tsuki.util.AppForegroundState.register(this)
+        com.example.tsuki.crash.CrashRecorder.install(this)
         createNotificationChannels()
         com.example.tsuki.ui.player.canvas.CanvasDiskCache.init(this)
         MainScope().launch(Dispatchers.IO) {
             runCatching {
+                val playerPrefs = com.example.tsuki.data.local.PlayerPreferences(this@TSukiApp)
+                val saver = playerPrefs.dataSaver.first()
+                val quality = playerPrefs.audioQuality.first()
+                com.example.tsuki.network.AudioQualityPolicy.setDataSaverActive(saver)
+                com.example.tsuki.network.AudioQualityPolicy.effectiveQuality =
+                    com.example.tsuki.network.AudioQualityPolicy.computeEffective(quality, saver, metered = false)
                 com.example.tsuki.playback.PlayerCacheProvider.persistSizeMb(
                     this@TSukiApp,
-                    com.example.tsuki.data.local.PlayerPreferences(this@TSukiApp).cacheSizeMb.first()
+                    playerPrefs.cacheSizeMb.first()
                 )
             }
         }
@@ -51,7 +59,7 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
         initTSukiBrain()
         MainScope().launch(Dispatchers.IO) {
             try {
-                val authManager = com.example.tsuki.auth.YouTubeAuthManager(this@TSukiApp)
+                val authManager = com.example.tsuki.auth.YouTubeAuthManager.getInstance(this@TSukiApp)
                 authManager.cookie.collect { cookie ->
                     NewPipeDownloader.getInstance(this@TSukiApp).sessionCookie = cookie
                     Log.d("TSukiApp", "NewPipe session cookie ${if (cookie.isNullOrBlank()) "cleared" else "applied (${cookie.length} chars)"}")
@@ -138,7 +146,7 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
     }
 
     private val imageHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.example.tsuki.network.SharedHttpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()

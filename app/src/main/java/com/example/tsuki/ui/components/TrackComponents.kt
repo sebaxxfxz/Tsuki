@@ -24,13 +24,15 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.ui.components.search.HighlightedText
 
 @Composable
 fun TrackListItem(
     track: MediaTrack,
     onClick: () -> Unit,
     onMoreClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    highlightQuery: String = ""
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val isDownloaded = remember(track.id) {
@@ -68,15 +70,17 @@ fun TrackListItem(
                         modifier = Modifier.size(15.dp)
                     )
                 }
-                Text(
+                HighlightedText(
                     text = track.title,
+                    query = highlightQuery,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
+            HighlightedText(
                 text = track.artist,
+                query = highlightQuery,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -150,21 +154,18 @@ fun TrackCard(
             )
         }
         if (showMenu && onPlayRadio != null) {
-            DropdownMenu(
-                expanded = showMenu,
-                onDismissRequest = { showMenu = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.pld_start_radio)) },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Radio, contentDescription = null)
-                    },
-                    onClick = {
-                        showMenu = false
-                        onPlayRadio.invoke()
-                    }
-                )
-            }
+            TsukiActionSheet(
+                title = track.title,
+                subtitle = track.artist,
+                actions = listOf(
+                    TsukiSheetAction(
+                        label = stringResource(R.string.pld_start_radio),
+                        icon = Icons.Rounded.Radio,
+                        onClick = onPlayRadio
+                    )
+                ),
+                onDismiss = { showMenu = false }
+            )
         }
     }
 }

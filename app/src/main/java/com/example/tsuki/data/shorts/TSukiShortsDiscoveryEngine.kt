@@ -19,6 +19,33 @@ class TSukiShortsDiscoveryEngine private constructor(private val context: Contex
         userSubs: Set<String> = emptySet(),
         topics: Set<String> = emptySet()
     ): List<MediaTrack> = withContext(Dispatchers.IO) {
+        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) {
+            val singleSource = if (userSubs.isNotEmpty()) {
+                val sem = kotlinx.coroutines.sync.Semaphore(2)
+                supervisorScope {
+                    userSubs.take(4).map { id ->
+                        async {
+                            sem.acquire()
+                            try {
+                                val clean = if (id.contains("|")) id.substringBefore("|") else id
+                                val vids = kotlinx.coroutines.withTimeoutOrNull(8000L) {
+                                    try { rssClient.fetchChannelVideos(clean) } catch (_: Exception) { emptyList() }
+                                } ?: emptyList()
+                                vids.filter { TSukiShortsClassifier.isShort(it) }.take(2)
+                            } finally {
+                                sem.release()
+                            }
+                        }
+                    }.awaitAll().flatten()
+                }
+            } else {
+                val topic = topics.firstOrNull()?.takeIf { it.isNotBlank() } ?: "shorts"
+                val query = if (topic.contains("shorts", ignoreCase = true)) topic else "$topic #shorts"
+                val res = try { extractor.searchVideos(query) } catch (_: Exception) { emptyList() }
+                res.filter { TSukiShortsClassifier.isShort(it) }.take(10)
+            }
+            return@withContext deduplicateByTitle(singleSource.distinctBy { it.id })
+        }
         supervisorScope {
             val rssDeferred = async {
                 if (userSubs.isEmpty()) return@async emptyList<MediaTrack>()

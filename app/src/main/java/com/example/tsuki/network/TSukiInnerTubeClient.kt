@@ -3,13 +3,24 @@ package com.example.tsuki.network
 import android.util.Log
 import kotlinx.coroutines.sync.withLock
 import androidx.compose.runtime.Immutable
+import com.example.tsuki.artist.ArtistBrowseOutcome
+import com.example.tsuki.artist.ArtistLoadResult
+import com.example.tsuki.artist.ArtistLoader
+import com.example.tsuki.artist.ArtistPage
+import com.example.tsuki.artist.ArtistRelease
+import com.example.tsuki.artist.ArtistReleaseClassifier
+import com.example.tsuki.artist.ArtistRemoteFetcher
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.domain.model.MediaType
+import com.example.tsuki.search.MusicSearchPage
+import com.example.tsuki.search.VideoSearchItem
+import com.example.tsuki.search.VideoSearchPage
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
@@ -25,7 +36,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -37,7 +50,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -93,6 +109,7 @@ data class TSukiFeedSection(
     val tracks: List<MediaTrack>
 )
 
+@Immutable
 @Serializable
 data class TSukiPlaylist(
     val id: String,
@@ -101,6 +118,7 @@ data class TSukiPlaylist(
     val thumbnailUrl: String? = null
 )
 
+@Immutable
 @Serializable
 data class MusicChip(
     val title: String,
@@ -108,11 +126,15 @@ data class MusicChip(
     val browseId: String? = null
 )
 
+@Immutable
 @Serializable
 data class MusicPersonalizedFeed(
     val sections: List<TSukiFeedSection> = emptyList(),
     val chips: List<MusicChip> = emptyList(),
-    val continuation: String? = null
+    val continuation: String? = null,
+    val communityPlaylists: List<TSukiPlaylist> = emptyList(),
+    val artists: List<MusicArtistItem> = emptyList(),
+    val albums: List<MusicAlbumItem> = emptyList()
 )
 
 sealed interface MusicSearchResult {
@@ -122,6 +144,8 @@ sealed interface MusicSearchResult {
     data class Playlist(val item: MusicPlaylistItem) : MusicSearchResult
 }
 
+@Immutable
+@Serializable
 data class MusicAlbumItem(
     val browseId: String,
     val title: String,
@@ -131,6 +155,8 @@ data class MusicAlbumItem(
     val trackCount: Int?
 )
 
+@Immutable
+@Serializable
 data class MusicArtistItem(
     val browseId: String,
     val name: String,
@@ -138,6 +164,7 @@ data class MusicArtistItem(
     val thumbnails: List<String>
 )
 
+@Immutable
 data class MusicPlaylistItem(
     val playlistId: String,
     val title: String,
@@ -146,19 +173,13 @@ data class MusicPlaylistItem(
     val thumbnails: List<String>
 )
 
+@Immutable
 data class AlbumDetail(
     val header: MusicAlbumItem,
     val tracks: List<MediaTrack>
 )
 
-data class ArtistDetail(
-    val name: String,
-    val topSongs: List<MediaTrack>,
-    val albums: List<MusicAlbumItem>,
-    val avatarUrl: String? = null,
-    val topSongsPlaylistId: String? = null
-)
-
+@Immutable
 @Serializable
 data class TSukiAccountChannel(
     val channelId: String,
@@ -166,12 +187,24 @@ data class TSukiAccountChannel(
     val avatarUrl: String = ""
 )
 
+@Immutable
+@Serializable
+data class YouTubeFeedChip(
+    val title: String,
+    val continuationToken: String? = null,
+    val isSelected: Boolean = false
+)
+
+@Immutable
 @Serializable
 data class ForYouPage(
     val tracks: List<MediaTrack>,
-    val continuation: String? = null
+    val continuation: String? = null,
+    val chips: List<YouTubeFeedChip> = emptyList(),
+    val shorts: List<MediaTrack> = emptyList()
 )
 
+@Immutable
 @Serializable
 data class YouTubeAccountInfo(
     val name: String,
@@ -181,18 +214,103 @@ data class YouTubeAccountInfo(
 )
 
 enum class MusicSearchFilter(val label: String, val params: String) {
-    SONGS("Canciones", "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"),
-    ALBUMS("Álbumes", "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"),
-    ARTISTS("Artistas", "EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"),
-    PLAYLISTS("Playlists", "EgWKAQIwAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D")
+    SONGS("Canciones", "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ=="),
+    ALBUMS("Álbumes", "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ=="),
+    ARTISTS("Artistas", "EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ=="),
+    PLAYLISTS("Playlists", "EgWKAQIwAWoQEAMQBBAJEAoQBRAREBAQFQ==")
 }
 
+@Immutable
 data class MusicTypedSearchResult(
     val songs: List<MediaTrack> = emptyList(),
     val albums: List<MusicAlbumItem> = emptyList(),
     val artists: List<MusicArtistItem> = emptyList(),
     val playlists: List<MusicPlaylistItem> = emptyList()
 )
+
+object SearchResultPolicy {
+
+    private val whitespaceRegex = Regex("\\s+")
+
+    fun normalizeQuery(query: String): String = query.trim().replace(whitespaceRegex, " ")
+
+    fun isLatestRequest(
+        requestId: Long,
+        latestRequestId: Long,
+        requestedQuery: String,
+        currentQuery: String
+    ): Boolean = requestId == latestRequestId &&
+        normalizeQuery(requestedQuery) == normalizeQuery(currentQuery)
+
+    fun <T> deduplicateById(items: List<T>, idSelector: (T) -> String): List<T> {
+        if (items.size <= 1) return items
+        val seen = LinkedHashSet<String>(items.size)
+        val result = ArrayList<T>(items.size)
+        for (item in items) {
+            val id = idSelector(item).trim()
+            if (id.isEmpty() || seen.add(id)) {
+                result.add(item)
+            }
+        }
+        return result
+    }
+
+    fun mergeTypedResults(
+        filterResults: List<Pair<MusicSearchFilter, List<MusicSearchResult>>>
+    ): MusicTypedSearchResult {
+        val songsOrdered = buildList {
+            filterResults.filter { it.first == MusicSearchFilter.SONGS }.forEach { addAll(it.second) }
+            filterResults.filter { it.first != MusicSearchFilter.SONGS }.forEach { addAll(it.second) }
+        }.filterIsInstance<MusicSearchResult.Song>().map { it.track }
+
+        val albumsOrdered = buildList {
+            filterResults.filter { it.first == MusicSearchFilter.ALBUMS }.forEach { addAll(it.second) }
+            filterResults.filter { it.first != MusicSearchFilter.ALBUMS }.forEach { addAll(it.second) }
+        }.filterIsInstance<MusicSearchResult.Album>().map { it.item }
+
+        val artistsOrdered = buildList {
+            filterResults.filter { it.first == MusicSearchFilter.ARTISTS }.forEach { addAll(it.second) }
+            filterResults.filter { it.first != MusicSearchFilter.ARTISTS }.forEach { addAll(it.second) }
+        }.filterIsInstance<MusicSearchResult.Artist>().map { it.item }
+
+        val playlistsOrdered = buildList {
+            filterResults.filter { it.first == MusicSearchFilter.PLAYLISTS }.forEach { addAll(it.second) }
+            filterResults.filter { it.first != MusicSearchFilter.PLAYLISTS }.forEach { addAll(it.second) }
+        }.filterIsInstance<MusicSearchResult.Playlist>().map { it.item }
+
+        return MusicTypedSearchResult(
+            songs = deduplicateById(songsOrdered) { it.videoId ?: it.id },
+            albums = deduplicateById(albumsOrdered) { it.browseId },
+            artists = deduplicateById(artistsOrdered) { it.browseId },
+            playlists = deduplicateById(playlistsOrdered) { it.playlistId }
+        )
+    }
+
+    fun buildSearchPlaybackQueue(
+        selected: MediaTrack,
+        existingQueue: List<MediaTrack>,
+        existingIndex: Int,
+        searchResults: List<MediaTrack>
+    ): Pair<List<MediaTrack>, Int> {
+        val selectedKey = (selected.videoId ?: selected.id).trim()
+        if (existingQueue.isNotEmpty()) {
+            val foundIndex = existingQueue.indexOfFirst { (it.videoId ?: it.id).trim() == selectedKey }
+            if (foundIndex >= 0) {
+                return existingQueue to foundIndex
+            }
+            val insertIndex = (existingIndex + 1).coerceIn(0, existingQueue.size)
+            val updatedQueue = existingQueue.toMutableList().apply { add(insertIndex, selected) }
+            return updatedQueue to insertIndex
+        }
+        val dedup = deduplicateById(searchResults) { it.videoId ?: it.id }
+        val foundIndex = dedup.indexOfFirst { (it.videoId ?: it.id).trim() == selectedKey }
+        return if (foundIndex >= 0) {
+            dedup to foundIndex
+        } else {
+            (listOf(selected) + dedup) to 0
+        }
+    }
+}
 
 class TSukiInnerTubeClient private constructor() {
 
@@ -231,7 +349,66 @@ class TSukiInnerTubeClient private constructor() {
     }
 
     private val albumMemoryCache = java.util.concurrent.ConcurrentHashMap<String, AlbumDetail>()
-    private val artistMemoryCache = java.util.concurrent.ConcurrentHashMap<String, ArtistDetail>()
+    internal val artistCache = ArtistCache()
+
+    private val artistLoader = ArtistLoader(
+        fetcher = object : ArtistRemoteFetcher {
+            override suspend fun fetchArtistBrowse(
+                browseId: String,
+                visitorData: String?,
+                cookie: String?
+            ): ArtistBrowseOutcome {
+                val response = try {
+                    withTimeout(10_000L) {
+                        postAuthorizedBrowse(browseId, cookie, visitorData, null)
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    return ArtistBrowseOutcome.NetworkError
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "fetchArtistBrowse failed: ${e.message}", e)
+                    return ArtistBrowseOutcome.NetworkError
+                }
+                val parsed = parseArtistBrowse(response, browseId)
+                    ?: return ArtistBrowseOutcome.ParseError
+                return ArtistBrowseOutcome.Success(parsed)
+            }
+
+            override suspend fun fetchTopSongsPlaylist(
+                playlistId: String,
+                visitorData: String?,
+                cookie: String?
+            ): List<MediaTrack> {
+                return try {
+                    withTimeout(10_000L) {
+                        fetchPlaylistTracks(
+                            playlistId = playlistId,
+                            cookie = cookie ?: "",
+                            visitorData = visitorData,
+                            maxTracks = ArtistLoader.MAX_TOP_SONGS
+                        ).take(ArtistLoader.MAX_TOP_SONGS)
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    emptyList()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "fetchTopSongsPlaylist failed: ${e.message}", e)
+                    emptyList()
+                }
+            }
+        },
+        cache = artistCache
+    )
+
+    fun clearArtistCache() {
+        artistCache.clear()
+    }
+
+    fun invalidateArtistCache(browseId: String) {
+        artistCache.invalidate(browseId)
+    }
 
     private fun parseCookieMap(cookieString: String): Map<String, String> {
         return cookieString.split(";").associate { pair ->
@@ -265,6 +442,9 @@ class TSukiInnerTubeClient private constructor() {
     private fun getClientGl(): String = TSukiContentLocale.gl()
     private fun getAcceptLanguageHeader(): String = TSukiContentLocale.acceptLanguage()
 
+    internal fun sanitizeDataSyncId(dataSyncId: String?): String? =
+        dataSyncId?.substringBefore("||")?.trim()?.takeIf { it.isNotBlank() }
+
     private fun buildBrowseBody(
         browseId      : String,
         visitorData   : String?,
@@ -284,9 +464,9 @@ class TSukiInnerTubeClient private constructor() {
                 put("utcOffsetMinutes", 0)
                 if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
             }
-            if (!dataSyncId.isNullOrBlank()) {
+            sanitizeDataSyncId(dataSyncId)?.let { cleanSyncId ->
                 putJsonObject("user") {
-                    put("onBehalfOfUser", dataSyncId)
+                    put("onBehalfOfUser", cleanSyncId)
                     put("lockedSafetyMode", false)
                 }
             }
@@ -701,14 +881,124 @@ class TSukiInnerTubeClient private constructor() {
     }
 
     @Serializable
+    enum class ChannelTabKind { HOME, VIDEOS, SHORTS, LIVE, PLAYLISTS, ABOUT }
+
+    @Serializable
+    data class ChannelLink(
+        val title: String,
+        val url: String
+    )
+
+    @Serializable
+    data class ChannelHomeShelf(
+        val title: String,
+        val tracks: List<MediaTrack>,
+        val isShortsShelf: Boolean = false
+    )
+
+    @Serializable
+    data class ChannelTabEndpoint(
+        val kind: ChannelTabKind,
+        val title: String,
+        val browseId: String,
+        val params: String? = null
+    )
+
+    @Serializable
+    data class ChannelSortChip(
+        val title: String,
+        val continuationToken: String,
+        val isSelected: Boolean = false
+    )
+
+    @Serializable
     data class ChannelMetadata(
         val title: String,
         val avatarUrl: String? = null,
         val bannerUrl: String? = null,
         val subscriberText: String? = null,
         val videoCountText: String? = null,
-        val description: String? = null
+        val description: String? = null,
+        val handle: String? = null,
+        val viewCountText: String? = null,
+        val joinedDateText: String? = null,
+        val country: String? = null,
+        val links: List<ChannelLink> = emptyList(),
+        val aboutContinuationToken: String? = null,
+        val availableTabs: List<ChannelTabEndpoint> = emptyList(),
+        val homeShelves: List<ChannelHomeShelf> = emptyList()
     )
+
+    data class ChannelPlaylistsPage(
+        val playlists: List<ChannelPlaylist>,
+        val continuation: String? = null
+    )
+
+    data class PlayerAudioConfig(
+        val loudnessDb: Double?,
+        val perceptualLoudnessDb: Double? = null
+    )
+
+    private val audioConfigCache = java.util.concurrent.ConcurrentHashMap<String, PlayerAudioConfig>()
+
+    fun getCachedLoudnessDb(videoId: String): Double? = audioConfigCache[videoId]?.loudnessDb
+
+    fun cacheLoudnessDb(videoId: String, loudnessDb: Double) {
+        if (videoId.isBlank()) return
+        audioConfigCache[videoId] = PlayerAudioConfig(loudnessDb = loudnessDb)
+    }
+
+    suspend fun fetchPlayerAudioConfig(videoId: String): PlayerAudioConfig? =
+        withContext(Dispatchers.IO) {
+            if (videoId.isBlank()) return@withContext null
+            audioConfigCache[videoId]?.let { return@withContext it }
+            try {
+                val body = buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", WEB_CLIENT_NAME)
+                            put("clientVersion", WEB_CLIENT_VERSION)
+                            put("hl", getClientHl())
+                            put("gl", getClientGl())
+                        }
+                    }
+                    put("videoId", videoId)
+                }
+                val response = httpClient.post("${YT_API_BASE}player") {
+                    contentType(ContentType.Application.Json)
+                    parameter("prettyPrint", false)
+                    headers {
+                        append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                        append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                        append("X-Origin", YT_ORIGIN)
+                        append("Referer", YT_REFERER)
+                        append(HttpHeaders.UserAgent, USER_AGENT)
+                    }
+                    setBody(body)
+                }.body<JsonElement>()
+
+                extractAudioConfig(response)?.also {
+                    audioConfigCache[videoId] = it
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "fetchPlayerAudioConfig failed for $videoId: ${e.message}")
+                null
+            }
+        }
+
+    private fun extractAudioConfig(element: JsonElement?): PlayerAudioConfig? {
+        val obj = element as? JsonObject ?: return null
+        val audioConfig = obj["playerConfig"]?.jsonObject?.get("audioConfig")?.jsonObject
+            ?: obj["audioConfig"]?.jsonObject
+        val loudnessDb = audioConfig?.get("loudnessDb")?.jsonPrimitive?.doubleOrNull
+        val perceptualLoudnessDb = audioConfig?.get("perceptualLoudnessDb")?.jsonPrimitive?.doubleOrNull
+        if (loudnessDb != null || perceptualLoudnessDb != null) {
+            return PlayerAudioConfig(loudnessDb, perceptualLoudnessDb)
+        }
+        return null
+    }
 
     suspend fun fetchVideoDescription(videoId: String): String? =
         withContext(Dispatchers.IO) {
@@ -736,6 +1026,10 @@ class TSukiInnerTubeClient private constructor() {
                     }
                     setBody(body)
                 }.body<JsonElement>()
+
+                extractAudioConfig(response)?.also {
+                    audioConfigCache[videoId] = it
+                }
 
                 findDescriptionText(response)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -812,36 +1106,47 @@ class TSukiInnerTubeClient private constructor() {
             }
         }
 
-    private fun parseChannelMetadata(response: JsonElement, fallbackName: String): ChannelMetadata {
+    internal fun parseChannelMetadata(response: JsonElement, fallbackName: String): ChannelMetadata {
         var title = fallbackName
         var avatarUrl: String? = null
         var bannerUrl: String? = null
         var subscriberText: String? = null
         var videoCountText: String? = null
         var description: String? = null
+        var handle: String? = null
+        var viewCountText: String? = null
+        var joinedDateText: String? = null
+        var country: String? = null
+        var links: List<ChannelLink> = emptyList()
+        var aboutContinuationToken: String? = null
+        val availableTabs = mutableListOf<ChannelTabEndpoint>()
+        val homeShelves = mutableListOf<ChannelHomeShelf>()
         try {
             findFirstRenderer(response, "c4TabbedHeaderRenderer")?.let { header ->
-                title = header["title"]?.jsonPrimitive?.content ?: title
+                title = header["title"]?.jsonPrimitive?.contentOrNull ?: title
                 avatarUrl = header["avatar"]?.jsonObject?.get("thumbnails")?.jsonArray
-                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content ?: avatarUrl
+                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: avatarUrl
                 bannerUrl = header["banner"]?.jsonObject?.get("thumbnails")?.jsonArray
-                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content ?: bannerUrl
+                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: bannerUrl
                 val subsRuns = header["subscriberCountText"]?.jsonObject?.get("runs")?.jsonArray
-                subscriberText = subsRuns?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
-                    ?: header["subscriberCountText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
+                subscriberText = subsRuns?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                    ?: header["subscriberCountText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
                     ?: subscriberText
                 val videosInfo = header["videosCountText"]?.jsonObject?.get("runs")?.jsonArray
-                videoCountText = videosInfo?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
-                    ?: header["videosCountText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
+                videoCountText = videosInfo?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                    ?: header["videosCountText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
                     ?: videoCountText
+                handle = header["channelHandleText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                    ?: header["channelHandleText"]?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                    ?: handle
             }
             findFirstRenderer(response, "pageHeaderViewModel")?.let { header ->
                 val dynamicTitle = header["title"]?.jsonObject
                     ?.get("dynamicTextViewModel")?.jsonObject
-                    ?.get("text")?.jsonObject?.get("content")?.jsonPrimitive?.content
-                val staticTitle = header["title"]?.jsonObject?.get("content")?.jsonPrimitive?.content
+                    ?.get("text")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                val staticTitle = header["title"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
                 val metaTitle = header["metadata"]?.jsonObject?.get("contentMetadataViewModel")?.jsonObject
-                    ?.get("title")?.jsonObject?.get("content")?.jsonPrimitive?.content
+                    ?.get("title")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
                 if (title == fallbackName || title.startsWith("UC")) {
                     title = dynamicTitle ?: staticTitle ?: metaTitle ?: title
                 }
@@ -850,10 +1155,11 @@ class TSukiInnerTubeClient private constructor() {
                 val texts = rows.flatMap { row -> row.jsonObject["metadataParts"]?.jsonArray.orEmpty() }
                     .mapNotNull { part ->
                         part.jsonObject["text"]?.jsonObject?.let { t ->
-                            t["content"]?.jsonPrimitive?.content
-                                ?: t["runs"]?.jsonArray?.joinToString("") { r -> r.jsonObject["text"]?.jsonPrimitive?.content ?: "" }
+                            t["content"]?.jsonPrimitive?.contentOrNull
+                                ?: t["runs"]?.jsonArray?.joinToString("") { r -> r.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
                         }
                     }
+                texts.firstOrNull { it.trim().startsWith("@") }?.let { handle = it.trim() }
                 texts.firstOrNull {
                     it.contains("suscriptor", true) || it.contains("subscriber", true)
                 }?.let { subscriberText = it }
@@ -861,33 +1167,344 @@ class TSukiInnerTubeClient private constructor() {
                 val imgDecorated = header["image"]?.jsonObject?.get("decoratedAvatarViewModel")?.jsonObject
                     ?.get("avatar")?.jsonObject?.get("avatarViewModel")?.jsonObject?.get("image")?.jsonObject
                 avatarUrl = avatarUrl ?: imgDecorated?.get("sources")?.jsonArray
-                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
                 val bannerModel = header["banner"]?.jsonObject?.get("imageBannerViewModel")?.jsonObject
                 bannerUrl = bannerUrl ?: bannerModel?.get("imageSources")?.jsonArray
-                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
-            }
-            findFirstRenderer(response, "aboutChannelViewModel")?.let { about ->
-                description = about["description"]?.jsonPrimitive?.content ?: description
-                val country = about["country"]?.jsonPrimitive?.content
-                if (videoCountText == null) {
-                    about["videoCountText"]?.jsonPrimitive?.content?.let { videoCountText = it }
+                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+
+                val descPreview = header["description"]?.jsonObject?.get("descriptionPreviewViewModel")?.jsonObject
+                if (description.isNullOrBlank()) {
+                    description = descPreview?.get("description")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
                 }
-                if (subscriberText == null) {
-                    about["subscriberCountText"]?.jsonPrimitive?.content?.let { subscriberText = it }
+                aboutContinuationToken = findAboutContinuationToken(descPreview) ?: findAboutContinuationToken(header)
+            }
+            if (aboutContinuationToken == null) {
+                aboutContinuationToken = findAboutContinuationToken(response)
+            }
+
+            val aboutParsed = parseAboutFields(response)
+            description = aboutParsed.description ?: description
+            subscriberText = subscriberText ?: aboutParsed.subscriberText
+            videoCountText = videoCountText ?: aboutParsed.videoCountText
+            viewCountText = aboutParsed.viewCountText
+            joinedDateText = aboutParsed.joinedDateText
+            country = aboutParsed.country
+            links = aboutParsed.links
+
+            val tabs = response.jsonObject["contents"]?.jsonObject
+                ?.get("twoColumnBrowseResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray.orEmpty()
+            val seenTabKinds = mutableSetOf<ChannelTabKind>()
+            var homeTabObj: JsonObject? = null
+            for (tab in tabs) {
+                val tabRenderer = tab.jsonObject["tabRenderer"]?.jsonObject ?: continue
+                val tabTitle = tabRenderer["title"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                val endpoint = tabRenderer["endpoint"]?.jsonObject?.get("browseEndpoint")?.jsonObject
+                val bid = endpoint?.get("browseId")?.jsonPrimitive?.contentOrNull ?: ""
+                val params = endpoint?.get("params")?.jsonPrimitive?.contentOrNull
+                val webUrl = endpoint?.get("canonicalBaseUrl")?.jsonPrimitive?.contentOrNull
+                    ?: tabRenderer["endpoint"]?.jsonObject?.get("commandMetadata")?.jsonObject
+                        ?.get("webCommandMetadata")?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                    ?: ""
+                val kind = when {
+                    webUrl.endsWith("/featured", ignoreCase = true) ||
+                        tabTitle.equals("Home", ignoreCase = true) ||
+                        tabTitle.equals("Inicio", ignoreCase = true) ||
+                        tabTitle.equals("Principal", ignoreCase = true) -> ChannelTabKind.HOME
+                    webUrl.endsWith("/videos", ignoreCase = true) ||
+                        tabTitle.equals("Videos", ignoreCase = true) ||
+                        tabTitle.equals("Vídeos", ignoreCase = true) -> ChannelTabKind.VIDEOS
+                    webUrl.endsWith("/shorts", ignoreCase = true) ||
+                        tabTitle.equals("Shorts", ignoreCase = true) -> ChannelTabKind.SHORTS
+                    webUrl.endsWith("/streams", ignoreCase = true) ||
+                        tabTitle.equals("Live", ignoreCase = true) ||
+                        tabTitle.equals("En directo", ignoreCase = true) ||
+                        tabTitle.equals("Directos", ignoreCase = true) ||
+                        tabTitle.equals("En vivo", ignoreCase = true) -> ChannelTabKind.LIVE
+                    webUrl.endsWith("/playlists", ignoreCase = true) ||
+                        tabTitle.contains("playlist", ignoreCase = true) ||
+                        tabTitle.startsWith("Lista", ignoreCase = true) -> ChannelTabKind.PLAYLISTS
+                    else -> null
+                }
+                if (kind != null && bid.isNotBlank() && seenTabKinds.add(kind)) {
+                    availableTabs.add(ChannelTabEndpoint(kind, tabTitle, bid, params))
+                }
+                if (homeTabObj == null && (tabRenderer["selected"]?.jsonPrimitive?.booleanOrNull == true || kind == ChannelTabKind.HOME)) {
+                    if (tabRenderer["content"]?.jsonObject?.get("sectionListRenderer") != null) {
+                        homeTabObj = tabRenderer
+                    }
                 }
             }
-            if (description == null) {
-                findFirstRenderer(response, "channelAboutFullMetadataRenderer")?.let { about ->
-                    description = about["description"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
-                        ?: about["description"]?.jsonObject?.get("runs")?.jsonArray
-                            ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.content ?: "" }
+            if (homeTabObj == null) {
+                homeTabObj = tabs.firstNotNullOfOrNull { tab ->
+                    val tr = tab.jsonObject["tabRenderer"]?.jsonObject ?: return@firstNotNullOfOrNull null
+                    if (tr["content"]?.jsonObject?.get("sectionListRenderer") != null) tr else null
                 }
             }
+            homeTabObj?.let { parseChannelHomeShelves(it, homeShelves) }
+
             if (title == fallbackName || title.startsWith("UC")) {
                 title = "Canal"
             }
         } catch (_: Exception) {}
-        return ChannelMetadata(title, avatarUrl, bannerUrl, subscriberText, videoCountText, description)
+        return ChannelMetadata(
+            title = title,
+            avatarUrl = avatarUrl,
+            bannerUrl = bannerUrl,
+            subscriberText = subscriberText,
+            videoCountText = videoCountText,
+            description = description,
+            handle = handle,
+            viewCountText = viewCountText,
+            joinedDateText = joinedDateText,
+            country = country,
+            links = links,
+            aboutContinuationToken = aboutContinuationToken,
+            availableTabs = availableTabs,
+            homeShelves = homeShelves
+        )
+    }
+
+    private fun findAboutContinuationToken(root: JsonElement?, depth: Int = 0): String? {
+        if (root == null || depth > 14) return null
+        when (root) {
+            is JsonObject -> {
+                root["showEngagementPanelEndpoint"]?.jsonObject?.let { panel ->
+                    val panelId = panel["panelIdentifier"]?.jsonPrimitive?.contentOrNull
+                        ?: panel["identifier"]?.jsonObject?.get("tag")?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    if (panelId.contains("about", ignoreCase = true)) {
+                        findContinuationCommandToken(panel)?.let { return it }
+                    }
+                }
+                root["continuationCommand"]?.jsonObject?.get("token")?.jsonPrimitive?.contentOrNull?.let { tok ->
+                    if (depth > 0) return tok
+                }
+                for ((_, v) in root) {
+                    findAboutContinuationToken(v, depth + 1)?.let { return it }
+                }
+            }
+            is JsonArray -> {
+                for (item in root) {
+                    findAboutContinuationToken(item, depth + 1)?.let { return it }
+                }
+            }
+            else -> {}
+        }
+        return null
+    }
+
+    private fun findContinuationCommandToken(root: JsonElement?, depth: Int = 0): String? {
+        if (root == null || depth > 10) return null
+        when (root) {
+            is JsonObject -> {
+                root["continuationCommand"]?.jsonObject?.get("token")?.jsonPrimitive?.contentOrNull?.let { return it }
+                for ((_, v) in root) {
+                    findContinuationCommandToken(v, depth + 1)?.let { return it }
+                }
+            }
+            is JsonArray -> {
+                for (item in root) {
+                    findContinuationCommandToken(item, depth + 1)?.let { return it }
+                }
+            }
+            else -> {}
+        }
+        return null
+    }
+
+    private fun parseAboutFields(root: JsonElement): ChannelMetadata {
+        var subscriberText: String? = null
+        var videoCountText: String? = null
+        var description: String? = null
+        var viewCountText: String? = null
+        var joinedDateText: String? = null
+        var country: String? = null
+        val links = mutableListOf<ChannelLink>()
+
+        findFirstRenderer(root, "aboutChannelViewModel")?.let { about ->
+            description = about["description"]?.jsonPrimitive?.contentOrNull ?: description
+            subscriberText = about["subscriberCountText"]?.jsonPrimitive?.contentOrNull ?: subscriberText
+            videoCountText = about["videoCountText"]?.jsonPrimitive?.contentOrNull ?: videoCountText
+            viewCountText = about["viewCountText"]?.jsonPrimitive?.contentOrNull ?: viewCountText
+            joinedDateText = about["joinedDateText"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                ?: about["joinedDateText"]?.jsonPrimitive?.contentOrNull
+                ?: joinedDateText
+            country = about["country"]?.jsonPrimitive?.contentOrNull ?: country
+            about["links"]?.jsonArray.orEmpty().forEach { item ->
+                val vm = item.jsonObject["channelExternalLinkViewModel"]?.jsonObject ?: return@forEach
+                val linkTitle = vm["title"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull ?: ""
+                val rawUrl = vm["link"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull ?: return@forEach
+                val normalized = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+                links.add(ChannelLink(linkTitle.ifBlank { rawUrl }, normalized))
+            }
+        }
+        findFirstRenderer(root, "channelAboutFullMetadataRenderer")?.let { about ->
+            if (description.isNullOrBlank()) {
+                description = about["description"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                    ?: about["description"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
+                        ?.takeIf { it.isNotBlank() }
+            }
+            if (viewCountText.isNullOrBlank()) {
+                viewCountText = about["viewCountText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+            }
+            if (joinedDateText.isNullOrBlank()) {
+                joinedDateText = about["joinedDateText"]?.jsonObject?.get("runs")?.jsonArray
+                    ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: about["joinedDateText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+            }
+            if (country.isNullOrBlank()) {
+                country = about["country"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+            }
+            if (links.isEmpty()) {
+                about["primaryLinks"]?.jsonArray.orEmpty().forEach { item ->
+                    val linkTitle = item.jsonObject["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull ?: ""
+                    val rawUrl = item.jsonObject["navigationEndpoint"]?.jsonObject
+                        ?.get("urlEndpoint")?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: return@forEach
+                    val normalized = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+                    links.add(ChannelLink(linkTitle.ifBlank { rawUrl }, normalized))
+                }
+            }
+        }
+        return ChannelMetadata(
+            title = "",
+            subscriberText = subscriberText,
+            videoCountText = videoCountText,
+            description = description,
+            viewCountText = viewCountText,
+            joinedDateText = joinedDateText,
+            country = country,
+            links = links
+        )
+    }
+
+    internal fun parseChannelAboutResponse(root: JsonObject): ChannelMetadata = parseAboutFields(root)
+
+    suspend fun fetchChannelAbout(channelId: String, continuationToken: String? = null): ChannelMetadata? =
+        withContext(Dispatchers.IO) {
+            if (channelId.isBlank() && continuationToken.isNullOrBlank()) return@withContext null
+            try {
+                val body = buildBrowseBody(
+                    browseId = channelId,
+                    visitorData = null,
+                    dataSyncId = null,
+                    clientName = WEB_CLIENT_NAME,
+                    clientVersion = WEB_CLIENT_VERSION,
+                    clientId = WEB_CLIENT_ID,
+                    continuation = continuationToken,
+                    params = if (continuationToken.isNullOrBlank()) "EgVhYm91dPIGBAoCEgA%3D" else null
+                )
+                val response = httpClient.post("${YT_API_BASE}browse") {
+                    contentType(ContentType.Application.Json)
+                    parameter("prettyPrint", false)
+                    headers {
+                        append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                        append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                        append("X-Origin", YT_ORIGIN)
+                        append("Referer", YT_REFERER)
+                        append(HttpHeaders.UserAgent, USER_AGENT)
+                    }
+                    setBody(body)
+                }.body<JsonElement>()
+                parseChannelAboutResponse(response.jsonObject)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "fetchChannelAbout failed for $channelId: ${e.message}")
+                null
+            }
+        }
+
+    private fun parseChannelHomeShelves(tabRenderer: JsonObject, out: MutableList<ChannelHomeShelf>) {
+        val sections = tabRenderer["content"]?.jsonObject
+            ?.get("sectionListRenderer")?.jsonObject
+            ?.get("contents")?.jsonArray.orEmpty()
+        for (section in sections) {
+            val items = section.jsonObject["itemSectionRenderer"]?.jsonObject
+                ?.get("contents")?.jsonArray.orEmpty()
+            for (item in items) {
+                val obj = item.jsonObject
+                obj["channelVideoPlayerRenderer"]?.jsonObject?.let { player ->
+                    val vid = player["videoId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.length == 11 }
+                    val t = player["title"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
+                        ?: player["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                    if (vid != null && !t.isNullOrBlank()) {
+                        out.add(
+                            ChannelHomeShelf(
+                                title = "Destacado",
+                                tracks = listOf(
+                                    MediaTrack(
+                                        id = vid,
+                                        title = t,
+                                        artist = "Canal",
+                                        artworkUrl = "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
+                                        isLocal = false,
+                                        mediaType = MediaType.STREAM_VIDEO,
+                                        videoId = vid,
+                                        isVideoItem = true
+                                    )
+                                )
+                            )
+                        )
+                    }
+                }
+                obj["channelFeaturedContentRenderer"]?.jsonObject?.let { featured ->
+                    val shelfTitle = featured["title"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
+                        ?: featured["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                        ?: "Destacado"
+                    val tracks = featured["items"]?.jsonArray.orEmpty()
+                        .mapNotNull { it.jsonObject["videoRenderer"]?.jsonObject?.let { vr -> parseVideoRenderer(vr) } }
+                    if (tracks.isNotEmpty()) out.add(ChannelHomeShelf(shelfTitle, tracks))
+                }
+                obj["shelfRenderer"]?.jsonObject?.let { shelf ->
+                    val shelfTitle = shelf["title"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
+                        ?: shelf["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                        ?: "Videos"
+                    val shelfContent = shelf["content"]?.jsonObject
+                    val rawList = shelfContent?.get("horizontalListRenderer")?.jsonObject?.get("items")?.jsonArray
+                        ?: shelfContent?.get("expandedShelfContentsRenderer")?.jsonObject?.get("items")?.jsonArray
+                        ?: JsonArray(emptyList())
+                    val tracks = rawList.mapNotNull { entry ->
+                        val eObj = entry.jsonObject
+                        val tr = eObj["gridVideoRenderer"]?.jsonObject?.let { parseGridVideoRenderer(it) }
+                            ?: eObj["videoRenderer"]?.jsonObject?.let { parseVideoRenderer(it) }
+                            ?: eObj["lockupViewModel"]?.jsonObject?.let { parseLockupViewModel(it) }
+                        tr?.copy(isVideoItem = true)
+                    }
+                    if (tracks.isNotEmpty()) out.add(ChannelHomeShelf(shelfTitle, tracks))
+                }
+                obj["reelShelfRenderer"]?.jsonObject?.let { reel ->
+                    val shelfTitle = reel["title"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
+                        ?: reel["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                        ?: "Shorts"
+                    val shorts = reel["items"]?.jsonArray.orEmpty().mapNotNull { entry ->
+                        val eObj = entry.jsonObject
+                        eObj["shortsLockupViewModel"]?.jsonObject?.let { parseShortsLockupViewModel(it) }
+                            ?: eObj["reelItemRenderer"]?.jsonObject?.let { parseReelItemRenderer(it) }
+                    }
+                    if (shorts.isNotEmpty()) out.add(ChannelHomeShelf(shelfTitle, shorts, isShortsShelf = true))
+                }
+                obj["richShelfRenderer"]?.jsonObject?.let { rich ->
+                    val shelfTitle = rich["title"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
+                        ?: rich["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                        ?: "Shorts"
+                    val shorts = rich["contents"]?.jsonArray.orEmpty().mapNotNull { entry ->
+                        val content = entry.jsonObject["richItemRenderer"]?.jsonObject?.get("content")?.jsonObject
+                            ?: entry.jsonObject
+                        content["shortsLockupViewModel"]?.jsonObject?.let { parseShortsLockupViewModel(it) }
+                            ?: content["reelItemRenderer"]?.jsonObject?.let { parseReelItemRenderer(it) }
+                    }
+                    if (shorts.isNotEmpty()) out.add(ChannelHomeShelf(shelfTitle, shorts, isShortsShelf = true))
+                }
+            }
+        }
     }
 
     private fun findFirstRenderer(root: JsonElement?, rendererName: String, depth: Int = 0): JsonObject? {
@@ -911,10 +1528,227 @@ class TSukiInnerTubeClient private constructor() {
 
     data class ChannelVideosPage(
         val tracks: List<MediaTrack>,
-        val continuation: String?
+        val continuation: String?,
+        val sortChips: List<ChannelSortChip> = emptyList()
     )
 
     private val CHANNEL_VIDEOS_PARAMS = "EgZ2aWRlb3PyBgQKAjoA"
+    private val CHANNEL_SHORTS_PARAMS = "EgZzaG9ydHPyBgUKA5oBAA%3D%3D"
+    private val CHANNEL_LIVE_PARAMS = "EgdzdHJlYW1z8gYECgJ6AA%3D%3D"
+
+    suspend fun fetchChannelTabPage(
+        channelId: String,
+        tab: ChannelTabKind,
+        tabParams: String? = null,
+        continuation: String? = null
+    ): ChannelVideosPage = withContext(Dispatchers.IO) {
+        if (channelId.isBlank() && continuation.isNullOrBlank()) return@withContext ChannelVideosPage(emptyList(), null)
+        try {
+            val effectiveParams = tabParams ?: when (tab) {
+                ChannelTabKind.VIDEOS -> CHANNEL_VIDEOS_PARAMS
+                ChannelTabKind.SHORTS -> CHANNEL_SHORTS_PARAMS
+                ChannelTabKind.LIVE -> CHANNEL_LIVE_PARAMS
+                else -> null
+            }
+            val body = buildBrowseBody(
+                browseId = channelId,
+                visitorData = null,
+                dataSyncId = null,
+                clientName = WEB_CLIENT_NAME,
+                clientVersion = WEB_CLIENT_VERSION,
+                clientId = WEB_CLIENT_ID,
+                continuation = continuation,
+                params = if (continuation == null) effectiveParams else null
+            )
+            val response = httpClient.post("${YT_API_BASE}browse") {
+                contentType(ContentType.Application.Json)
+                parameter("prettyPrint", false)
+                headers {
+                    append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                    append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                    append("X-Origin", YT_ORIGIN)
+                    append("Referer", YT_REFERER)
+                    append(HttpHeaders.UserAgent, USER_AGENT)
+                }
+                setBody(body)
+            }.body<JsonElement>()
+            parseChannelTabResponse(response.jsonObject, tab, isContinuation = continuation != null)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchChannelTabPage failed for $channelId ($tab): ${e.message}")
+            ChannelVideosPage(emptyList(), null)
+        }
+    }
+
+    internal fun parseChannelTabResponse(
+        root: JsonObject,
+        tab: ChannelTabKind,
+        isContinuation: Boolean
+    ): ChannelVideosPage {
+        val sortChips = mutableListOf<ChannelSortChip>()
+        val items: JsonArray?
+        if (!isContinuation) {
+            val tabs = root["contents"]?.jsonObject
+                ?.get("twoColumnBrowseResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray.orEmpty()
+            var selectedGrid: JsonObject? = null
+            var fallbackGrid: JsonObject? = null
+            for (t in tabs) {
+                val tr = t.jsonObject["tabRenderer"]?.jsonObject ?: continue
+                val grid = tr["content"]?.jsonObject?.get("richGridRenderer")?.jsonObject ?: continue
+                if (fallbackGrid == null) fallbackGrid = grid
+                if (tr["selected"]?.jsonPrimitive?.booleanOrNull == true) {
+                    selectedGrid = grid
+                    break
+                }
+            }
+            val grid = selectedGrid ?: fallbackGrid
+            val chipArray = grid?.get("header")?.jsonObject
+                ?.get("feedFilterChipBarRenderer")?.jsonObject
+                ?.get("contents")?.jsonArray.orEmpty()
+            for (chipItem in chipArray) {
+                val chipRenderer = chipItem.jsonObject["chipCloudChipRenderer"]?.jsonObject ?: continue
+                val textObj = chipRenderer["text"]?.jsonObject ?: continue
+                val chipTitle = textObj["simpleText"]?.jsonPrimitive?.contentOrNull
+                    ?: textObj["runs"]?.jsonArray?.joinToString("") {
+                        it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: ""
+                    }
+                val cleanTitle = chipTitle?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val token = chipRenderer["navigationEndpoint"]?.jsonObject
+                    ?.get("continuationCommand")?.jsonObject
+                    ?.get("token")?.jsonPrimitive?.contentOrNull ?: continue
+                val isSelected = chipRenderer["isSelected"]?.jsonPrimitive?.booleanOrNull ?: false
+                sortChips.add(ChannelSortChip(cleanTitle, token, isSelected))
+            }
+            items = grid?.get("contents")?.jsonArray
+        } else {
+            val actions = root["onResponseReceivedActions"]?.jsonArray.orEmpty()
+            val reloadItems = actions.firstNotNullOfOrNull { action ->
+                val cmd = action.jsonObject["reloadContinuationItemsCommand"]?.jsonObject ?: return@firstNotNullOfOrNull null
+                val slot = cmd["slot"]?.jsonPrimitive?.contentOrNull
+                if (slot == null || slot == "RELOAD_CONTINUATION_SLOT_BODY") {
+                    cmd["continuationItems"]?.jsonArray
+                } else null
+            }
+            val appendItems = actions.firstNotNullOfOrNull {
+                it.jsonObject["appendContinuationItemsAction"]?.jsonObject?.get("continuationItems")?.jsonArray
+            }
+            items = reloadItems
+                ?: appendItems
+                ?: root["continuationContents"]?.jsonObject
+                    ?.get("richGridContinuation")?.jsonObject
+                    ?.get("contents")?.jsonArray
+        }
+
+        val tracks = mutableListOf<MediaTrack>()
+        for (item in items ?: JsonArray(emptyList())) {
+            val content = item.jsonObject["richItemRenderer"]?.jsonObject?.get("content")?.jsonObject
+                ?: item.jsonObject
+            val track = when {
+                content["videoRenderer"]?.jsonObject != null -> parseVideoRenderer(content["videoRenderer"]!!.jsonObject)
+                content["lockupViewModel"]?.jsonObject != null -> parseLockupViewModel(content["lockupViewModel"]!!.jsonObject)
+                content["gridVideoRenderer"]?.jsonObject != null -> parseGridVideoRenderer(content["gridVideoRenderer"]!!.jsonObject)
+                content["shortsLockupViewModel"]?.jsonObject != null -> parseShortsLockupViewModel(content["shortsLockupViewModel"]!!.jsonObject)
+                content["reelItemRenderer"]?.jsonObject != null -> parseReelItemRenderer(content["reelItemRenderer"]!!.jsonObject)
+                else -> null
+            }
+            if (track != null) {
+                tracks.add(
+                    if (tab == ChannelTabKind.SHORTS) track.copy(isVideoItem = true, isShort = true)
+                    else track.copy(isVideoItem = true)
+                )
+            }
+        }
+
+        val nextToken = findLastContinuationToken(items)
+            ?: root["continuationContents"]?.jsonObject
+                ?.get("richGridContinuation")?.jsonObject
+                ?.get("continuations")?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("nextContinuationData")?.jsonObject?.get("continuation")?.jsonPrimitive?.contentOrNull
+
+        return ChannelVideosPage(
+            tracks = tracks.distinctBy { it.id },
+            continuation = nextToken,
+            sortChips = sortChips
+        )
+    }
+
+    suspend fun fetchChannelPlaylistsPage(
+        channelId: String,
+        tabParams: String? = null,
+        continuation: String? = null
+    ): ChannelPlaylistsPage = withContext(Dispatchers.IO) {
+        if (channelId.isBlank() && continuation.isNullOrBlank()) return@withContext ChannelPlaylistsPage(emptyList(), null)
+        try {
+            val effectiveParams = if (continuation == null) {
+                tabParams ?: run {
+                    val rootBody = buildBrowseBody(
+                        browseId = channelId,
+                        visitorData = null,
+                        dataSyncId = null,
+                        clientName = WEB_CLIENT_NAME,
+                        clientVersion = WEB_CLIENT_VERSION,
+                        clientId = WEB_CLIENT_ID
+                    )
+                    val tabsResp = httpClient.post("${YT_API_BASE}browse") {
+                        contentType(ContentType.Application.Json)
+                        parameter("prettyPrint", false)
+                        headers {
+                            append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                            append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                            append("X-Origin", YT_ORIGIN)
+                            append("Referer", YT_REFERER)
+                            append(HttpHeaders.UserAgent, USER_AGENT)
+                        }
+                        setBody(rootBody)
+                    }.body<JsonElement>()
+                    findPlaylistsTabEndpoint(tabsResp)?.second ?: return@withContext ChannelPlaylistsPage(emptyList(), null)
+                }
+            } else null
+
+            val response = httpClient.post("${YT_API_BASE}browse") {
+                contentType(ContentType.Application.Json)
+                parameter("prettyPrint", false)
+                headers {
+                    append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                    append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                    append("X-Origin", YT_ORIGIN)
+                    append("Referer", YT_REFERER)
+                    append(HttpHeaders.UserAgent, USER_AGENT)
+                }
+                setBody(
+                    buildBrowseBody(
+                        browseId = channelId,
+                        visitorData = null,
+                        dataSyncId = null,
+                        clientName = WEB_CLIENT_NAME,
+                        clientVersion = WEB_CLIENT_VERSION,
+                        clientId = WEB_CLIENT_ID,
+                        continuation = continuation,
+                        params = effectiveParams
+                    )
+                )
+            }.body<JsonElement>()
+
+            val playlists = parseChannelPlaylists(response)
+            val nextToken = findFirstRenderer(response, "continuationItemRenderer")
+                ?.get("continuationEndpoint")?.jsonObject
+                ?.get("continuationCommand")?.jsonObject
+                ?.get("token")?.jsonPrimitive?.contentOrNull
+                ?: response.jsonObject["continuationContents"]?.jsonObject
+                    ?.get("gridContinuation")?.jsonObject
+                    ?.get("continuations")?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("nextContinuationData")?.jsonObject
+                    ?.get("continuation")?.jsonPrimitive?.contentOrNull
+            ChannelPlaylistsPage(playlists, nextToken)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchChannelPlaylistsPage failed for $channelId: ${e.message}")
+            ChannelPlaylistsPage(emptyList(), null)
+        }
+    }
 
     suspend fun fetchChannelVideos(
         channelId: String,
@@ -1462,9 +2296,9 @@ class TSukiInnerTubeClient private constructor() {
                                 put("gl",            getClientGl())
                                 if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
                             }
-                            if (!dataSyncId.isNullOrBlank()) {
+                            sanitizeDataSyncId(dataSyncId)?.let { cleanSyncId ->
                                 putJsonObject("user") {
-                                    put("onBehalfOfUser", dataSyncId)
+                                    put("onBehalfOfUser", cleanSyncId)
                                 }
                             }
                         }
@@ -1524,9 +2358,9 @@ class TSukiInnerTubeClient private constructor() {
                                 put("gl",            getClientGl())
                                 if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
                             }
-                            if (!dataSyncId.isNullOrBlank()) {
+                            sanitizeDataSyncId(dataSyncId)?.let { cleanSyncId ->
                                 putJsonObject("user") {
-                                    put("onBehalfOfUser", dataSyncId)
+                                    put("onBehalfOfUser", cleanSyncId)
                                 }
                             }
                         }
@@ -1585,35 +2419,297 @@ class TSukiInnerTubeClient private constructor() {
     suspend fun searchMusicTyped(
         query: String,
         visitorData: String? = null,
-        cookie: String? = null
+        cookie: String? = null,
+        throwOnAllFailed: Boolean = false
     ): MusicTypedSearchResult = coroutineScope {
-        if (query.isBlank()) return@coroutineScope MusicTypedSearchResult()
-        val deferred = MusicSearchFilter.entries.map { filter ->
-            async {
-                try {
-                    withTimeoutOrNull(3_500) {
-                        val resp = searchMusicRaw(query, filter, visitorData, cookie)
-                            ?: return@withTimeoutOrNull emptyList()
-                        parseTypedSearchResults(resp)
-                    } ?: emptyList()
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    emptyList()
+        val normalized = SearchResultPolicy.normalizeQuery(query)
+        if (normalized.isBlank()) return@coroutineScope MusicTypedSearchResult()
+        val outcome = withTimeoutOrNull(8_000L) {
+            val deferred = MusicSearchFilter.entries.map { filter ->
+                async {
+                    try {
+                        val parsed = withTimeoutOrNull(4_500L) {
+                            val resp = searchMusicRaw(normalized, filter, visitorData, cookie)
+                                ?: return@withTimeoutOrNull null
+                            parseTypedSearchResults(resp)
+                        }
+                        if (parsed != null) Triple(filter, true, parsed)
+                        else Triple(filter, false, emptyList())
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        Triple(filter, false, emptyList())
+                    }
                 }
             }
+            deferred.awaitAll()
         }
-        val combined = deferred.awaitAll().flatten()
-        MusicTypedSearchResult(
-            songs = combined.filterIsInstance<MusicSearchResult.Song>().map { it.track },
-            albums = combined.filterIsInstance<MusicSearchResult.Album>().map { it.item },
-            artists = combined.filterIsInstance<MusicSearchResult.Artist>().map { it.item },
-            playlists = combined.filterIsInstance<MusicSearchResult.Playlist>().map { it.item }
-        )
+        if (throwOnAllFailed && (outcome == null || outcome.none { it.second })) {
+            throw java.io.IOException("Music search failed")
+        }
+        SearchResultPolicy.mergeTypedResults(outcome.orEmpty().map { it.first to it.third })
+    }
+
+    suspend fun searchCommunityPlaylists(
+        query: String,
+        visitorData: String? = null,
+        cookie: String? = null
+    ): List<TSukiPlaylist> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val communityParams = "EgeKAQQoAEABagoQAxAEEAkQChAFEBEQEBAV"
+        val firstResp = withTimeoutOrNull(8_000L) {
+            searchMusicRawWithParams(query, communityParams, visitorData, cookie)
+        }
+        val firstList = firstResp?.let { extractPlaylistsFromSearchResponse(it) }.orEmpty()
+        if (firstList.isNotEmpty()) return@withContext firstList
+        val fallbackResp = withTimeoutOrNull(8_000L) {
+            searchMusicRawWithParams(query, MusicSearchFilter.PLAYLISTS.params, visitorData, cookie)
+        }
+        fallbackResp?.let { extractPlaylistsFromSearchResponse(it) }.orEmpty()
+    }
+
+    suspend fun searchArtists(
+        query: String,
+        visitorData: String? = null,
+        cookie: String? = null
+    ): List<MusicArtistItem> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val resp = withTimeoutOrNull(5_000L) {
+            searchMusicRaw(query, MusicSearchFilter.ARTISTS, visitorData, cookie)
+        } ?: return@withContext emptyList()
+        parseTypedSearchResults(resp)
+            .filterIsInstance<MusicSearchResult.Artist>()
+            .map { it.item }
+            .filter { it.browseId.isNotBlank() && it.name.isNotBlank() }
+    }
+
+    suspend fun searchAlbums(
+        query: String,
+        visitorData: String? = null,
+        cookie: String? = null
+    ): List<MusicAlbumItem> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val resp = withTimeoutOrNull(5_000L) {
+            searchMusicRaw(query, MusicSearchFilter.ALBUMS, visitorData, cookie)
+        } ?: return@withContext emptyList()
+        parseTypedSearchResults(resp)
+            .filterIsInstance<MusicSearchResult.Album>()
+            .map { it.item }
+            .filter { it.browseId.isNotBlank() && it.title.isNotBlank() }
+    }
+
+    private fun extractPlaylistsFromSearchResponse(root: JsonElement): List<TSukiPlaylist> {
+        val out = mutableListOf<TSukiPlaylist>()
+        try {
+            val tabs = root.jsonObject["contents"]?.jsonObject
+                ?.get("tabbedSearchResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray
+                ?: root.jsonObject["contents"]?.jsonObject
+                    ?.get("twoColumnBrowseResultsRenderer")?.jsonObject
+                    ?.get("tabs")?.jsonArray
+                ?: JsonArray(emptyList())
+            val tabRenderer = tabs.firstOrNull()?.jsonObject?.get("tabRenderer")?.jsonObject
+            val sectionList = tabRenderer?.get("content")?.jsonObject?.get("sectionListRenderer")?.jsonObject
+            val contents = sectionList?.get("contents")?.jsonArray ?: JsonArray(emptyList())
+            for (section in contents) {
+                val shelf = section.jsonObject["musicShelfRenderer"]?.jsonObject
+                    ?: section.jsonObject["musicCardShelfRenderer"]?.jsonObject
+                    ?: continue
+                val items = shelf["contents"]?.jsonArray ?: continue
+                for (item in items) {
+                    val renderer = item.jsonObject["musicResponsiveListItemRenderer"]?.jsonObject
+                        ?: item.jsonObject["musicTwoRowItemRenderer"]?.jsonObject
+                        ?: continue
+                    extractPlaylistFromRenderer(renderer)?.let { out.add(it) }
+                }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+        return out.distinctBy { it.id }
+    }
+
+    suspend fun searchVideosWeb(
+        query: String,
+        params: String? = null,
+        continuation: String? = null,
+        visitorData: String? = null,
+        cookie: String? = null,
+        dataSyncId: String? = null
+    ): VideoSearchPage = withContext(Dispatchers.IO) {
+        if (continuation.isNullOrBlank() && query.isBlank()) {
+            return@withContext VideoSearchPage(emptyList(), null)
+        }
+        val cleanSyncId = dataSyncId?.substringBefore("||")?.takeIf { it.isNotBlank() }
+        val sapisidHash = cookie?.takeIf { it.isNotBlank() }?.let { buildSapisidHash(it, YT_ORIGIN) }
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", WEB_CLIENT_NAME)
+                    put("clientVersion", WEB_CLIENT_VERSION)
+                    put("hl", getClientHl())
+                    put("gl", getClientGl())
+                    if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+                }
+                if (cleanSyncId != null) {
+                    putJsonObject("user") {
+                        put("onBehalfOfUser", cleanSyncId)
+                        put("lockedSafetyMode", false)
+                    }
+                }
+            }
+            if (!continuation.isNullOrBlank()) {
+                put("continuation", continuation)
+            } else {
+                put("query", query)
+                if (!params.isNullOrBlank()) put("params", params)
+            }
+        }
+        val root = withTimeout(10_000L) {
+            withRetry(maxAttempts = 2, initialDelay = 300L) {
+                httpClient.post("${YT_API_BASE}search") {
+                    contentType(ContentType.Application.Json)
+                    parameter("prettyPrint", false)
+                    headers {
+                        append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                        append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                        append("X-Origin", YT_ORIGIN)
+                        append("Origin", YT_ORIGIN)
+                        append(HttpHeaders.Referrer, YT_REFERER)
+                        append("Accept-Language", getAcceptLanguageHeader())
+                        append(HttpHeaders.UserAgent, USER_AGENT)
+                        if (!visitorData.isNullOrBlank()) append("X-Goog-Visitor-Id", visitorData)
+                        if (!cookie.isNullOrBlank()) append("Cookie", cookie)
+                        if (sapisidHash != null) append("Authorization", sapisidHash)
+                    }
+                    setBody(body)
+                }.body<JsonElement>()
+            }
+        }
+        parseVideoSearchPage(root)
+    }
+
+    suspend fun searchMusicPage(
+        query: String,
+        filter: MusicSearchFilter,
+        continuation: String? = null,
+        visitorData: String? = null,
+        cookie: String? = null
+    ): MusicSearchPage = withContext(Dispatchers.IO) {
+        if (continuation.isNullOrBlank() && query.isBlank()) {
+            return@withContext MusicSearchPage(filter = filter)
+        }
+        val sapisidHash = cookie?.takeIf { it.isNotBlank() }?.let { buildSapisidHash(it) }
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", WEB_REMIX_CLIENT_NAME)
+                    put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+                    put("hl", getClientHl())
+                    put("gl", getClientGl())
+                    if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+                }
+                putJsonObject("user") {
+                    put("lockedSafetyMode", false)
+                }
+            }
+            if (!continuation.isNullOrBlank()) {
+                put("continuation", continuation)
+            } else {
+                put("query", query)
+                put("params", filter.params)
+            }
+        }
+        val root = withTimeout(8_000L) {
+            withRetry(maxAttempts = 2, initialDelay = 300L) {
+                httpClient.post("${YTM_API_BASE}search") {
+                    contentType(ContentType.Application.Json)
+                    parameter("prettyPrint", false)
+                    headers {
+                        append("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+                        append("X-YouTube-Client-Version", WEB_REMIX_CLIENT_VERSION)
+                        append("X-Origin", YTM_ORIGIN)
+                        append("Origin", YTM_ORIGIN)
+                        append(HttpHeaders.Referrer, YTM_REFERER)
+                        append("Accept-Language", getAcceptLanguageHeader())
+                        append(HttpHeaders.UserAgent, USER_AGENT)
+                        if (!visitorData.isNullOrBlank()) append("X-Goog-Visitor-Id", visitorData)
+                        if (!cookie.isNullOrBlank()) append("Cookie", cookie)
+                        if (sapisidHash != null) append("Authorization", sapisidHash)
+                    }
+                    setBody(body)
+                }.body<JsonElement>()
+            }
+        }
+        parseMusicSearchPage(root, filter)
+    }
+
+    suspend fun fetchMusicSearchSuggestionsRaw(query: String): JsonElement? = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext null
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", WEB_REMIX_CLIENT_NAME)
+                    put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+                    put("hl", getClientHl())
+                    put("gl", getClientGl())
+                }
+            }
+            put("input", query)
+        }
+        try {
+            withTimeoutOrNull(3_500L) {
+                httpClient.post("${YTM_API_BASE}music/get_search_suggestions") {
+                    contentType(ContentType.Application.Json)
+                    parameter("prettyPrint", false)
+                    headers {
+                        append("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+                        append("X-YouTube-Client-Version", WEB_REMIX_CLIENT_VERSION)
+                        append("X-Origin", YTM_ORIGIN)
+                        append("Origin", YTM_ORIGIN)
+                        append(HttpHeaders.Referrer, YTM_REFERER)
+                        append("Accept-Language", getAcceptLanguageHeader())
+                        append(HttpHeaders.UserAgent, USER_AGENT)
+                    }
+                    setBody(body)
+                }.body<JsonElement>()
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+    }
+
+    suspend fun fetchGoogleSuggestRaw(query: String, hl: String = getClientHl()): String? = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext null
+        try {
+            withTimeoutOrNull(3_500L) {
+                val response = httpClient.get("https://suggestqueries.google.com/complete/search") {
+                    parameter("client", "firefox")
+                    parameter("ds", "yt")
+                    parameter("hl", hl)
+                    parameter("q", query)
+                    headers {
+                        append(HttpHeaders.UserAgent, USER_AGENT)
+                    }
+                }
+                if (response.status.isSuccess()) response.bodyAsText() else null
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
     }
 
     private suspend fun searchMusicRaw(
         query: String,
         filter: MusicSearchFilter,
+        visitorData: String?,
+        cookie: String?
+    ): JsonElement? = searchMusicRawWithParams(query, filter.params, visitorData, cookie)
+
+    private suspend fun searchMusicRawWithParams(
+        query: String,
+        params: String,
         visitorData: String?,
         cookie: String?
     ): JsonElement? = withContext(Dispatchers.IO) {
@@ -1634,7 +2730,7 @@ class TSukiInnerTubeClient private constructor() {
                 }
             }
             put("query", query)
-            put("params", filter.params)
+            put("params", params)
         }
 
         try {
@@ -1709,14 +2805,20 @@ class TSukiInnerTubeClient private constructor() {
                 ?.get("popup")?.jsonObject
                 ?.get("multiPageMenuRenderer")?.jsonObject
             val header = popup?.get("header")?.jsonObject?.get("activeAccountHeaderRenderer")?.jsonObject
-            val name = header?.get("accountName")?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
-                ?: header?.get("accountName")?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
-                ?: "Usuario"
-            val email = header?.get("email")?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
-                ?: header?.get("email")?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
-            val handle = header?.get("channelHandle")?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
-                ?: header?.get("channelHandle")?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
-            val avatar = header?.get("accountPhoto")?.jsonObject?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+                ?: return@withContext null
+            val name = header["accountName"]?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+                ?: header["accountName"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
+                ?: return@withContext null
+            val email = header["email"]?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+                ?: header["email"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
+            val handle = header["channelHandle"]?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+                ?: header["channelHandle"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
+            val rawAvatar = header["accountPhoto"]?.jsonObject?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+            val avatar = when {
+                rawAvatar.isNullOrBlank() -> null
+                rawAvatar.startsWith("//") -> "https:$rawAvatar"
+                else -> rawAvatar
+            }
 
             YouTubeAccountInfo(
                 name = name,
@@ -2456,13 +3558,18 @@ class TSukiInnerTubeClient private constructor() {
                 ?.takeIf { it.isNotBlank() } ?: continue
             val subtitle = h["subtitle"]?.jsonObject?.get("runs")?.jsonArray
                 ?.joinToString(" ") { it.jsonObject["text"]?.jsonPrimitive?.content ?: "" } ?: ""
+            val straplineArtist = h["straplineTextOne"]?.jsonObject?.get("runs")?.jsonArray
+                ?.let { extractArtistAndAlbumFromRuns(it).first }
+                ?.takeIf { it.isNotBlank() }
+                ?: com.example.tsuki.data.local.ArtistNameNormalizer.extractPrimaryArtist(subtitle)
+                    .ifBlank { subtitle }
             val thumb = h["thumbnail"]?.jsonObject?.get("musicThumbnailRenderer")?.jsonObject
                 ?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
                 ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content ?: ""
             return MusicAlbumItem(
                 browseId = browseId,
                 title = title,
-                artist = subtitle,
+                artist = straplineArtist,
                 year = null,
                 thumbnails = listOfNotNull(thumb.takeIf { it.isNotBlank() }),
                 trackCount = trackCount
@@ -2495,7 +3602,7 @@ class TSukiInnerTubeClient private constructor() {
                 track.copy(
                     album = if (track.album.isBlank()) header.title else track.album,
                     artist = if ((track.artist.isBlank() || track.artist == "YouTube Music") && header.artist.isNotBlank()) header.artist else track.artist,
-                    artworkUrl = if ((track.artworkUrl.isNullOrBlank() || track.artworkUrl.contains("hqdefault.jpg")) && header.thumbnails.isNotEmpty()) header.thumbnails.first() else track.artworkUrl
+                    artworkUrl = if ((track.artworkUrl.isNullOrBlank() || track.artworkUrl.contains("hqdefault.jpg")) && header.thumbnails.isNotEmpty()) header.thumbnails.last() else track.artworkUrl
                 )
             }
             val result = AlbumDetail(header = header, tracks = enriched)
@@ -2576,7 +3683,7 @@ class TSukiInnerTubeClient private constructor() {
                 track.copy(
                     album = if (track.album.isBlank()) title else track.album,
                     artist = if ((track.artist.isBlank() || track.artist == "YouTube Music") && artist.isNotBlank()) artist else track.artist,
-                    artworkUrl = if ((track.artworkUrl.isNullOrBlank() || track.artworkUrl.contains("hqdefault.jpg")) && thumbnails.isNotEmpty()) thumbnails.first() else track.artworkUrl
+                    artworkUrl = if ((track.artworkUrl.isNullOrBlank() || track.artworkUrl.contains("hqdefault.jpg")) && thumbnails.isNotEmpty()) thumbnails.last() else track.artworkUrl
                 )
             }
             AlbumDetail(
@@ -2597,63 +3704,145 @@ class TSukiInnerTubeClient private constructor() {
         }
     }
 
+    suspend fun fetchArtistPage(
+        browseId: String,
+        accountKey: String,
+        visitorData: String? = null,
+        cookie: String? = null,
+        isOnline: Boolean = true,
+        forceRefresh: Boolean = false
+    ): ArtistLoadResult = withContext(Dispatchers.IO) {
+        artistLoader.load(
+            browseId = browseId,
+            accountKey = accountKey,
+            visitorData = visitorData,
+            cookie = cookie,
+            isOnline = isOnline,
+            forceRefresh = forceRefresh
+        )
+    }
+
     suspend fun fetchArtistContent(
         browseId: String,
         visitorData: String? = null,
         cookie: String? = null
-    ): ArtistDetail? = withContext(Dispatchers.IO) {
-        if (browseId.isBlank()) return@withContext null
-        artistMemoryCache[browseId]?.let { return@withContext it }
-        try {
-            val response = postAuthorizedBrowse(browseId, cookie, visitorData, null)
-            val parsed = parseArtistBrowse(response) ?: return@withContext null
-            val fullTopSongs = if (!parsed.topSongsPlaylistId.isNullOrBlank()) {
-                val fetched = try {
-                    fetchPlaylistTracks(
-                        playlistId = parsed.topSongsPlaylistId,
-                        cookie = cookie ?: "",
-                        visitorData = visitorData,
-                        maxTracks = 25
-                    ).take(25)
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    emptyList()
-                }
-                if (fetched.isNotEmpty()) fetched else parsed.topSongs
-            } else {
-                parsed.topSongs
-            }
-            val enriched = parsed.copy(topSongs = fullTopSongs)
-            if (artistMemoryCache.size > 50) artistMemoryCache.clear()
-            artistMemoryCache[browseId] = enriched
-            enriched
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "fetchArtistContent failed: ${e.message}", e)
-            null
+    ): ArtistPage? {
+        val accountKey = ArtistCache.accountKeyFor(null, cookie, null)
+        return when (val result = fetchArtistPage(browseId, accountKey, visitorData, cookie, isOnline = true, forceRefresh = false)) {
+            is ArtistLoadResult.Success -> result.page
+            is ArtistLoadResult.Failure -> null
         }
     }
 
-    internal fun parseArtistBrowse(root: JsonElement): ArtistDetail? {
+    private fun extractArtistText(node: JsonObject?): String? {
+        if (node == null) return null
+        node["simpleText"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        return node["runs"]?.jsonArray
+            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+            ?.joinToString("")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractHeaderStats(headerRenderer: JsonObject): Pair<String?, String?> {
+        val candidates = mutableListOf<String>()
+        fun addTextParts(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            val parts = raw.split("•", "·", "\n").map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.size > 1) {
+                candidates.addAll(parts)
+            } else {
+                candidates.add(raw.trim())
+            }
+        }
+        addTextParts(extractArtistText(headerRenderer["subtitle"]?.jsonObject))
+        addTextParts(extractArtistText(headerRenderer["secondSubtitle"]?.jsonObject))
+        val subButton = headerRenderer["subscriptionButton"]?.jsonObject
+            ?.get("subscribeButtonRenderer")?.jsonObject
+        if (subButton != null) {
+            addTextParts(extractArtistText(subButton["longSubscriberCountText"]?.jsonObject))
+            addTextParts(extractArtistText(subButton["subscriberCountText"]?.jsonObject))
+            addTextParts(extractArtistText(subButton["shortSubscriberCountText"]?.jsonObject))
+        }
+
+        var subscriberText: String? = null
+        var monthlyListenersText: String? = null
+        for (candidate in candidates) {
+            val norm = ArtistReleaseClassifier.normalize(candidate)
+            if (monthlyListenersText == null &&
+                (norm.contains("oyente") || norm.contains("listener") || norm.contains("mensual") || norm.contains("monthly"))
+            ) {
+                monthlyListenersText = candidate
+            } else if (subscriberText == null &&
+                (norm.contains("suscriptor") || norm.contains("subscriber") || norm.contains("seguidor"))
+            ) {
+                subscriberText = candidate
+            }
+        }
+        return subscriberText to monthlyListenersText
+    }
+
+    private fun extractHeaderChannelId(headerRenderer: JsonObject, fallbackBrowseId: String): String? {
+        val fromSubButton = headerRenderer["subscriptionButton"]?.jsonObject
+            ?.get("subscribeButtonRenderer")?.jsonObject
+            ?.get("channelId")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.startsWith("UC") }
+        if (fromSubButton != null) return fromSubButton
+
+        val fromHeaderNav = headerRenderer["navigationEndpoint"]?.jsonObject
+            ?.get("browseEndpoint")?.jsonObject
+            ?.get("browseId")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.startsWith("UC") }
+        if (fromHeaderNav != null) return fromHeaderNav
+
+        return fallbackBrowseId.takeIf { it.startsWith("UC") }
+    }
+
+    private fun extractHeaderRadioPlaylistId(headerRenderer: JsonObject): String? {
+        val startRadio = headerRenderer["startRadioButton"]?.jsonObject ?: return null
+        val nav = startRadio["buttonRenderer"]?.jsonObject?.get("navigationEndpoint")?.jsonObject
+            ?: startRadio["navigationEndpoint"]?.jsonObject
+            ?: return null
+        return nav["watchPlaylistEndpoint"]?.jsonObject?.get("playlistId")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: nav["watchEndpoint"]?.jsonObject?.get("playlistId")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun extractHeaderAvatarUrl(headerRenderer: JsonObject): String? {
+        val foreground = headerRenderer["foregroundThumbnail"]?.jsonObject
+            ?.get("musicThumbnailRenderer")?.jsonObject
+            ?.get("thumbnail")?.jsonObject
+            ?.get("thumbnails")?.jsonArray
+            ?.mapNotNull { it.jsonObject["url"]?.jsonPrimitive?.contentOrNull }
+            ?.lastOrNull()
+        return typedRendererThumbnails(headerRenderer).lastOrNull()
+            ?: foreground
+            ?: headerRenderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+                ?.mapNotNull { it.jsonObject["url"]?.jsonPrimitive?.contentOrNull }?.lastOrNull()
+            ?: headerRenderer["thumbnails"]?.jsonArray
+                ?.mapNotNull { it.jsonObject["url"]?.jsonPrimitive?.contentOrNull }?.lastOrNull()
+    }
+
+    internal fun parseArtistBrowse(root: JsonElement, browseId: String = ""): ArtistPage? {
         return try {
             val obj = root.jsonObject
-            val headerRenderer = obj["header"]?.jsonObject?.get("musicVisualHeaderRenderer")?.jsonObject
-                ?: obj["header"]?.jsonObject?.get("musicImmersiveHeaderRenderer")?.jsonObject
+            val headerRenderer = obj["header"]?.jsonObject?.get("musicImmersiveHeaderRenderer")?.jsonObject
+                ?: obj["header"]?.jsonObject?.get("musicVisualHeaderRenderer")?.jsonObject
                 ?: obj["header"]?.jsonObject?.get("musicDetailHeaderRenderer")?.jsonObject
-                ?: obj["contents"]?.jsonObject?.get("twoColumnBrowseResultsRenderer")?.jsonObject?.get("header")?.jsonObject?.get("musicVisualHeaderRenderer")?.jsonObject
                 ?: obj["contents"]?.jsonObject?.get("twoColumnBrowseResultsRenderer")?.jsonObject?.get("header")?.jsonObject?.get("musicImmersiveHeaderRenderer")?.jsonObject
+                ?: obj["contents"]?.jsonObject?.get("twoColumnBrowseResultsRenderer")?.jsonObject?.get("header")?.jsonObject?.get("musicVisualHeaderRenderer")?.jsonObject
                 ?: obj["contents"]?.jsonObject?.get("twoColumnBrowseResultsRenderer")?.jsonObject?.get("header")?.jsonObject?.get("musicDetailHeaderRenderer")?.jsonObject
-                ?: obj["contents"]?.jsonObject?.get("singleColumnBrowseResultsRenderer")?.jsonObject?.get("header")?.jsonObject?.get("musicVisualHeaderRenderer")?.jsonObject
                 ?: obj["contents"]?.jsonObject?.get("singleColumnBrowseResultsRenderer")?.jsonObject?.get("header")?.jsonObject?.get("musicImmersiveHeaderRenderer")?.jsonObject
+                ?: obj["contents"]?.jsonObject?.get("singleColumnBrowseResultsRenderer")?.jsonObject?.get("header")?.jsonObject?.get("musicVisualHeaderRenderer")?.jsonObject
                 ?: obj["contents"]?.jsonObject?.get("singleColumnBrowseResultsRenderer")?.jsonObject?.get("header")?.jsonObject?.get("musicDetailHeaderRenderer")?.jsonObject
                 ?: return null
-            val name = headerRenderer["title"]?.jsonObject
-                ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
-                ?.get("text")?.jsonPrimitive?.content ?: return null
-            val avatarUrl = typedRendererThumbnails(headerRenderer).lastOrNull()
-                ?: headerRenderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray?.mapNotNull { it.jsonObject["url"]?.jsonPrimitive?.content }?.lastOrNull()
-                ?: headerRenderer["thumbnails"]?.jsonArray?.mapNotNull { it.jsonObject["url"]?.jsonPrimitive?.content }?.lastOrNull()
+            val name = extractArtistText(headerRenderer["title"]?.jsonObject) ?: return null
+            val avatarUrl = extractHeaderAvatarUrl(headerRenderer)
+            val (subscriberText, monthlyListenersText) = extractHeaderStats(headerRenderer)
+            val channelId = extractHeaderChannelId(headerRenderer, browseId)
+            val radioPlaylistId = extractHeaderRadioPlaylistId(headerRenderer)
+
             val contents = obj["contents"]?.jsonObject
             val sections = mutableListOf<JsonArray>()
             contents?.get("twoColumnBrowseResultsRenderer")?.jsonObject?.get("tabs")?.jsonArray?.forEach { tab ->
@@ -2668,23 +3857,29 @@ class TSukiInnerTubeClient private constructor() {
                 ?.get("secondaryContents")?.jsonObject
                 ?.get("sectionListRenderer")?.jsonObject?.get("contents")?.jsonArray?.let { sections.add(it) }
             contents?.get("sectionListRenderer")?.jsonObject?.get("contents")?.jsonArray?.let { sections.add(it) }
+
             val topSongs = mutableListOf<MediaTrack>()
-            val albums = mutableListOf<MusicAlbumItem>()
+            val releases = mutableListOf<ArtistRelease>()
             var topSongsPlaylistId: String? = null
+            var topSongsSectionTitle: String? = null
+
             for (sectionArr in sections) {
                 for (section in sectionArr) {
                     val shelf = section.jsonObject["musicShelfRenderer"]?.jsonObject
                         ?: section.jsonObject["musicPlaylistShelfRenderer"]?.jsonObject
                     if (shelf != null) {
+                        if (topSongsSectionTitle == null) {
+                            topSongsSectionTitle = extractArtistText(shelf["title"]?.jsonObject)
+                        }
                         val playlistId = shelf["bottomEndpoint"]?.jsonObject
                             ?.get("browseEndpoint")?.jsonObject
-                            ?.get("browseId")?.jsonPrimitive?.content
+                            ?.get("browseId")?.jsonPrimitive?.contentOrNull
                             ?: shelf["title"]?.jsonObject
                                 ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
                                 ?.get("navigationEndpoint")?.jsonObject
                                 ?.get("browseEndpoint")?.jsonObject
-                                ?.get("browseId")?.jsonPrimitive?.content
-                        if (playlistId != null && topSongsPlaylistId == null) {
+                                ?.get("browseId")?.jsonPrimitive?.contentOrNull
+                        if (!playlistId.isNullOrBlank() && topSongsPlaylistId == null) {
                             topSongsPlaylistId = playlistId
                         }
                         val shelfItems = shelf["contents"]?.jsonArray
@@ -2693,20 +3888,48 @@ class TSukiInnerTubeClient private constructor() {
                             topSongs.addAll(parseMusicShelfItems(JsonArray(filtered), ""))
                         }
                     }
-                    section.jsonObject["musicCarouselShelfRenderer"]?.jsonObject?.get("contents")?.jsonArray?.let { items ->
-                        for (item in items) {
-                            parseCarouselAlbumItem(item.jsonObject, name)?.let { albums.add(it) }
+                    val carousel = section.jsonObject["musicCarouselShelfRenderer"]?.jsonObject
+                    if (carousel != null) {
+                        val sectionTitle = extractArtistText(
+                            carousel["header"]?.jsonObject
+                                ?.get("musicCarouselShelfBasicHeaderRenderer")?.jsonObject
+                                ?.get("title")?.jsonObject
+                        ).orEmpty()
+                        carousel["contents"]?.jsonArray?.forEach { item ->
+                            val itemObj = item.jsonObject
+                            val renderer = itemObj["musicTwoRowItemRenderer"]?.jsonObject ?: return@forEach
+                            val nav = renderer["navigationEndpoint"]?.jsonObject ?: return@forEach
+                            if (nav.containsKey("watchEndpoint") || nav.containsKey("watchPlaylistEndpoint")) return@forEach
+                            val itemBrowseId = nav["browseEndpoint"]?.jsonObject
+                                ?.get("browseId")?.jsonPrimitive?.contentOrNull ?: return@forEach
+                            if (!itemBrowseId.startsWith("MPRE")) return@forEach
+                            val album = parseCarouselAlbumItem(itemObj, name) ?: return@forEach
+                            val rawSubtitle = typedRendererSubtitle(renderer)
+                            val kind = ArtistReleaseClassifier.classify(sectionTitle, rawSubtitle)
+                            releases.add(
+                                ArtistRelease(
+                                    album = album,
+                                    kind = kind,
+                                    sectionTitle = sectionTitle
+                                )
+                            )
                         }
                     }
                 }
             }
-            if (topSongs.isEmpty() && albums.isEmpty()) return null
-            ArtistDetail(
+
+            ArtistPage(
+                browseId = browseId.ifBlank { channelId.orEmpty() },
                 name = name,
-                topSongs = topSongs,
-                albums = albums,
                 avatarUrl = avatarUrl,
-                topSongsPlaylistId = topSongsPlaylistId
+                subscriberText = subscriberText,
+                monthlyListenersText = monthlyListenersText,
+                channelId = channelId,
+                topSongsPlaylistId = topSongsPlaylistId,
+                radioPlaylistId = radioPlaylistId,
+                topSongsSectionTitle = topSongsSectionTitle,
+                topSongs = ArtistReleaseClassifier.normalizeTopSongs(topSongs, ArtistLoader.MAX_TOP_SONGS),
+                releases = ArtistReleaseClassifier.dedupeReleases(releases)
             )
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -2858,18 +4081,21 @@ class TSukiInnerTubeClient private constructor() {
     suspend fun fetchForYouVideos(
         cookie: String,
         visitorData: String? = null,
-        continuation: String? = null
-    ): ForYouPage = browseWebGridFeed("FEwhat_to_watch", cookie, visitorData, continuation)
+        continuation: String? = null,
+        dataSyncId: String? = null
+    ): ForYouPage = browseWebGridFeed("FEwhat_to_watch", cookie, visitorData, continuation, dataSyncId)
 
     private suspend fun browseWebGridFeed(
         browseId: String,
         cookie: String,
         visitorData: String?,
-        continuation: String?
+        continuation: String?,
+        dataSyncId: String? = null
     ): ForYouPage = withContext(Dispatchers.IO) {
         if (cookie.isBlank()) return@withContext ForYouPage(emptyList())
         try {
             val sapisidHash = buildSapisidHash(cookie, YT_ORIGIN)
+            val cleanSyncId = dataSyncId?.substringBefore("||")?.takeIf { it.isNotBlank() }
 
             val body = buildJsonObject {
                 putJsonObject("context") {
@@ -2879,6 +4105,12 @@ class TSukiInnerTubeClient private constructor() {
                         put("hl", getClientHl())
                         put("gl", getClientGl())
                         if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+                    }
+                    if (cleanSyncId != null) {
+                        putJsonObject("user") {
+                            put("onBehalfOfUser", cleanSyncId)
+                            put("lockedSafetyMode", false)
+                        }
                     }
                 }
                 if (continuation == null) put("browseId", browseId)
@@ -2901,35 +4133,175 @@ class TSukiInnerTubeClient private constructor() {
                 setBody(body)
             }.body<JsonElement>()
 
-            val gridObj: JsonObject?
-            val gridItems: JsonArray?
-            if (continuation == null) {                val grid = response.jsonObject["contents"]?.jsonObject
-                    ?.get("twoColumnBrowseResultsRenderer")?.jsonObject
-                    ?.get("tabs")?.jsonArray?.firstOrNull()?.jsonObject
-                    ?.get("tabRenderer")?.jsonObject?.get("content")?.jsonObject
-                    ?.get("richGridRenderer")?.jsonObject
-                gridObj = grid
-                gridItems = grid?.get("contents")?.jsonArray
-            } else {
-
-                val append = response.jsonObject["onResponseReceivedActions"]?.jsonArray
-                    ?.firstOrNull()?.jsonObject
-                    ?.get("appendContinuationItemsAction")?.jsonObject
-                val appendItems = append?.get("continuationItems")?.jsonArray
-                val richCont = response.jsonObject["continuationContents"]?.jsonObject
-                    ?.get("richGridContinuation")?.jsonObject
-                gridObj = append ?: richCont
-                gridItems = appendItems ?: richCont?.get("contents")?.jsonArray
-            }
-            val tracks = parseRichGridItems(gridItems ?: JsonArray(emptyList()))
-                .distinctBy { it.id }
-            val nextContinuation = extractGridContinuation(gridObj, gridItems)
-            ForYouPage(tracks, nextContinuation)
+            parseWebGridFeedResponse(response.jsonObject, isContinuation = continuation != null)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "browseWebGridFeed failed: ${e.message}", e)
             ForYouPage(emptyList())
+        }
+    }
+
+    internal fun parseWebGridFeedResponse(root: JsonObject, isContinuation: Boolean): ForYouPage {
+        val gridObj: JsonObject?
+        val gridItems: JsonArray?
+        val chips: List<YouTubeFeedChip>
+        if (!isContinuation) {
+            val grid = root["contents"]?.jsonObject
+                ?.get("twoColumnBrowseResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("tabRenderer")?.jsonObject?.get("content")?.jsonObject
+                ?.get("richGridRenderer")?.jsonObject
+            gridObj = grid
+            gridItems = grid?.get("contents")?.jsonArray
+            val chipArray = grid?.get("header")?.jsonObject
+                ?.get("feedFilterChipBarRenderer")?.jsonObject
+                ?.get("contents")?.jsonArray
+            chips = parseFeedFilterChips(chipArray)
+        } else {
+            val actions = root["onResponseReceivedActions"]?.jsonArray.orEmpty()
+            val appendAction = actions.firstNotNullOfOrNull {
+                it.jsonObject["appendContinuationItemsAction"]?.jsonObject
+            }
+            val reloadAction = actions.firstNotNullOfOrNull { action ->
+                val cmd = action.jsonObject["reloadContinuationItemsCommand"]?.jsonObject ?: return@firstNotNullOfOrNull null
+                val slot = cmd["slot"]?.jsonPrimitive?.contentOrNull
+                if (slot == null || slot == "RELOAD_CONTINUATION_SLOT_BODY") cmd else null
+            }
+            val actionObj = reloadAction ?: appendAction
+            val actionItems = actionObj?.get("continuationItems")?.jsonArray
+            val richCont = root["continuationContents"]?.jsonObject
+                ?.get("richGridContinuation")?.jsonObject
+            gridObj = actionObj ?: richCont
+            gridItems = actionItems ?: richCont?.get("contents")?.jsonArray
+            chips = emptyList()
+        }
+        val items = gridItems ?: JsonArray(emptyList())
+        val tracks = parseRichGridItems(items).distinctBy { it.id }
+        val shorts = parseRichSectionShorts(items).distinctBy { it.id }
+        val nextContinuation = extractGridContinuation(gridObj, gridItems)
+        return ForYouPage(
+            tracks = tracks,
+            continuation = nextContinuation,
+            chips = chips,
+            shorts = shorts
+        )
+    }
+
+    private fun parseFeedFilterChips(chipArray: JsonArray?): List<YouTubeFeedChip> {
+        if (chipArray == null) return emptyList()
+        val seen = mutableSetOf<String>()
+        val result = mutableListOf<YouTubeFeedChip>()
+        for (item in chipArray) {
+            val renderer = item.jsonObject["chipCloudChipRenderer"]?.jsonObject ?: continue
+            val textObj = renderer["text"]?.jsonObject ?: continue
+            val title = textObj["simpleText"]?.jsonPrimitive?.contentOrNull
+                ?: textObj["runs"]?.jsonArray?.joinToString("") {
+                    it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: ""
+                }
+            val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            if (!seen.add(cleanTitle)) continue
+            val isSelected = renderer["isSelected"]?.jsonPrimitive?.booleanOrNull ?: false
+            val token = renderer["navigationEndpoint"]?.jsonObject
+                ?.get("continuationCommand")?.jsonObject
+                ?.get("token")?.jsonPrimitive?.contentOrNull
+            result.add(YouTubeFeedChip(title = cleanTitle, continuationToken = token, isSelected = isSelected))
+        }
+        return result
+    }
+
+    private fun parseRichSectionShorts(items: JsonArray): List<MediaTrack> {
+        val shorts = mutableListOf<MediaTrack>()
+        for (item in items) {
+            val sectionContent = item.jsonObject["richSectionRenderer"]?.jsonObject
+                ?.get("content")?.jsonObject ?: continue
+            val richShelfItems = sectionContent["richShelfRenderer"]?.jsonObject
+                ?.get("contents")?.jsonArray.orEmpty()
+            for (shelfItem in richShelfItems) {
+                val content = shelfItem.jsonObject["richItemRenderer"]?.jsonObject
+                    ?.get("content")?.jsonObject ?: shelfItem.jsonObject
+                val shortTrack = content["shortsLockupViewModel"]?.jsonObject?.let { parseShortsLockupViewModel(it) }
+                    ?: content["reelItemRenderer"]?.jsonObject?.let { parseReelItemRenderer(it) }
+                if (shortTrack != null) shorts.add(shortTrack)
+            }
+            val reelShelfItems = sectionContent["reelShelfRenderer"]?.jsonObject
+                ?.get("items")?.jsonArray.orEmpty()
+            for (reelItem in reelShelfItems) {
+                val obj = reelItem.jsonObject
+                val shortTrack = obj["shortsLockupViewModel"]?.jsonObject?.let { parseShortsLockupViewModel(it) }
+                    ?: obj["reelItemRenderer"]?.jsonObject?.let { parseReelItemRenderer(it) }
+                if (shortTrack != null) shorts.add(shortTrack)
+            }
+        }
+        return shorts
+    }
+
+    private fun parseShortsLockupViewModel(lockup: JsonObject): MediaTrack? {
+        return try {
+            val videoId = lockup["onTap"]?.jsonObject
+                ?.get("innertubeCommand")?.jsonObject
+                ?.get("reelWatchEndpoint")?.jsonObject
+                ?.get("videoId")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.length == 11 }
+                ?: return null
+            val overlay = lockup["overlayMetadata"]?.jsonObject
+            val title = overlay?.get("primaryText")?.jsonObject
+                ?.get("content")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: lockup["accessibilityText"]?.jsonPrimitive?.contentOrNull
+                ?: return null
+            val viewText = overlay?.get("secondaryText")?.jsonObject
+                ?.get("content")?.jsonPrimitive?.contentOrNull
+            val thumbnail = lockup["thumbnail"]?.jsonObject
+                ?.get("sources")?.jsonArray
+                ?.maxByOrNull { it.jsonObject["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+                ?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            MediaTrack(
+                id = videoId,
+                title = title,
+                artist = "Shorts",
+                artworkUrl = thumbnail,
+                isLocal = false,
+                mediaType = MediaType.STREAM_VIDEO,
+                videoId = videoId,
+                viewCountText = viewText,
+                isVideoItem = true,
+                isShort = true
+            )
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+    }
+
+    private fun parseReelItemRenderer(renderer: JsonObject): MediaTrack? {
+        return try {
+            val videoId = renderer["videoId"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.length == 11 } ?: return null
+            val title = renderer["headline"]?.jsonObject
+                ?.get("simpleText")?.jsonPrimitive?.contentOrNull ?: return null
+            val viewText = renderer["viewCountText"]?.jsonObject
+                ?.get("simpleText")?.jsonPrimitive?.contentOrNull
+            val thumbnail = renderer["thumbnail"]?.jsonObject
+                ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
+                ?.get("url")?.jsonPrimitive?.contentOrNull
+                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            MediaTrack(
+                id = videoId,
+                title = title,
+                artist = "Shorts",
+                artworkUrl = thumbnail,
+                isLocal = false,
+                mediaType = MediaType.STREAM_VIDEO,
+                videoId = videoId,
+                viewCountText = viewText,
+                isVideoItem = true,
+                isShort = true
+            )
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
         }
     }
 
@@ -2970,13 +4342,140 @@ class TSukiInnerTubeClient private constructor() {
             ?.get("nextContinuationData")?.jsonObject?.get("continuation")?.jsonPrimitive?.content
     }
 
+    suspend fun fetchSubscriptionsFeed(
+        cookie: String,
+        visitorData: String? = null,
+        continuation: String? = null,
+        dataSyncId: String? = null
+    ): ForYouPage = browseWebGridFeed("FEsubscriptions", cookie, visitorData, continuation, dataSyncId)
+
     suspend fun fetchAccountSubscriptions(
         cookie: String,
-        visitorData: String? = null
+        visitorData: String? = null,
+        dataSyncId: String? = null
     ): List<TSukiAccountChannel> = withContext(Dispatchers.IO) {
         if (cookie.isBlank()) return@withContext emptyList()
         try {
             val sapisidHash = buildSapisidHash(cookie, YT_ORIGIN)
+            val cleanSyncId = dataSyncId?.substringBefore("||")?.takeIf { it.isNotBlank() }
+            val merged = LinkedHashMap<String, TSukiAccountChannel>()
+
+            try {
+                var feCont: String? = null
+                repeat(4) { pageIdx ->
+                    val feBody = buildJsonObject {
+                        putJsonObject("context") {
+                            putJsonObject("client") {
+                                put("clientName", WEB_CLIENT_NAME)
+                                put("clientVersion", WEB_CLIENT_VERSION)
+                                put("hl", getClientHl())
+                                put("gl", getClientGl())
+                                if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+                            }
+                            if (cleanSyncId != null) {
+                                putJsonObject("user") {
+                                    put("onBehalfOfUser", cleanSyncId)
+                                    put("lockedSafetyMode", false)
+                                }
+                            }
+                        }
+                        if (pageIdx == 0 || feCont == null) put("browseId", "FEchannels")
+                        else put("continuation", feCont)
+                    }
+                    val feResponse = httpClient.post("${YT_API_BASE}browse") {
+                        contentType(ContentType.Application.Json)
+                        parameter("prettyPrint", false)
+                        headers {
+                            append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                            append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                            append("X-Origin", YT_ORIGIN)
+                            append("Referer", YT_REFERER)
+                            append("Origin", YT_ORIGIN)
+                            append(HttpHeaders.UserAgent, USER_AGENT)
+                            append("Cookie", cookie)
+                            if (sapisidHash != null) append("Authorization", sapisidHash)
+                            visitorData?.takeIf { it.isNotBlank() }?.let { append("X-Goog-Visitor-Id", it) }
+                        }
+                        setBody(feBody)
+                    }.body<JsonElement>()
+                    val (parsedChannels, nextToken) = parseFEChannelsResponse(feResponse.jsonObject)
+                    parsedChannels.forEach { merged[it.channelId] = it }
+                    feCont = nextToken ?: return@repeat
+                }
+            } catch (_: Exception) {}
+
+            try {
+                val guideBody = buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", WEB_CLIENT_NAME)
+                            put("clientVersion", WEB_CLIENT_VERSION)
+                            put("hl", getClientHl())
+                            put("gl", getClientGl())
+                            if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+                        }
+                        if (cleanSyncId != null) {
+                            putJsonObject("user") {
+                                put("onBehalfOfUser", cleanSyncId)
+                                put("lockedSafetyMode", false)
+                            }
+                        }
+                    }
+                }
+                val response = httpClient.post("${YT_API_BASE}guide") {
+                    contentType(ContentType.Application.Json)
+                    parameter("prettyPrint", false)
+                    headers {
+                        append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                        append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                        append("X-Origin", YT_ORIGIN)
+                        append("Referer", YT_REFERER)
+                        append("Origin", YT_ORIGIN)
+                        append(HttpHeaders.UserAgent, USER_AGENT)
+                        append("Cookie", cookie)
+                        if (sapisidHash != null) append("Authorization", sapisidHash)
+                        visitorData?.takeIf { it.isNotBlank() }?.let { append("X-Goog-Visitor-Id", it) }
+                    }
+                    setBody(guideBody)
+                }.body<JsonElement>()
+                parseAccountChannels(response).forEach { merged.putIfAbsent(it.channelId, it) }
+            } catch (_: Exception) {}
+
+            if (merged.isEmpty()) {
+                try {
+                    val page = browseWebGridFeed("FEsubscriptions", cookie, visitorData, null, dataSyncId)
+                    page.tracks.forEach { track ->
+                        val cid = track.channelId
+                        if (!cid.isNullOrBlank() && cid.startsWith("UC") && !merged.containsKey(cid)) {
+                            merged[cid] = TSukiAccountChannel(cid, track.artist, track.channelThumbnailUrl ?: "")
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            val channels = merged.values.toList()
+            Log.d(TAG, "fetchAccountSubscriptions result=${channels.size}")
+            channels
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchAccountSubscriptions failed: ${e.message}", e)
+            emptyList()
+        }
+    }
+
+    suspend fun setChannelSubscribed(
+        channelId: String,
+        subscribe: Boolean,
+        cookie: String,
+        visitorData: String? = null,
+        dataSyncId: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (cookie.isBlank() || channelId.isBlank()) return@withContext false
+        try {
+            val sapisidHash = buildSapisidHash(cookie, YT_ORIGIN) ?: return@withContext false
+            val cleanSyncId = dataSyncId?.substringBefore("||")?.takeIf { it.isNotBlank() }
+            val endpoint = if (subscribe) "subscription/subscribe" else "subscription/unsubscribe"
             val body = buildJsonObject {
                 putJsonObject("context") {
                     putJsonObject("client") {
@@ -2986,9 +4485,16 @@ class TSukiInnerTubeClient private constructor() {
                         put("gl", getClientGl())
                         if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
                     }
+                    if (cleanSyncId != null) {
+                        putJsonObject("user") {
+                            put("onBehalfOfUser", cleanSyncId)
+                            put("lockedSafetyMode", false)
+                        }
+                    }
                 }
+                putJsonArray("channelIds") { add(channelId) }
             }
-            val response = httpClient.post("${YT_API_BASE}guide") {
+            val response = httpClient.post("${YT_API_BASE}$endpoint") {
                 contentType(ContentType.Application.Json)
                 parameter("prettyPrint", false)
                 headers {
@@ -2999,35 +4505,82 @@ class TSukiInnerTubeClient private constructor() {
                     append("Origin", YT_ORIGIN)
                     append(HttpHeaders.UserAgent, USER_AGENT)
                     append("Cookie", cookie)
-                    if (sapisidHash != null) append("Authorization", sapisidHash)
+                    append("Authorization", sapisidHash)
                     visitorData?.takeIf { it.isNotBlank() }?.let { append("X-Goog-Visitor-Id", it) }
                 }
                 setBody(body)
-            }.body<JsonElement>()
-
-            val merged = LinkedHashMap<String, TSukiAccountChannel>()
-            parseAccountChannels(response).forEach { merged[it.channelId] = it }
-            var contToken: String? = null
-            try {
-                repeat(3) {
-                    val page = browseWebGridFeed("FEsubscriptions", cookie, visitorData, contToken)
-                    page.tracks.forEach { track ->
-                        val cid = track.channelId
-                        if (!cid.isNullOrBlank() && cid.startsWith("UC") && !merged.containsKey(cid)) {
-                            merged[cid] = TSukiAccountChannel(cid, track.artist, track.channelThumbnailUrl ?: "")
-                        }
-                    }
-                    contToken = page.continuation ?: return@repeat
-                }
-            } catch (_: Exception) {}
-            val channels = merged.values.toList()
-            Log.d(TAG, "fetchAccountSubscriptions result=${channels.size}")
-            channels
+            }
+            if (!response.status.isSuccess()) return@withContext false
+            val text = response.bodyAsText()
+            val parsed = Json.parseToJsonElement(text).jsonObject
+            parsed["error"] == null && parsed["errors"] == null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "fetchAccountSubscriptions failed: ${e.message}", e)
-            emptyList()
+            Log.w(TAG, "setChannelSubscribed failed: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun setVideoRating(
+        videoId: String,
+        rating: String,
+        cookie: String,
+        visitorData: String? = null,
+        dataSyncId: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (cookie.isBlank() || videoId.isBlank()) return@withContext false
+        try {
+            val sapisidHash = buildSapisidHash(cookie, YT_ORIGIN) ?: return@withContext false
+            val cleanSyncId = dataSyncId?.substringBefore("||")?.takeIf { it.isNotBlank() }
+            val endpoint = when (rating.uppercase()) {
+                "LIKE" -> "like/like"
+                "DISLIKE" -> "like/dislike"
+                else -> "like/removelike"
+            }
+            val body = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", WEB_CLIENT_NAME)
+                        put("clientVersion", WEB_CLIENT_VERSION)
+                        put("hl", getClientHl())
+                        put("gl", getClientGl())
+                        if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+                    }
+                    if (cleanSyncId != null) {
+                        putJsonObject("user") {
+                            put("onBehalfOfUser", cleanSyncId)
+                            put("lockedSafetyMode", false)
+                        }
+                    }
+                }
+                putJsonObject("target") { put("videoId", videoId) }
+            }
+            val response = httpClient.post("${YT_API_BASE}$endpoint") {
+                contentType(ContentType.Application.Json)
+                parameter("prettyPrint", false)
+                headers {
+                    append("X-YouTube-Client-Name", WEB_CLIENT_ID)
+                    append("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+                    append("X-Origin", YT_ORIGIN)
+                    append("Referer", YT_REFERER)
+                    append("Origin", YT_ORIGIN)
+                    append(HttpHeaders.UserAgent, USER_AGENT)
+                    append("Cookie", cookie)
+                    append("Authorization", sapisidHash)
+                    visitorData?.takeIf { it.isNotBlank() }?.let { append("X-Goog-Visitor-Id", it) }
+                }
+                setBody(body)
+            }
+            if (!response.status.isSuccess()) return@withContext false
+            val text = response.bodyAsText()
+            val parsed = Json.parseToJsonElement(text).jsonObject
+            parsed["error"] == null && parsed["errors"] == null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "setVideoRating failed: ${e.message}")
+            false
         }
     }
 
@@ -3210,7 +4763,7 @@ class TSukiInnerTubeClient private constructor() {
         } catch (_: Exception) { false }
     }
 
-    private fun parseAccountChannels(response: JsonElement): List<TSukiAccountChannel> {
+    internal fun parseAccountChannels(response: JsonElement): List<TSukiAccountChannel> {
         val channels = mutableListOf<TSukiAccountChannel>()
         try {
             val sections = response.jsonObject["items"]?.jsonArray ?: return emptyList()
@@ -3220,21 +4773,21 @@ class TSukiInnerTubeClient private constructor() {
                     ?: continue
                 val sectionItems = sectionObj["items"]?.jsonArray ?: continue
                 for (entry in sectionItems) {
-                    val renderer = entry.jsonObject["guideEntryRenderer"]?.jsonObject
-                        ?: entry.jsonObject["guideCollapsibleEntryRenderer"]?.jsonObject
-                        ?: continue
-                    val channelId = renderer["navigationEndpoint"]?.jsonObject
-                        ?.get("browseEndpoint")?.jsonObject
-                        ?.get("browseId")?.jsonPrimitive?.content ?: continue
-                    if (!channelId.startsWith("UC")) continue
-                    val title = renderer["title"]?.jsonObject?.get("runs")?.jsonArray
-                        ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
-                        ?: renderer["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
-                        ?: renderer["formattedTitle"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.content
-                        ?: continue
-                    val avatar = renderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
-                        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content ?: ""
-                    channels.add(TSukiAccountChannel(channelId, title, avatar))
+                    val entryObj = entry.jsonObject
+                    val direct = entryObj["guideEntryRenderer"]?.jsonObject
+                    if (direct != null) {
+                        parseGuideEntryChannel(direct)?.let { channels.add(it) }
+                    }
+                    val collapsible = entryObj["guideCollapsibleEntryRenderer"]?.jsonObject
+                    if (collapsible != null) {
+                        parseGuideEntryChannel(collapsible)?.let { channels.add(it) }
+                        collapsible["expandableItems"]?.jsonArray?.forEach { subEntry ->
+                            val subRenderer = subEntry.jsonObject["guideEntryRenderer"]?.jsonObject
+                            if (subRenderer != null) {
+                                parseGuideEntryChannel(subRenderer)?.let { channels.add(it) }
+                            }
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -3242,6 +4795,92 @@ class TSukiInnerTubeClient private constructor() {
             Log.w(TAG, "parseAccountChannels error: ${e.message}")
         }
         return channels.distinctBy { it.channelId }
+    }
+
+    private fun parseGuideEntryChannel(renderer: JsonObject): TSukiAccountChannel? {
+        val channelId = renderer["navigationEndpoint"]?.jsonObject
+            ?.get("browseEndpoint")?.jsonObject
+            ?.get("browseId")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.startsWith("UC") } ?: return null
+        val title = renderer["formattedTitle"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+            ?: renderer["title"]?.jsonObject?.get("runs")?.jsonArray
+                ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+            ?: renderer["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+            ?: return null
+        val rawAvatar = renderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+            ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: ""
+        val avatar = if (rawAvatar.startsWith("//")) "https:$rawAvatar" else rawAvatar
+        return TSukiAccountChannel(channelId, title, avatar)
+    }
+
+    internal fun parseFEChannelsResponse(root: JsonObject): Pair<List<TSukiAccountChannel>, String?> {
+        val channels = mutableListOf<TSukiAccountChannel>()
+        var continuation: String? = null
+
+        fun parseChannelRenderer(renderer: JsonObject) {
+            val channelId = renderer["channelId"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.startsWith("UC") } ?: return
+            val title = renderer["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                ?: renderer["title"]?.jsonObject?.get("runs")?.jsonArray
+                    ?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: "" }
+                    ?.takeIf { it.isNotBlank() }
+                ?: return
+            val rawAvatar = renderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: ""
+            val avatar = if (rawAvatar.startsWith("//")) "https:$rawAvatar" else rawAvatar
+            channels.add(TSukiAccountChannel(channelId, title, avatar))
+        }
+
+        fun scanItems(items: JsonArray?) {
+            if (items == null) return
+            for (item in items) {
+                val obj = item.jsonObject
+                obj["channelRenderer"]?.jsonObject?.let { parseChannelRenderer(it) }
+                obj["gridChannelRenderer"]?.jsonObject?.let { parseChannelRenderer(it) }
+                obj["continuationItemRenderer"]?.jsonObject?.let { cir ->
+                    val token = cir["continuationEndpoint"]?.jsonObject
+                        ?.get("continuationCommand")?.jsonObject
+                        ?.get("token")?.jsonPrimitive?.contentOrNull
+                    if (token != null) continuation = token
+                }
+                obj["itemSectionRenderer"]?.jsonObject?.let { isr ->
+                    scanItems(isr["contents"]?.jsonArray)
+                }
+                obj["shelfRenderer"]?.jsonObject?.get("content")?.jsonObject?.let { sc ->
+                    scanItems(sc["expandedShelfContentsRenderer"]?.jsonObject?.get("items")?.jsonArray)
+                    scanItems(sc["gridRenderer"]?.jsonObject?.get("items")?.jsonArray)
+                }
+            }
+        }
+
+        val tabs = root["contents"]?.jsonObject
+            ?.get("twoColumnBrowseResultsRenderer")?.jsonObject
+            ?.get("tabs")?.jsonArray.orEmpty()
+        for (tab in tabs) {
+            val sectionList = tab.jsonObject["tabRenderer"]?.jsonObject
+                ?.get("content")?.jsonObject
+                ?.get("sectionListRenderer")?.jsonObject
+            scanItems(sectionList?.get("contents")?.jsonArray)
+        }
+
+        root["onResponseReceivedActions"]?.jsonArray.orEmpty().forEach { action ->
+            val appendItems = action.jsonObject["appendContinuationItemsAction"]?.jsonObject
+                ?.get("continuationItems")?.jsonArray
+            scanItems(appendItems)
+        }
+
+        val contContents = root["continuationContents"]?.jsonObject
+        scanItems(contContents?.get("itemSectionContinuation")?.jsonObject?.get("contents")?.jsonArray)
+        scanItems(contContents?.get("sectionListContinuation")?.jsonObject?.get("contents")?.jsonArray)
+
+        if (continuation == null) {
+            continuation = contContents?.get("itemSectionContinuation")?.jsonObject
+                ?.get("continuations")?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("nextContinuationData")?.jsonObject
+                ?.get("continuation")?.jsonPrimitive?.contentOrNull
+        }
+
+        return channels.distinctBy { it.channelId } to continuation
     }
 
     private fun parseMusicSearchResults(root: JsonElement): List<MediaTrack> {
@@ -3278,6 +4917,380 @@ class TSukiInnerTubeClient private constructor() {
         return tracks
     }
 
+    internal fun parseMusicSearchPage(root: JsonElement, filter: MusicSearchFilter): MusicSearchPage {
+        val rawTyped = mutableListOf<MusicSearchResult>()
+        var nextContinuation: String? = null
+        try {
+            val rootObj = root.jsonObject
+            val tabs = rootObj["contents"]?.jsonObject
+                ?.get("tabbedSearchResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray
+                ?: rootObj["contents"]?.jsonObject
+                    ?.get("twoColumnBrowseResultsRenderer")?.jsonObject
+                    ?.get("tabs")?.jsonArray
+
+            if (tabs != null) {
+                val sectionList = tabs.firstOrNull()?.jsonObject
+                    ?.get("tabRenderer")?.jsonObject
+                    ?.get("content")?.jsonObject
+                    ?.get("sectionListRenderer")?.jsonObject
+                val sections = sectionList?.get("contents")?.jsonArray.orEmpty()
+                for (section in sections) {
+                    val obj = section.jsonObject
+                    val shelf = obj["musicShelfRenderer"]?.jsonObject
+                        ?: obj["musicCardShelfRenderer"]?.jsonObject
+                    if (shelf != null) {
+                        val shelfItems = shelf["contents"]?.jsonArray.orEmpty()
+                        collectTypedMusicRenderers(shelfItems, rawTyped)
+                        if (nextContinuation == null) {
+                            nextContinuation = extractNextContinuationDataToken(shelf["continuations"]?.jsonArray)
+                        }
+                    }
+                    if (nextContinuation == null) {
+                        nextContinuation = extractContinuationItemToken(obj)
+                    }
+                }
+                if (nextContinuation == null) {
+                    nextContinuation = extractNextContinuationDataToken(sectionList?.get("continuations")?.jsonArray)
+                }
+            }
+
+            val contContents = rootObj["continuationContents"]?.jsonObject
+            if (contContents != null) {
+                val shelfCont = contContents["musicShelfContinuation"]?.jsonObject
+                if (shelfCont != null) {
+                    collectTypedMusicRenderers(shelfCont["contents"]?.jsonArray.orEmpty(), rawTyped)
+                    nextContinuation = extractNextContinuationDataToken(shelfCont["continuations"]?.jsonArray)
+                }
+                val secCont = contContents["sectionListContinuation"]?.jsonObject
+                if (secCont != null) {
+                    for (section in secCont["contents"]?.jsonArray.orEmpty()) {
+                        val obj = section.jsonObject
+                        val shelf = obj["musicShelfRenderer"]?.jsonObject
+                            ?: obj["musicCardShelfRenderer"]?.jsonObject
+                        if (shelf != null) {
+                            collectTypedMusicRenderers(shelf["contents"]?.jsonArray.orEmpty(), rawTyped)
+                            if (nextContinuation == null) {
+                                nextContinuation = extractNextContinuationDataToken(shelf["continuations"]?.jsonArray)
+                            }
+                        }
+                    }
+                    if (nextContinuation == null) {
+                        nextContinuation = extractNextContinuationDataToken(secCont["continuations"]?.jsonArray)
+                    }
+                }
+            }
+
+            val commands = rootObj["onResponseReceivedCommands"]?.jsonArray
+                ?: rootObj["onResponseReceivedActions"]?.jsonArray
+            if (commands != null) {
+                for (cmd in commands) {
+                    val append = cmd.jsonObject["appendContinuationItemsAction"]?.jsonObject ?: continue
+                    val items = append["continuationItems"]?.jsonArray.orEmpty()
+                    collectTypedMusicRenderers(items, rawTyped)
+                    for (item in items) {
+                        val tok = extractContinuationItemToken(item.jsonObject)
+                        if (tok != null) nextContinuation = tok
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+
+        val merged = SearchResultPolicy.mergeTypedResults(listOf(filter to rawTyped))
+        return MusicSearchPage(
+            filter = filter,
+            songs = merged.songs,
+            albums = merged.albums,
+            artists = merged.artists,
+            playlists = merged.playlists,
+            continuation = nextContinuation
+        )
+    }
+
+    private fun collectTypedMusicRenderers(items: List<JsonElement>, out: MutableList<MusicSearchResult>) {
+        for (item in items) {
+            val obj = item.jsonObject
+            val renderer = obj["musicResponsiveListItemRenderer"]?.jsonObject
+                ?: obj["musicTwoRowItemRenderer"]?.jsonObject
+                ?: continue
+            val parsed = parseMusicRendererTyped(renderer, "Search")
+            if (parsed != null) out.add(parsed)
+        }
+    }
+
+    private fun extractNextContinuationDataToken(continuations: JsonArray?): String? {
+        if (continuations == null) return null
+        for (entry in continuations) {
+            val obj = entry.jsonObject
+            val tok = obj["nextContinuationData"]?.jsonObject?.get("continuation")?.jsonPrimitive?.contentOrNull
+                ?: obj["reloadContinuationData"]?.jsonObject?.get("continuation")?.jsonPrimitive?.contentOrNull
+            if (!tok.isNullOrBlank()) return tok
+        }
+        return null
+    }
+
+    private fun extractContinuationItemToken(obj: JsonObject): String? {
+        val cir = obj["continuationItemRenderer"]?.jsonObject ?: return null
+        return cir["continuationEndpoint"]?.jsonObject
+            ?.get("continuationCommand")?.jsonObject
+            ?.get("token")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun parseVideoSearchPage(root: JsonElement): VideoSearchPage {
+        val items = mutableListOf<VideoSearchItem>()
+        var continuation: String? = null
+        var didYouMean: String? = null
+        try {
+            val rootObj = root.jsonObject
+            val sectionListContents = rootObj["contents"]?.jsonObject
+                ?.get("twoColumnSearchResultsRenderer")?.jsonObject
+                ?.get("primaryContents")?.jsonObject
+                ?.get("sectionListRenderer")?.jsonObject
+                ?.get("contents")?.jsonArray
+
+            if (sectionListContents != null) {
+                for (sec in sectionListContents) {
+                    val secObj = sec.jsonObject
+                    val itemSection = secObj["itemSectionRenderer"]?.jsonObject
+                    if (itemSection != null) {
+                        val contentArray = itemSection["contents"]?.jsonArray.orEmpty()
+                        val suggestion = parseVideoSearchItemArray(contentArray, items)
+                        if (didYouMean == null && suggestion != null) didYouMean = suggestion
+                    }
+                    val contTok = extractContinuationItemToken(secObj)
+                    if (contTok != null) continuation = contTok
+                }
+            }
+
+            val commands = rootObj["onResponseReceivedCommands"]?.jsonArray
+            if (commands != null) {
+                for (cmd in commands) {
+                    val append = cmd.jsonObject["appendContinuationItemsAction"]?.jsonObject ?: continue
+                    val contItems = append["continuationItems"]?.jsonArray.orEmpty()
+                    for (entry in contItems) {
+                        val entryObj = entry.jsonObject
+                        val itemSection = entryObj["itemSectionRenderer"]?.jsonObject
+                        if (itemSection != null) {
+                            val suggestion = parseVideoSearchItemArray(
+                                itemSection["contents"]?.jsonArray.orEmpty(),
+                                items
+                            )
+                            if (didYouMean == null && suggestion != null) didYouMean = suggestion
+                        } else {
+                            parseSingleVideoSearchEntry(entryObj, items)?.let {
+                                if (didYouMean == null) didYouMean = it
+                            }
+                        }
+                        val contTok = extractContinuationItemToken(entryObj)
+                        if (contTok != null) continuation = contTok
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+
+        val deduped = SearchResultPolicy.deduplicateById(items) { it.stableKey }
+        return VideoSearchPage(
+            items = deduped,
+            continuation = continuation,
+            didYouMean = didYouMean
+        )
+    }
+
+    private fun parseVideoSearchItemArray(
+        contentArray: List<JsonElement>,
+        out: MutableList<VideoSearchItem>
+    ): String? {
+        var didYouMean: String? = null
+        for (entry in contentArray) {
+            val suggestion = parseSingleVideoSearchEntry(entry.jsonObject, out)
+            if (didYouMean == null && suggestion != null) didYouMean = suggestion
+        }
+        return didYouMean
+    }
+
+    private fun parseSingleVideoSearchEntry(
+        obj: JsonObject,
+        out: MutableList<VideoSearchItem>
+    ): String? {
+        obj["didYouMeanRenderer"]?.jsonObject?.let { dym ->
+            val corrected = extractRunsOrSimpleText(dym["correctedQuery"]?.jsonObject)
+            if (!corrected.isNullOrBlank()) return corrected
+        }
+        obj["showingResultsForRenderer"]?.jsonObject?.let { srf ->
+            val corrected = extractRunsOrSimpleText(srf["correctedQuery"]?.jsonObject)
+            if (!corrected.isNullOrBlank()) return corrected
+        }
+        obj["videoRenderer"]?.jsonObject?.let { vr ->
+            val track = parseVideoRenderer(vr)
+            if (track != null && !track.isShort && !track.videoId.isNullOrBlank()) {
+                out.add(VideoSearchItem.Video(track))
+            }
+            return null
+        }
+        obj["channelRenderer"]?.jsonObject?.let { cr ->
+            parseChannelRenderer(cr)?.let { out.add(VideoSearchItem.Channel(it)) }
+            return null
+        }
+        obj["playlistRenderer"]?.jsonObject?.let { pr ->
+            parsePlaylistRenderer(pr)?.let { out.add(VideoSearchItem.Playlist(it)) }
+            return null
+        }
+        obj["lockupViewModel"]?.jsonObject?.let { lvm ->
+            val contentType = lvm["contentType"]?.jsonPrimitive?.contentOrNull
+            when (contentType) {
+                "LOCKUP_CONTENT_TYPE_PLAYLIST", "LOCKUP_CONTENT_TYPE_PODCAST" -> {
+                    parseLockupPlaylist(lvm)?.let { out.add(VideoSearchItem.Playlist(it)) }
+                }
+                else -> {
+                    parseLockupViewModel(lvm)?.let { track ->
+                        if (!track.isShort && !track.videoId.isNullOrBlank()) {
+                            out.add(VideoSearchItem.Video(track))
+                        }
+                    }
+                }
+            }
+            return null
+        }
+        return null
+    }
+
+    private fun extractRunsOrSimpleText(obj: JsonObject?): String? {
+        if (obj == null) return null
+        val runs = obj["runs"]?.jsonArray
+        if (runs != null && runs.isNotEmpty()) {
+            val joined = runs.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }.joinToString("")
+            if (joined.isNotBlank()) return joined.trim()
+        }
+        return obj["simpleText"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun parseChannelRenderer(renderer: JsonObject): YouTubeExtractor.ChannelResult? {
+        return try {
+            val channelId = renderer["channelId"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: return null
+            val name = extractRunsOrSimpleText(renderer["title"]?.jsonObject) ?: return null
+            val rawAvatar = renderer["thumbnail"]?.jsonObject
+                ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
+                ?.get("url")?.jsonPrimitive?.contentOrNull
+            val avatar = when {
+                rawAvatar == null -> null
+                rawAvatar.startsWith("//") -> "https:$rawAvatar"
+                else -> rawAvatar
+            }
+            val subText = extractRunsOrSimpleText(renderer["videoCountText"]?.jsonObject)
+                ?.takeIf { it.contains("@") || it.contains("sub", ignoreCase = true) || it.contains("susc", ignoreCase = true) }
+                ?: extractRunsOrSimpleText(renderer["subscriberCountText"]?.jsonObject)
+            val videoText = extractRunsOrSimpleText(renderer["videoCountText"]?.jsonObject)
+                ?.takeIf { it != subText }
+            val description = extractRunsOrSimpleText(renderer["descriptionSnippet"]?.jsonObject)
+            YouTubeExtractor.ChannelResult(
+                channelId = channelId,
+                name = name,
+                avatarUrl = avatar,
+                subscriberText = subText,
+                videoCountText = videoText,
+                description = description
+            )
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+    }
+
+    private fun parsePlaylistRenderer(renderer: JsonObject): TSukiPlaylist? {
+        return try {
+            val playlistId = renderer["playlistId"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: return null
+            val title = extractRunsOrSimpleText(renderer["title"]?.jsonObject) ?: return null
+            val author = extractRunsOrSimpleText(renderer["shortBylineText"]?.jsonObject)
+                ?: extractRunsOrSimpleText(renderer["longBylineText"]?.jsonObject)
+            val videoCount = renderer["videoCount"]?.jsonPrimitive?.contentOrNull
+                ?: extractRunsOrSimpleText(renderer["videoCountText"]?.jsonObject)
+            val subtitleParts = listOfNotNull(
+                author?.takeIf { it.isNotBlank() },
+                videoCount?.takeIf { it.isNotBlank() }?.let { count ->
+                    if (count.all { it.isDigit() }) "$count videos" else count
+                }
+            )
+            val thumb = renderer["thumbnails"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
+                ?.get("url")?.jsonPrimitive?.contentOrNull
+                ?: renderer["thumbnail"]?.jsonObject
+                    ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
+                    ?.get("url")?.jsonPrimitive?.contentOrNull
+            TSukiPlaylist(
+                id = playlistId,
+                title = title,
+                subtitle = subtitleParts.joinToString(" • "),
+                thumbnailUrl = thumb
+            )
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+    }
+
+    private fun parseLockupPlaylist(lockup: JsonObject): TSukiPlaylist? {
+        return try {
+            val playlistId = lockup["contentId"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: return null
+            val meta = lockup["metadata"]?.jsonObject?.get("lockupMetadataViewModel")?.jsonObject
+            val title = meta?.get("title")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: return null
+            val metaTexts = meta["metadata"]?.jsonObject
+                ?.get("contentMetadataViewModel")?.jsonObject
+                ?.get("metadataRows")?.jsonArray.orEmpty()
+                .flatMap { row -> row.jsonObject["metadataParts"]?.jsonArray.orEmpty() }
+                .mapNotNull { part ->
+                    part.jsonObject["text"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                        ?.trim()?.takeIf { it.isNotBlank() }
+                }
+            val contentImage = lockup["contentImage"]?.jsonObject
+            val thumb = contentImage?.get("collectionThumbnailViewModel")?.jsonObject
+                ?.get("primaryThumbnail")?.jsonObject
+                ?.get("thumbnailViewModel")?.jsonObject
+                ?.get("image")?.jsonObject
+                ?.get("sources")?.jsonArray
+                ?.maxByOrNull { it.jsonObject["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+                ?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                ?: contentImage?.get("thumbnailViewModel")?.jsonObject
+                    ?.get("image")?.jsonObject
+                    ?.get("sources")?.jsonArray
+                    ?.maxByOrNull { it.jsonObject["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+                    ?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+            val badgeCount = contentImage?.get("collectionThumbnailViewModel")?.jsonObject
+                ?.get("primaryThumbnail")?.jsonObject
+                ?.get("thumbnailViewModel")?.jsonObject
+                ?.get("overlays")?.jsonArray.orEmpty()
+                .flatMap { ov ->
+                    ov.jsonObject["thumbnailOverlayBadgeViewModel"]?.jsonObject
+                        ?.get("thumbnailBadges")?.jsonArray.orEmpty()
+                }
+                .mapNotNull { b ->
+                    b.jsonObject["thumbnailBadgeViewModel"]?.jsonObject
+                        ?.get("text")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                }
+                .firstOrNull()
+            val subtitle = (metaTexts.take(2) + listOfNotNull(badgeCount))
+                .distinct()
+                .joinToString(" • ")
+            TSukiPlaylist(
+                id = playlistId,
+                title = title,
+                subtitle = subtitle,
+                thumbnailUrl = thumb
+            )
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+    }
+
     internal fun parseTypedSearchResults(root: JsonElement): List<MusicSearchResult> {
         val results = mutableListOf<MusicSearchResult>()
         try {
@@ -3312,8 +5325,44 @@ class TSukiInnerTubeClient private constructor() {
         return results
     }
 
+    private fun extractPlaylistFromRenderer(renderer: JsonObject): TSukiPlaylist? {
+        val nav = renderer["navigationEndpoint"]?.jsonObject
+        val navBrowseId = nav?.get("browseEndpoint")?.jsonObject?.get("browseId")?.jsonPrimitive?.content
+            ?.takeIf {
+                it.startsWith("VL") || it.startsWith("PL") || it.startsWith("RDCLAK") || it.startsWith("OLAK")
+            }
+        val navWatchPl = nav?.get("watchPlaylistEndpoint")?.jsonObject?.get("playlistId")?.jsonPrimitive?.content
+        val overlayWatchPl = renderer["overlay"]?.jsonObject
+            ?.get("musicItemThumbnailOverlayRenderer")?.jsonObject
+            ?.get("content")?.jsonObject
+            ?.get("musicPlayButtonRenderer")?.jsonObject
+            ?.get("playNavigationEndpoint")?.jsonObject
+            ?.get("watchPlaylistEndpoint")?.jsonObject
+            ?.get("playlistId")?.jsonPrimitive?.content
+        val flexBrowseId = renderer["flexColumns"]?.jsonArray?.firstOrNull()?.jsonObject
+            ?.get("musicResponsiveListItemFlexColumnRenderer")?.jsonObject
+            ?.get("text")?.jsonObject
+            ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
+            ?.get("navigationEndpoint")?.jsonObject
+            ?.get("browseEndpoint")?.jsonObject
+            ?.get("browseId")?.jsonPrimitive?.content
+            ?.takeIf { it.startsWith("VL") || it.startsWith("PL") }
+
+        val rawId = navBrowseId ?: navWatchPl ?: overlayWatchPl ?: flexBrowseId ?: return null
+        val id = rawId.removePrefix("VL").trim()
+        if (id.isBlank() || id == "LM") return null
+        val title = typedRendererTitle(renderer) ?: return null
+        val subtitle = typedRendererSubtitle(renderer).trim()
+        val thumb = typedRendererThumbnails(renderer).lastOrNull()
+        return TSukiPlaylist(id = id, title = title, subtitle = subtitle, thumbnailUrl = thumb)
+    }
+
     private fun parseMusicPersonalizedFeed(root: JsonElement): MusicPersonalizedFeed {
         val sections = mutableListOf<TSukiFeedSection>()
+        val explicitCommunity = mutableListOf<TSukiPlaylist>()
+        val fallbackPlaylists = mutableListOf<TSukiPlaylist>()
+        val artists = mutableListOf<MusicArtistItem>()
+        val albums = mutableListOf<MusicAlbumItem>()
         var chips: List<MusicChip> = emptyList()
         var continuation: String? = null
         try {
@@ -3354,17 +5403,56 @@ class TSukiInnerTubeClient private constructor() {
                     val items = shelf["contents"]?.jsonArray ?: continue
                     val tracks = parseMusicShelfItems(items, title)
                     if (tracks.isNotEmpty()) sections.add(TSukiFeedSection(title, tracks))
+
+                    val isCommunityShelf = title.contains("comunidad", ignoreCase = true) ||
+                        title.contains("community", ignoreCase = true)
+                    for (entry in items) {
+                        val renderer = entry.jsonObject["musicTwoRowItemRenderer"]?.jsonObject
+                            ?: entry.jsonObject["musicResponsiveListItemRenderer"]?.jsonObject
+                            ?: continue
+                        when (val typed = parseMusicRendererTyped(renderer, title)) {
+                            is MusicSearchResult.Artist -> {
+                                if (typed.item.browseId.isNotBlank() && typed.item.name.isNotBlank()) {
+                                    artists.add(typed.item)
+                                }
+                            }
+                            is MusicSearchResult.Album -> {
+                                if (typed.item.browseId.isNotBlank() && typed.item.title.isNotBlank()) {
+                                    albums.add(typed.item)
+                                }
+                            }
+                            else -> Unit
+                        }
+                        val pl = extractPlaylistFromRenderer(renderer) ?: continue
+                        if (isCommunityShelf) {
+                            explicitCommunity.add(pl)
+                        } else if (!pl.id.startsWith("OLAK") && !pl.id.startsWith("MPRE")) {
+                            fallbackPlaylists.add(pl)
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "parseMusicPersonalizedFeed error: ${e.message}")
         }
-        return MusicPersonalizedFeed(sections, chips, continuation)
+        val community = (explicitCommunity.ifEmpty { fallbackPlaylists }).distinctBy { it.id }
+        return MusicPersonalizedFeed(
+            sections = sections,
+            chips = chips,
+            continuation = continuation,
+            communityPlaylists = community,
+            artists = artists.distinctBy { it.browseId },
+            albums = albums.distinctBy { it.browseId }
+        )
     }
 
     private fun parseMusicContinuationFeed(root: JsonElement): MusicPersonalizedFeed {
         val sections = mutableListOf<TSukiFeedSection>()
+        val explicitCommunity = mutableListOf<TSukiPlaylist>()
+        val fallbackPlaylists = mutableListOf<TSukiPlaylist>()
+        val artists = mutableListOf<MusicArtistItem>()
+        val albums = mutableListOf<MusicAlbumItem>()
         var continuation: String? = null
         try {
             val rootObj = root.jsonObject
@@ -3393,13 +5481,48 @@ class TSukiInnerTubeClient private constructor() {
                     val items = shelf["contents"]?.jsonArray ?: continue
                     val tracks = parseMusicShelfItems(items, title)
                     if (tracks.isNotEmpty()) sections.add(TSukiFeedSection(title, tracks))
+
+                    val isCommunityShelf = title.contains("comunidad", ignoreCase = true) ||
+                        title.contains("community", ignoreCase = true)
+                    for (entry in items) {
+                        val renderer = entry.jsonObject["musicTwoRowItemRenderer"]?.jsonObject
+                            ?: entry.jsonObject["musicResponsiveListItemRenderer"]?.jsonObject
+                            ?: continue
+                        when (val typed = parseMusicRendererTyped(renderer, title)) {
+                            is MusicSearchResult.Artist -> {
+                                if (typed.item.browseId.isNotBlank() && typed.item.name.isNotBlank()) {
+                                    artists.add(typed.item)
+                                }
+                            }
+                            is MusicSearchResult.Album -> {
+                                if (typed.item.browseId.isNotBlank() && typed.item.title.isNotBlank()) {
+                                    albums.add(typed.item)
+                                }
+                            }
+                            else -> Unit
+                        }
+                        val pl = extractPlaylistFromRenderer(renderer) ?: continue
+                        if (isCommunityShelf) {
+                            explicitCommunity.add(pl)
+                        } else if (!pl.id.startsWith("OLAK") && !pl.id.startsWith("MPRE")) {
+                            fallbackPlaylists.add(pl)
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "parseMusicContinuationFeed error: ${e.message}")
         }
-        return MusicPersonalizedFeed(sections, emptyList(), continuation)
+        val community = (explicitCommunity.ifEmpty { fallbackPlaylists }).distinctBy { it.id }
+        return MusicPersonalizedFeed(
+            sections = sections,
+            chips = emptyList(),
+            continuation = continuation,
+            communityPlaylists = community,
+            artists = artists.distinctBy { it.browseId },
+            albums = albums.distinctBy { it.browseId }
+        )
     }
 
     private fun extractMusicChips(sectionListRenderer: JsonObject?): List<MusicChip> {
@@ -3506,14 +5629,12 @@ class TSukiInnerTubeClient private constructor() {
                     ?.get("text")?.jsonPrimitive?.content
                 ?: return null
 
-            val subtitle = renderer["subtitle"]?.jsonObject
-                ?.get("runs")?.jsonArray?.joinToString(" ") { it.jsonObject["text"]?.jsonPrimitive?.content ?: "" }
+            val subtitleRuns = renderer["subtitle"]?.jsonObject?.get("runs")?.jsonArray
                 ?: renderer["flexColumns"]?.jsonArray?.getOrNull(1)?.jsonObject
                     ?.get("musicResponsiveListItemFlexColumnRenderer")?.jsonObject
                     ?.get("text")?.jsonObject
-                    ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
-                    ?.get("text")?.jsonPrimitive?.content
-                ?: ""
+                    ?.get("runs")?.jsonArray
+            val (resolvedArtist, resolvedAlbum) = extractArtistAndAlbumFromRuns(subtitleRuns)
 
             val videoId = findVideoId(renderer) ?: return null
 
@@ -3532,7 +5653,8 @@ class TSukiInnerTubeClient private constructor() {
             MediaTrack(
                 id                = videoId,
                 title             = title,
-                artist            = subtitle.ifBlank { "YouTube Music" },
+                artist            = resolvedArtist.ifBlank { "YouTube Music" },
+                album             = resolvedAlbum ?: "",
                 artworkUrl        = thumbnail,
                 isLocal           = false,
                 mediaType         = MediaType.STREAM_AUDIO,
@@ -3543,6 +5665,41 @@ class TSukiInnerTubeClient private constructor() {
             if (e is kotlinx.coroutines.CancellationException) throw e
             null
         }
+    }
+
+    private fun extractArtistAndAlbumFromRuns(runs: JsonArray?): Pair<String, String?> {
+        if (runs == null || runs.isEmpty()) return "" to null
+        val artistRuns = mutableListOf<String>()
+        val nonAlbumTexts = mutableListOf<String>()
+        var albumText: String? = null
+        for (el in runs) {
+            val obj = el.jsonObject
+            val text = obj["text"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (text.isEmpty()) continue
+            val browse = obj["navigationEndpoint"]?.jsonObject?.get("browseEndpoint")?.jsonObject
+            val browseId = browse?.get("browseId")?.jsonPrimitive?.content
+            val pageType = browse?.get("browseEndpointContextSupportedConfigs")?.jsonObject
+                ?.get("browseEndpointContextMusicConfig")?.jsonObject
+                ?.get("pageType")?.jsonPrimitive?.content
+            val isArtist = pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId?.startsWith("UC") == true
+            val isAlbum = pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId?.startsWith("MPREb_") == true
+            if (isArtist) {
+                artistRuns.add(text)
+            }
+            if (isAlbum && albumText == null) {
+                albumText = text
+            }
+            if (!isAlbum) {
+                nonAlbumTexts.add(text)
+            }
+        }
+        val artist = if (artistRuns.isNotEmpty()) {
+            artistRuns.distinct().joinToString(", ")
+        } else {
+            val joined = nonAlbumTexts.joinToString(" ")
+            com.example.tsuki.data.local.ArtistNameNormalizer.extractPrimaryArtist(joined, albumText)
+        }
+        return artist to albumText
     }
 
     private fun findVideoId(obj: JsonObject): String? {
@@ -3601,6 +5758,18 @@ class TSukiInnerTubeClient private constructor() {
             val playlistId = navEndpoint?.get("watchPlaylistEndpoint")?.jsonObject
                 ?.get("playlistId")?.jsonPrimitive?.content
             if (playlistId != null) return parseTypedPlaylist(renderer, playlistId.removePrefix("VL"))
+
+            extractPlaylistFromRenderer(renderer)?.let { pl ->
+                return MusicSearchResult.Playlist(
+                    MusicPlaylistItem(
+                        playlistId = pl.id,
+                        title = pl.title,
+                        author = pl.subtitle.ifBlank { null },
+                        trackCount = null,
+                        thumbnails = listOfNotNull(pl.thumbnailUrl)
+                    )
+                )
+            }
 
             val fallbackVideoId = findVideoId(renderer)
             if (fallbackVideoId != null) {
@@ -3759,7 +5928,10 @@ class TSukiInnerTubeClient private constructor() {
 
     private fun parseLockupViewModel(lockup: JsonObject): MediaTrack? {
         return try {
-            val videoId = lockup["contentId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return null
+            val contentType = lockup["contentType"]?.jsonPrimitive?.contentOrNull
+            if (contentType != null && contentType != "LOCKUP_CONTENT_TYPE_VIDEO") return null
+            val videoId = lockup["contentId"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.length == 11 } ?: return null
             val metadata = lockup["metadata"]?.jsonObject?.get("lockupMetadataViewModel")?.jsonObject
             val title = metadata?.get("title")?.jsonObject?.get("content")?.jsonPrimitive?.content ?: return null
             val metaTexts = metadata?.get("metadata")?.jsonObject
@@ -3769,9 +5941,36 @@ class TSukiInnerTubeClient private constructor() {
                 .mapNotNull { part ->
                     part.jsonObject["text"]?.jsonObject?.get("content")?.jsonPrimitive?.content
                 }
-            val artist = metaTexts.firstOrNull() ?: "YouTube"
-            val viewText = metaTexts.firstOrNull { it.contains("visualizaciones", ignoreCase = true) || it.contains("views", ignoreCase = true) }
-            val durationText = metaTexts.firstOrNull { Regex("^\\d{1,2}(:\\d{2}){1,2}$").matches(it.trim()) }
+            val viewText = metaTexts.firstOrNull {
+                it.contains("vistas", ignoreCase = true) ||
+                    it.contains("visualizaciones", ignoreCase = true) ||
+                    it.contains("views", ignoreCase = true) ||
+                    it.contains("espectadores", ignoreCase = true) ||
+                    it.contains("watching", ignoreCase = true)
+            }
+            val durationRegex = Regex("^\\d{1,2}(:\\d{2}){1,2}$")
+            val overlayDurationText = lockup["contentImage"]?.jsonObject
+                ?.get("thumbnailViewModel")?.jsonObject
+                ?.get("overlays")?.jsonArray.orEmpty()
+                .flatMap { overlay ->
+                    overlay.jsonObject["thumbnailOverlayBadgeViewModel"]?.jsonObject
+                        ?.get("thumbnailBadges")?.jsonArray.orEmpty()
+                }
+                .mapNotNull { badge ->
+                    badge.jsonObject["thumbnailBadgeViewModel"]?.jsonObject
+                        ?.get("text")?.jsonPrimitive?.contentOrNull?.trim()
+                }
+                .firstOrNull { durationRegex.matches(it) }
+            val durationText = metaTexts.firstOrNull { durationRegex.matches(it.trim()) } ?: overlayDurationText
+            val artist = metaTexts.firstOrNull { text ->
+                text != viewText &&
+                    text != durationText &&
+                    !text.startsWith("hace ", ignoreCase = true) &&
+                    !text.contains(" ago", ignoreCase = true) &&
+                    !text.contains("streamed", ignoreCase = true) &&
+                    !text.contains("transmitido", ignoreCase = true) &&
+                    !text.contains("estrenado", ignoreCase = true)
+            } ?: "YouTube"
             val durationSec = durationText?.let { parseDuration(it.trim()) } ?: 0
             val published = metaTexts.firstOrNull {
                 it != artist && it != viewText && it != durationText

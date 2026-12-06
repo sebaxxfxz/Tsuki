@@ -22,15 +22,14 @@ object YouLyPlusLyricsProvider : LyricsProvider {
     override val name: String = "YouLyPlus"
     private const val TAG = "YouLyPlusLyrics"
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
 
     private val mirrors = listOf(
         "https://lyricsplus.binimum.org/",
-        "https://lyricsplus.prjktla.my.id/",
-        "https://lyricsplus.atomix.one/"
+        "https://lyricsplus.prjktla.my.id/"
     )
 
     override suspend fun getLyrics(
@@ -60,7 +59,8 @@ object YouLyPlusLyricsProvider : LyricsProvider {
                         }
                         body?.let { parseResponse(it) }
                     } catch (e: Exception) {
-                        Log.w(TAG, "YouLyPlus mirror $base failed", e)
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        Log.w(TAG, "YouLyPlus mirror $base failed: ${e.message}")
                         null
                     }
                 }

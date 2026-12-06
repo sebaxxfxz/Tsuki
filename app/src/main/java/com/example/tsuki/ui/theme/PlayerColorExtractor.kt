@@ -30,7 +30,8 @@ import kotlin.math.roundToInt
 
 data class PlayerColors(
     val dominant: Color,
-    val accent: Color
+    val accent: Color,
+    val backdrop: PlayerBackdropPalette = PlayerBackdropPalette(dominant, accent, dominant, dominant)
 )
 
 val playerPaletteCache = LruCache<String, Pair<Color, Color>>(120)
@@ -203,7 +204,9 @@ object PlayerColorManager {
         }
 
         accColor = ensureContrastAgainst(accColor, domColor, minRatio = 3.2f)
-        return PlayerColors(domColor, accColor)
+        val samples = palette.swatches.map { SwatchSample(it.rgb, it.population) }
+        val backdrop = PlayerPaletteSelector.selectBackdropPalette(samples, domColor, accColor)
+        return PlayerColors(domColor, accColor, backdrop)
     }
 
     suspend fun getOrExtract(
@@ -224,7 +227,20 @@ object PlayerColorManager {
         return withContext(Dispatchers.Default) {
             currentCoroutineContext().ensureActive()
             val loader = SingletonImageLoader.get(context)
-            val cachedValue = loader.memoryCache?.get(MemoryCache.Key(artworkUrl))
+            val memCache = loader.memoryCache
+            val listOptimized = com.example.tsuki.ui.components.optimizeListThumbnail(artworkUrl)
+            val saverPx = com.example.tsuki.ui.components.DATA_SAVER_ARTWORK_PX
+            val listPx = com.example.tsuki.ui.components.LIST_ARTWORK_PX
+            val candidateKeys = listOfNotNull(
+                MemoryCache.Key(artworkUrl),
+                MemoryCache.Key("${com.example.tsuki.ui.components.upgradeImageUrl(artworkUrl, saverPx)}_$saverPx"),
+                MemoryCache.Key("${com.example.tsuki.ui.components.upgradeImageUrl(artworkUrl, 1200)}_1200"),
+                MemoryCache.Key("${com.example.tsuki.ui.components.upgradeImageUrl(artworkUrl, 360)}_360"),
+                listOptimized?.let { MemoryCache.Key("${it}_${listPx}_ds") },
+                listOptimized?.let { MemoryCache.Key("${it}_${listPx}_std") },
+                listOptimized?.let { MemoryCache.Key(it) }
+            )
+            val cachedValue = candidateKeys.firstNotNullOfOrNull { key -> memCache?.get(key) }
             val memoryBmp = cachedValue?.let { v ->
                 when (val img = v.image) {
                     is BitmapImage -> img.bitmap
@@ -241,8 +257,14 @@ object PlayerColorManager {
             }
 
             try {
+                val fetchUrl = if (com.example.tsuki.network.AudioQualityPolicy.isActive()) {
+                    com.example.tsuki.ui.components.optimizeAvatarThumbnail(artworkUrl) ?: artworkUrl
+                } else {
+                    com.example.tsuki.ui.components.optimizeListThumbnail(artworkUrl) ?: artworkUrl
+                }
                 val request = ImageRequest.Builder(context)
-                    .data(artworkUrl)
+                    .data(fetchUrl)
+                    .diskCacheKey(fetchUrl)
                     .size(PALETTE_SAMPLE_SIZE, PALETTE_SAMPLE_SIZE)
                     .allowHardware(false)
                     .build()

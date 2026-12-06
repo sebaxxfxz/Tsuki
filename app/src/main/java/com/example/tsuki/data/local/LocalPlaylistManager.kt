@@ -29,6 +29,11 @@ data class LocalPlaylistWithTracks(
 class LocalPlaylistDbHelper(context: Context) :
     SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -66,8 +71,6 @@ class LocalPlaylistDbHelper(context: Context) :
             false
         }
         if (!migrated) {
-            db.execSQL("DROP TABLE IF EXISTS $TABLE_PLAYLIST_SONGS")
-            db.execSQL("DROP TABLE IF EXISTS $TABLE_PLAYLISTS")
             onCreate(db)
         }
     }
@@ -275,6 +278,7 @@ class LocalPlaylistManager private constructor(context: Context) {
         } finally {
             db.endTransaction()
         }
+        checkpointAndVacuum()
         refresh()
     }
 
@@ -414,6 +418,14 @@ class LocalPlaylistManager private constructor(context: Context) {
             "SELECT COALESCE(MAX(position), -1) + 1 FROM ${LocalPlaylistDbHelper.TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?",
             arrayOf(playlistId.toString())
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    suspend fun checkpointAndVacuum() = withContext(Dispatchers.IO) {
+        runCatching {
+            val db = dbHelper.writableDatabase
+            db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() }
+            db.execSQL("VACUUM")
+        }
+    }
 
     companion object {
         @Volatile private var instance: LocalPlaylistManager? = null

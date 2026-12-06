@@ -9,16 +9,18 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.tsuki.playback.audio.AudioOutputPreference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 enum class ProgressBarStyle {
     STANDARD,
+    WAVY,
     THICK,
     MINIMAL
 }
 
-private val Context.playerDataStore by preferencesDataStore(
+internal val Context.playerDataStore by preferencesDataStore(
     name = "player_preferences",
     corruptionHandler = ReplaceFileCorruptionHandler(produceNewData = { emptyPreferences() })
 )
@@ -52,12 +54,16 @@ class PlayerPreferences(private val context: Context) {
         private val KEY_LYRICS_SYNC_OFFSET = intPreferencesKey("lyrics_sync_offset_ms")
         private val KEY_SYNC_LIKED = booleanPreferencesKey("sync_liked_enabled")
         private val KEY_SYNC_PLAYLISTS = booleanPreferencesKey("sync_playlists_enabled")
-        private val KEY_VOLUME_NORMALIZATION = booleanPreferencesKey("volume_normalization")
         private val KEY_RECO_SOURCE = stringPreferencesKey("reco_source")
         private val KEY_SYNC_HISTORY = booleanPreferencesKey("sync_history_enabled")
         private val KEY_PRIVATE_MODE = booleanPreferencesKey("private_mode")
-        private val KEY_DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
         private val KEY_QUEUE_RESTORE_ENABLED = booleanPreferencesKey("queue_restore_enabled")
+        private val KEY_PAUSE_ON_MUTE = booleanPreferencesKey("pauseOnMute")
+        private val KEY_DEFAULT_VIDEO_QUALITY = stringPreferencesKey("default_video_quality")
+        private val KEY_PREFERRED_VIDEO_AUDIO_LANG = stringPreferencesKey("preferred_video_audio_lang")
+        private val KEY_PREFERRED_AUDIO_OUTPUT_TYPE = intPreferencesKey("preferred_audio_output_type")
+        private val KEY_PREFERRED_AUDIO_OUTPUT_NAME = stringPreferencesKey("preferred_audio_output_name")
+        private val KEY_PREFERRED_AUDIO_OUTPUT_ADDRESS = stringPreferencesKey("preferred_audio_output_address")
 
         const val LYRICS_SYNC_OFFSET_MIN = -2000
         const val LYRICS_SYNC_OFFSET_MAX = 2000
@@ -83,6 +89,9 @@ class PlayerPreferences(private val context: Context) {
         const val AUDIO_QUALITY_LOW = "LOW"
 
         const val LYRICS_PROVIDER_AUTO = "Auto"
+        const val VIDEO_QUALITY_AUTO = "Auto"
+        const val VIDEO_AUDIO_LANG_ORIGINAL = "original"
+        const val VIDEO_AUDIO_LANG_DEVICE = "device"
     }
 
     val crossfadeEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_CROSSFADE_ENABLED] ?: false }
@@ -118,6 +127,14 @@ class PlayerPreferences(private val context: Context) {
         it[KEY_DATA_SAVER] ?: false
     }
 
+    val defaultVideoQuality: Flow<String> = context.playerDataStore.data.map {
+        it[KEY_DEFAULT_VIDEO_QUALITY] ?: VIDEO_QUALITY_AUTO
+    }
+
+    val preferredVideoAudioLanguage: Flow<String> = context.playerDataStore.data.map {
+        it[KEY_PREFERRED_VIDEO_AUDIO_LANG] ?: VIDEO_AUDIO_LANG_ORIGINAL
+    }
+
     val eqEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_EQ_ENABLED] ?: false }
 
     val eqBandLevels: Flow<List<Int>> = context.playerDataStore.data.map { prefs ->
@@ -146,6 +163,7 @@ class PlayerPreferences(private val context: Context) {
 
     val progressBarStyle: Flow<ProgressBarStyle> = context.playerDataStore.data.map { prefs ->
         when (prefs[KEY_PROGRESS_BAR_STYLE]) {
+            "WAVY" -> ProgressBarStyle.WAVY
             "THICK" -> ProgressBarStyle.THICK
             "MINIMAL" -> ProgressBarStyle.MINIMAL
             else -> ProgressBarStyle.STANDARD
@@ -164,23 +182,11 @@ class PlayerPreferences(private val context: Context) {
 
 
     val recoSource: Flow<String> = context.playerDataStore.data.map { it[KEY_RECO_SOURCE] ?: RECO_SOURCE_MIXED }
-    val volumeNormalization: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_VOLUME_NORMALIZATION] ?: true }
     val privateMode: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_PRIVATE_MODE] ?: false }
     val precacheLyrics: Flow<Boolean> = kotlinx.coroutines.flow.flowOf(true)
-    val downloadTreeUri: Flow<String?> = context.playerDataStore.data.map { it[KEY_DOWNLOAD_TREE_URI] }
-
-    suspend fun setVolumeNormalization(enabled: Boolean) {
-        context.playerDataStore.edit { it[KEY_VOLUME_NORMALIZATION] = enabled }
-    }
 
     suspend fun setPrivateMode(enabled: Boolean) {
         context.playerDataStore.edit { it[KEY_PRIVATE_MODE] = enabled }
-    }
-
-    suspend fun setDownloadTreeUri(uri: String?) {
-        context.playerDataStore.edit {
-            if (uri == null) it.remove(KEY_DOWNLOAD_TREE_URI) else it[KEY_DOWNLOAD_TREE_URI] = uri
-        }
     }
 
     suspend fun setCrossfadeEnabled(enabled: Boolean) {
@@ -239,6 +245,14 @@ class PlayerPreferences(private val context: Context) {
 
     suspend fun setDataSaver(enabled: Boolean) {
         context.playerDataStore.edit { it[KEY_DATA_SAVER] = enabled }
+    }
+
+    suspend fun setDefaultVideoQuality(quality: String) {
+        context.playerDataStore.edit { it[KEY_DEFAULT_VIDEO_QUALITY] = quality }
+    }
+
+    suspend fun setPreferredVideoAudioLanguage(lang: String) {
+        context.playerDataStore.edit { it[KEY_PREFERRED_VIDEO_AUDIO_LANG] = lang }
     }
 
     suspend fun setEqEnabled(enabled: Boolean) {
@@ -309,5 +323,38 @@ class PlayerPreferences(private val context: Context) {
 
     suspend fun setQueueRestoreEnabled(enabled: Boolean) {
         context.playerDataStore.edit { it[KEY_QUEUE_RESTORE_ENABLED] = enabled }
+    }
+
+    val pauseOnMute: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_PAUSE_ON_MUTE] ?: true }
+
+    suspend fun setPauseOnMute(enabled: Boolean) {
+        context.playerDataStore.edit { it[KEY_PAUSE_ON_MUTE] = enabled }
+    }
+
+    val preferredAudioOutput: Flow<AudioOutputPreference?> = context.playerDataStore.data.map { prefs ->
+        val type = prefs[KEY_PREFERRED_AUDIO_OUTPUT_TYPE] ?: -1
+        if (type < 0) {
+            null
+        } else {
+            AudioOutputPreference(
+                deviceType = type,
+                productName = prefs[KEY_PREFERRED_AUDIO_OUTPUT_NAME].orEmpty(),
+                address = prefs[KEY_PREFERRED_AUDIO_OUTPUT_ADDRESS].orEmpty()
+            )
+        }
+    }
+
+    suspend fun setPreferredAudioOutput(preference: AudioOutputPreference?) {
+        context.playerDataStore.edit { prefs ->
+            if (preference == null) {
+                prefs.remove(KEY_PREFERRED_AUDIO_OUTPUT_TYPE)
+                prefs.remove(KEY_PREFERRED_AUDIO_OUTPUT_NAME)
+                prefs.remove(KEY_PREFERRED_AUDIO_OUTPUT_ADDRESS)
+            } else {
+                prefs[KEY_PREFERRED_AUDIO_OUTPUT_TYPE] = preference.deviceType
+                prefs[KEY_PREFERRED_AUDIO_OUTPUT_NAME] = preference.productName
+                prefs[KEY_PREFERRED_AUDIO_OUTPUT_ADDRESS] = preference.address
+            }
+        }
     }
 }

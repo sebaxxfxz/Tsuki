@@ -23,8 +23,15 @@ object CanvasDiskCache {
         File(appContext!!.cacheDir, "canvas").apply { mkdirs() }
     }
 
+    val metadataCache: FileCanvasMetadataCache by lazy {
+        FileCanvasMetadataCache(
+            fileProvider = { appContext?.let { File(cacheDir, "canvas_meta_index.json") } },
+            maxEntries = 300
+        )
+    }
+
     private val downloadClient by lazy {
-        OkHttpClient.Builder()
+        com.example.tsuki.network.SharedHttpClient.newBuilder()
             .connectTimeout(java.time.Duration.ofSeconds(12))
             .readTimeout(java.time.Duration.ofSeconds(45))
             .callTimeout(java.time.Duration.ofMinutes(3))
@@ -50,6 +57,7 @@ object CanvasDiskCache {
     }
 
     suspend fun ensureDownloaded(mediaId: String, url: String): File? = withContext(Dispatchers.IO) {
+        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) return@withContext null
         if (appContext == null || url.isBlank()) return@withContext null
         if (url.contains(".m3u8")) return@withContext null
         val file = targetFile(mediaId, url)
@@ -157,6 +165,7 @@ object CanvasDiskCache {
     }
 
     fun clearAll() {
+        metadataCache.clear()
         if (appContext == null) return
         cacheDir.listFiles()?.forEach { it.delete() }
     }

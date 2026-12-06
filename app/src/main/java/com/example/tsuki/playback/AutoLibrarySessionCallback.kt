@@ -3,6 +3,7 @@ package com.example.tsuki.playback
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -14,7 +15,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.example.tsuki.R
+import com.example.tsuki.playback.audio.AudioOutputPreference
 import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.LocalAudioScanner
 import com.example.tsuki.data.local.LocalPlaylistManager
@@ -62,6 +66,57 @@ class AutoLibrarySessionCallback(
     private val queryCache = ConcurrentHashMap<String, List<String>>()
     private val folderArtwork: Uri by lazy {
         Uri.parse("android.resource://${context.packageName}/drawable/ic_tsuki_kanji")
+    }
+
+    override fun onConnect(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo
+    ): MediaSession.ConnectionResult {
+        val base = super.onConnect(session, controller)
+        val commands = base.availableSessionCommands.buildUpon()
+            .add(SessionCommand(TSukiPlaybackService.COMMAND_SET_AUDIO_OUTPUT, Bundle.EMPTY))
+            .build()
+        return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+            .setAvailableSessionCommands(commands)
+            .setAvailablePlayerCommands(base.availablePlayerCommands)
+            .build()
+    }
+
+    override fun onCustomCommand(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        customCommand: SessionCommand,
+        args: Bundle
+    ): ListenableFuture<SessionResult> {
+        if (customCommand.customAction == TSukiPlaybackService.COMMAND_SET_AUDIO_OUTPUT) {
+            val isAuto = args.getBoolean(TSukiPlaybackService.EXTRA_AUDIO_OUTPUT_AUTO, false)
+            val pref = if (isAuto) {
+                null
+            } else {
+                val type = args.getInt(TSukiPlaybackService.EXTRA_AUDIO_DEVICE_TYPE, -1)
+                if (type < 0) {
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                }
+                AudioOutputPreference(
+                    deviceType = type,
+                    productName = args.getString(TSukiPlaybackService.EXTRA_AUDIO_DEVICE_NAME).orEmpty(),
+                    address = args.getString(TSukiPlaybackService.EXTRA_AUDIO_DEVICE_ADDRESS).orEmpty()
+                )
+            }
+            val service = TSukiPlaybackService.instance
+                ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_UNKNOWN))
+            val future = SettableFuture.create<SessionResult>()
+            Handler(Looper.getMainLooper()).post {
+                val ok = service.applyAudioOutputPreference(pref, persist = true)
+                future.set(
+                    SessionResult(
+                        if (ok) SessionResult.RESULT_SUCCESS else SessionResult.RESULT_ERROR_UNKNOWN
+                    )
+                )
+            }
+            return future
+        }
+        return super.onCustomCommand(session, controller, customCommand, args)
     }
 
     private fun <T> asyncFuture(block: suspend () -> T): ListenableFuture<T> {

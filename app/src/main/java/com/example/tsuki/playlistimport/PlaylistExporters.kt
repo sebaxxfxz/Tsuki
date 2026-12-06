@@ -17,19 +17,27 @@ object PlaylistExporters {
     }
 
     fun exportToCsv(tracks: List<MediaTrack>): String {
-        val sb = StringBuilder("Title,Artist,Album,Duration (ms),Video ID\n")
+        val sb = StringBuilder("\uFEFFTitle,Artist,Album,Duration (ms),Video ID\n")
         for (track in tracks) {
             sb.append(csvEscape(track.title)).append(',')
                 .append(csvEscape(track.artist)).append(',')
                 .append(csvEscape(track.album ?: "")).append(',')
                 .append(track.durationMs).append(',')
-                .append(track.videoId ?: "").append('\n')
+                .append(csvEscape(track.videoId ?: "")).append('\n')
         }
         return sb.toString()
     }
 
+    private val CSV_FORMULA_PREFIXES = setOf('=', '+', '-', '@')
+
     private fun csvEscape(value: String): String {
-        val needsQuotes = value.contains(',') || value.contains('"') || value.contains('\n')
-        return if (needsQuotes) "\"" + value.replace("\"", "\"\"") + "\"" else value
+        val firstMeaningful = value.firstOrNull { !it.isWhitespace() }
+        val safeValue = if (firstMeaningful != null && firstMeaningful in CSV_FORMULA_PREFIXES) {
+            "'$value"
+        } else {
+            value
+        }
+        val needsQuotes = safeValue.contains(',') || safeValue.contains('"') || safeValue.contains('\n') || safeValue.startsWith('\'')
+        return if (needsQuotes) "\"" + safeValue.replace("\"", "\"\"") + "\"" else safeValue
     }
 }

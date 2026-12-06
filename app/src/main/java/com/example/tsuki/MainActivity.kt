@@ -2,6 +2,9 @@
 
 package com.example.tsuki
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
 import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.Intent
@@ -38,12 +41,12 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Subscriptions
+import com.example.tsuki.ui.components.RecognizeMusicIcon
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
@@ -56,10 +59,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -68,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -90,10 +96,15 @@ import com.example.tsuki.playback.PlayerController
 import com.example.tsuki.ui.components.CornerPipPlayer
 import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.MiniPlayer
+import com.example.tsuki.ui.components.MiniPlayerActions
+import com.example.tsuki.ui.components.MiniPlayerUiState
+import com.example.tsuki.ui.components.MinimizedMiniPlayerOrb
+import com.example.tsuki.ui.components.widthFraction
 import com.example.tsuki.ui.components.PermissionRationaleSheet
 import com.example.tsuki.ui.components.TSukiNavTabItem
 import com.example.tsuki.ui.components.TSukiPillNavBar
 import com.example.tsuki.ui.components.m3SharedAxisX
+import com.example.tsuki.ui.player.MiniPlayerMinimizedMode
 import com.example.tsuki.ui.player.MusicPlayerScreenV9
 import com.example.tsuki.ui.player.PlayerBottomSheet
 import com.example.tsuki.ui.player.PlayerScreen
@@ -112,6 +123,7 @@ import com.example.tsuki.ui.screens.TSukiShortsScreen
 import com.example.tsuki.ui.theme.TSukiTheme
 import com.example.tsuki.ui.theme.LocalThumbCornerDp
 import com.example.tsuki.ui.theme.PlayerColorManager
+import com.example.tsuki.ui.player.playerCustomizationFlow
 import com.example.tsuki.ui.theme.extractPlayerColors
 import com.example.tsuki.ui.viewmodels.TSukiHomeViewModel
 import kotlinx.coroutines.Dispatchers
@@ -149,16 +161,16 @@ class MainActivity : ComponentActivity() {
             override fun onViewDetachedFromWindow(v: android.view.View) {}
         })
         setContent {
-            val refreshRateMode by appearancePreferences.refreshRateMode.collectAsState(initial = null)
+            val refreshRateMode by appearancePreferences.refreshRateMode.collectAsStateWithLifecycle(initialValue = null)
             LaunchedEffect(refreshRateMode) {
                 val mode = refreshRateMode ?: return@LaunchedEffect
                 activeRefreshRateMode = mode
                 DisplayRefreshRateManager.applyRefreshRate(this@MainActivity, mode)
             }
-            val themeMode by appearancePreferences.appThemeMode.collectAsState(initial = AppThemeMode.SYSTEM)
-            val darkModeSetting by appearancePreferences.darkMode.collectAsState(initial = com.example.tsuki.data.local.DarkModeSetting.SYSTEM)
-            val pureBlack by appearancePreferences.pureBlack.collectAsState(initial = false)
-            val thumbCornerDp by appearancePreferences.thumbCornerDp.collectAsState(initial = com.example.tsuki.data.local.AppearancePreferences.THUMB_CORNER_DEFAULT)
+            val themeMode by appearancePreferences.appThemeMode.collectAsStateWithLifecycle(initialValue = AppThemeMode.SYSTEM)
+            val darkModeSetting by appearancePreferences.darkMode.collectAsStateWithLifecycle(initialValue = com.example.tsuki.data.local.DarkModeSetting.SYSTEM)
+            val pureBlack by appearancePreferences.pureBlack.collectAsStateWithLifecycle(initialValue = false)
+            val thumbCornerDp by appearancePreferences.thumbCornerDp.collectAsStateWithLifecycle(initialValue = com.example.tsuki.data.local.AppearancePreferences.THUMB_CORNER_DEFAULT)
             val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
             val darkTheme = when (darkModeSetting) {
                 com.example.tsuki.data.local.DarkModeSetting.LIGHT -> false
@@ -166,9 +178,13 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemDark
             }
             CompositionLocalProvider(LocalThumbCornerDp provides thumbCornerDp) {
-                val accentColor by appearancePreferences.accentColor.collectAsState(initial = com.example.tsuki.data.local.AppearancePreferences.ACCENT_AUTO)
-                val playerState by playerController.uiState.collectAsState()
-                val artworkUrl = playerState.currentTrack?.artworkUrl
+                val accentColor by appearancePreferences.accentColor.collectAsStateWithLifecycle(initialValue = com.example.tsuki.data.local.AppearancePreferences.ACCENT_AUTO)
+                val artworkUrlFlow = remember(playerController) {
+                    playerController.uiState
+                        .map { it.currentTrack?.artworkUrl }
+                        .distinctUntilChanged()
+                }
+                val artworkUrl by artworkUrlFlow.collectAsStateWithLifecycle(initialValue = null)
                 var artworkColors by remember { mutableStateOf<Pair<Color, Color>?>(null) }
                 LaunchedEffect(artworkUrl, themeMode) {
                     if (themeMode == AppThemeMode.ARTWORK && artworkUrl != null) {
@@ -210,6 +226,11 @@ class MainActivity : ComponentActivity() {
         activeRefreshRateMode?.let { DisplayRefreshRateManager.applyRefreshRate(this, it) }
     }
 
+    override fun onPause() {
+        DisplayRefreshRateManager.restoreSystemOverridesOnPause(this)
+        super.onPause()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
@@ -235,10 +256,13 @@ class MainActivity : ComponentActivity() {
             else -> null
         } ?: return
 
-        val togetherLink = Regex("tsuki://together\\S+").find(raw)?.value
-            ?.trimEnd('.', ',', ';', ':', '!', '?', ')')
-        if (togetherLink != null || (raw.count { it == '|' } == 3 && !raw.contains("http"))) {
-            com.example.tsuki.ui.screens.TogetherDeepLink.pending.value = (togetherLink ?: raw).trim()
+        val spotifyUrl = com.example.tsuki.spotify.SpotifyUrlParser.extractUrlFromText(raw)
+        if (spotifyUrl != null && com.example.tsuki.spotify.SpotifyUrlParser.parse(spotifyUrl) != null) {
+            com.example.tsuki.spotify.SpotifyDeepLinkBus.pendingSpotifyUrl.value = spotifyUrl
+            return
+        }
+        if (spotifyUrl != null && com.example.tsuki.spotify.SpotifyUrlParser.isShortSpotifyLink(spotifyUrl)) {
+            com.example.tsuki.spotify.SpotifyDeepLinkBus.pendingSpotifyUrl.value = spotifyUrl
             return
         }
 
@@ -261,10 +285,47 @@ class MainActivity : ComponentActivity() {
             state.playerMode is PlayerMode.VideoExpanded &&
             state.isPlaying
         ) {
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
-                .build()
-            enterPictureInPictureMode(params)
+            val builder = PictureInPictureParams.Builder()
+            val videoSize = playerController.mediaController?.videoSize
+            val rational = if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
+                val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat()).coerceIn(1f / 2.39f, 2.39f)
+                Rational((ratio * 10000).toInt(), 10000)
+            } else {
+                Rational(16, 9)
+            }
+            builder.setAspectRatio(rational)
+            val actions = mutableListOf<android.app.RemoteAction>()
+            val playPauseIcon = android.graphics.drawable.Icon.createWithResource(
+                this,
+                if (state.isPlaying) R.drawable.widget_ic_pause else R.drawable.widget_ic_play
+            )
+            val playPauseDesc = if (state.isPlaying) "Pausar" else "Reproducir"
+            val playPauseIntent = Intent(this, com.example.tsuki.ui.widget.TSukiWidgetActionReceiver::class.java).apply {
+                action = com.example.tsuki.ui.widget.TSukiWidgetActionReceiver.ACTION_PLAY_PAUSE
+            }
+            val playPausePending = android.app.PendingIntent.getBroadcast(
+                this,
+                101,
+                playPauseIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            actions.add(android.app.RemoteAction(playPauseIcon, playPauseDesc, playPauseDesc, playPausePending))
+            if (state.queue.isNotEmpty() && state.queueIndex < state.queue.size - 1) {
+                val nextIcon = android.graphics.drawable.Icon.createWithResource(this, R.drawable.widget_ic_next)
+                val nextDesc = "Siguiente"
+                val nextIntent = Intent(this, com.example.tsuki.ui.widget.TSukiWidgetActionReceiver::class.java).apply {
+                    action = com.example.tsuki.ui.widget.TSukiWidgetActionReceiver.ACTION_NEXT
+                }
+                val nextPending = android.app.PendingIntent.getBroadcast(
+                    this,
+                    102,
+                    nextIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                actions.add(android.app.RemoteAction(nextIcon, nextDesc, nextDesc, nextPending))
+            }
+            builder.setActions(actions)
+            enterPictureInPictureMode(builder.build())
         }
     }
 
@@ -278,9 +339,24 @@ enum class TSukiDestination(val labelRes: Int, val icon: ImageVector) {
     HOME(R.string.nav_home, Icons.Rounded.Home),
     MUSIC(R.string.music_title, Icons.Rounded.MusicNote),
     SUBSCRIPTIONS(R.string.subs_title, Icons.Rounded.Subscriptions),
-    LIBRARY(R.string.lib_title, Icons.Rounded.Download),
-    RECOGNIZE(R.string.nav_recognize, Icons.Rounded.GraphicEq),
+    LIBRARY(R.string.lib_title, Icons.Rounded.LibraryMusic),
+    RECOGNIZE(R.string.nav_recognize, RecognizeMusicIcon),
     SETTINGS(R.string.nav_settings, Icons.Rounded.Settings)
+}
+
+sealed interface Screen {
+    data object Personalization : Screen
+    data object Stats : Screen
+    data object ImportPlaylist : Screen
+    data object DiscordSettings : Screen
+    data object Login : Screen
+    data class Shorts(val tracks: List<MediaTrack> = emptyList(), val startIndex: Int = 0) : Screen
+}
+
+enum class VideoDisplayMode {
+    HIDDEN,
+    CORNER_PIP,
+    EXPANDED
 }
 
 @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
@@ -291,22 +367,45 @@ fun TSukiMainScreen(playerController: PlayerController) {
     val scope = rememberCoroutineScope()
     var currentDestination by rememberSaveable { mutableStateOf(TSukiDestination.HOME) }
     var libraryInitialSection by rememberSaveable { mutableStateOf(com.example.tsuki.ui.screens.LibrarySection.PLAYLISTS) }
-    var isPlayerExpanded by rememberSaveable { mutableStateOf(false) }
-    var isCornerPip by rememberSaveable { mutableStateOf(false) }
-    var showPersonalization by rememberSaveable { mutableStateOf(false) }
-    var showStats by rememberSaveable { mutableStateOf(false) }
-    var showImportPlaylist by rememberSaveable { mutableStateOf(false) }
-    var showLogin by rememberSaveable { mutableStateOf(false) }
-    var showTogether by rememberSaveable { mutableStateOf(false) }
-    val pendingTogetherJoin by com.example.tsuki.ui.screens.TogetherDeepLink.pending.collectAsState()
-    androidx.compose.runtime.LaunchedEffect(pendingTogetherJoin) {
-        if (pendingTogetherJoin != null) showTogether = true
+    var screenStack by remember { mutableStateOf<List<Screen>>(emptyList()) }
+    var videoDisplayMode by rememberSaveable { mutableStateOf(VideoDisplayMode.HIDDEN) }
+
+    fun navigateTo(screen: Screen) {
+        screenStack = screenStack + screen
     }
-    var showShorts by remember { mutableStateOf(false) }
-    var shortsInitialTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var shortsStartIndex by remember { mutableIntStateOf(0) }
+    fun popScreen() {
+        if (screenStack.isNotEmpty()) {
+            screenStack = screenStack.dropLast(1)
+        }
+    }
+    fun dismissScreen(target: Screen) {
+        screenStack = screenStack.filterNot { it == target }
+    }
+
+    val activeOverlay = screenStack.lastOrNull()
+    val isOverlayOpen = activeOverlay != null
+    val showPersonalization = activeOverlay is Screen.Personalization
+    val showStats = activeOverlay is Screen.Stats
+    val showImportPlaylist = activeOverlay is Screen.ImportPlaylist
+    val showDiscordSettings = activeOverlay is Screen.DiscordSettings
+    val showLogin = activeOverlay is Screen.Login
+    val showShorts = activeOverlay is Screen.Shorts
+    val activeShorts = activeOverlay as? Screen.Shorts
+    val shortsInitialTracks = activeShorts?.tracks ?: emptyList()
+    val shortsStartIndex = activeShorts?.startIndex ?: 0
+
+    val isPlayerExpanded = videoDisplayMode == VideoDisplayMode.EXPANDED
+    val isCornerPip = videoDisplayMode == VideoDisplayMode.CORNER_PIP
+
+    val pendingSpotifyUrl by com.example.tsuki.spotify.SpotifyDeepLinkBus.pendingSpotifyUrl.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(pendingSpotifyUrl) {
+        if (pendingSpotifyUrl != null && !screenStack.any { it is Screen.ImportPlaylist }) {
+            navigateTo(Screen.ImportPlaylist)
+        }
+    }
     var activeUpdateInfo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.example.tsuki.util.UpdateInfo?>(null) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) return@LaunchedEffect
         val result = com.example.tsuki.util.UpdateChecker.checkForUpdates(context)
         val info = result.getOrNull()
         if (info != null && info.isUpdateAvailable) {
@@ -314,7 +413,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
             com.example.tsuki.util.UpdateNotificationHelper.showUpdateNotification(context, info)
         }
     }
-    val authManager = remember { YouTubeAuthManager(context) }
+    val authManager = remember { YouTubeAuthManager.getInstance(context) }
     val playerState by playerController.uiState.collectAsStateWithLifecycle()
     val currentTrackForNav = playerState.currentTrack
     val isVideoModeForNav = playerState.isVideoMode
@@ -340,10 +439,49 @@ fun TSukiMainScreen(playerController: PlayerController) {
     fun enterSystemPip() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                activity?.enterPictureInPictureMode(params)
+                val state = playerController.uiState.value
+                val builder = PictureInPictureParams.Builder()
+                val videoSize = playerController.mediaController?.videoSize
+                val rational = if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat()).coerceIn(1f / 2.39f, 2.39f)
+                    Rational((ratio * 10000).toInt(), 10000)
+                } else {
+                    Rational(16, 9)
+                }
+                builder.setAspectRatio(rational)
+                val targetContext = activity ?: context
+                val actions = mutableListOf<android.app.RemoteAction>()
+                val playPauseIcon = android.graphics.drawable.Icon.createWithResource(
+                    targetContext,
+                    if (state.isPlaying) R.drawable.widget_ic_pause else R.drawable.widget_ic_play
+                )
+                val playPauseDesc = if (state.isPlaying) "Pausar" else "Reproducir"
+                val playPauseIntent = Intent(targetContext, com.example.tsuki.ui.widget.TSukiWidgetActionReceiver::class.java).apply {
+                    action = com.example.tsuki.ui.widget.TSukiWidgetActionReceiver.ACTION_PLAY_PAUSE
+                }
+                val playPausePending = android.app.PendingIntent.getBroadcast(
+                    targetContext,
+                    101,
+                    playPauseIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                actions.add(android.app.RemoteAction(playPauseIcon, playPauseDesc, playPauseDesc, playPausePending))
+                if (state.queue.isNotEmpty() && state.queueIndex < state.queue.size - 1) {
+                    val nextIcon = android.graphics.drawable.Icon.createWithResource(targetContext, R.drawable.widget_ic_next)
+                    val nextDesc = "Siguiente"
+                    val nextIntent = Intent(targetContext, com.example.tsuki.ui.widget.TSukiWidgetActionReceiver::class.java).apply {
+                        action = com.example.tsuki.ui.widget.TSukiWidgetActionReceiver.ACTION_NEXT
+                    }
+                    val nextPending = android.app.PendingIntent.getBroadcast(
+                        targetContext,
+                        102,
+                        nextIntent,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                    )
+                    actions.add(android.app.RemoteAction(nextIcon, nextDesc, nextDesc, nextPending))
+                }
+                builder.setActions(actions)
+                activity?.enterPictureInPictureMode(builder.build())
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -351,18 +489,16 @@ fun TSukiMainScreen(playerController: PlayerController) {
     }
 
     fun minimizeToCornerPip() {
-        isPlayerExpanded = false
-        isCornerPip = true
+        videoDisplayMode = VideoDisplayMode.CORNER_PIP
     }
 
     fun expandFromCornerPip() {
-        isCornerPip = false
-        isPlayerExpanded = true
+        videoDisplayMode = VideoDisplayMode.EXPANDED
     }
     val homeViewModel: TSukiHomeViewModel = viewModel()
 
     val homePrefsChat = remember { com.example.tsuki.data.local.HomePreferences(context) }
-    val excludedFolders by homePrefsChat.excludedFolders.collectAsState(initial = emptySet())
+    val excludedFolders by homePrefsChat.excludedFolders.collectAsStateWithLifecycle(initialValue = emptySet())
     var localTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
     var trendingMusic by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
     var recommendations by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
@@ -397,6 +533,23 @@ fun TSukiMainScreen(playerController: PlayerController) {
     }
     LaunchedEffect(Unit) {
         launch { playerController.downloadEngine.offlineTracks.collect { downloadedTracks = it } }
+        scope.launch(Dispatchers.IO) {
+            if (com.example.tsuki.network.AudioQualityPolicy.isActive()) {
+                withContext(Dispatchers.Main) { isLoadingMusic = false }
+                return@launch
+            }
+            try {
+                val fetched = youtubeExtractor.getHomeMusic()
+                withContext(Dispatchers.Main) {
+                    trendingMusic = fetched
+                    isLoadingMusic = false
+                }
+                val recs = recommendationEngine.getPersonalizedRecommendations(fetched + localTracks)
+                withContext(Dispatchers.Main) { recommendations = recs }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { isLoadingMusic = false }
+            }
+        }
         val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
@@ -414,64 +567,32 @@ fun TSukiMainScreen(playerController: PlayerController) {
         if (missing.isNotEmpty()) {
             pendingStartupPermissions = missing
             showStartupRationale = true
-        } else {
-            localTracks = withContext(Dispatchers.IO) { audioScanner.scanLocalTracks() }
-        }
-
-        scope.launch(Dispatchers.IO) {
-            try {
-                val fetched = youtubeExtractor.getHomeMusic()
-                withContext(Dispatchers.Main) {
-                    trendingMusic = fetched
-                    isLoadingMusic = false
-                }
-                val recs = recommendationEngine.getPersonalizedRecommendations(fetched + localTracks)
-                withContext(Dispatchers.Main) { recommendations = recs }
-            } catch (_: Exception) {
-                withContext(Dispatchers.Main) { isLoadingMusic = false }
-            }
         }
     }
 
     val isVideoPlaying = isVideoPlayingNav
     val isMusicPlaying = isMusicPlayingNav
 
-    val playerPreferences = remember { com.example.tsuki.data.local.PlayerPreferences(context) }
-    val batteryExemptionAsked by playerPreferences.batteryExemptionAsked.collectAsStateWithLifecycle(initialValue = false)
-    LaunchedEffect(isMusicPlaying, batteryExemptionAsked) {
-        if (!isMusicPlaying || batteryExemptionAsked) return@LaunchedEffect
-        val powerManager = context.getSystemService(android.os.PowerManager::class.java)
-        if (powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true) return@LaunchedEffect
-        playerPreferences.setBatteryExemptionAsked()
-        val request = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = android.net.Uri.parse("package:${context.packageName}")
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        }
-        try {
-            context.startActivity(request)
-        } catch (_: Exception) {
-            try {
-                context.startActivity(
-                    Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                )
-            } catch (_: Exception) {}
-        }
-    }
-
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
     val windowSizeClass = activity?.let { calculateWindowSizeClass(it) }
 
     val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val totalCollapsedBound = navBottomInset + 138.dp
+    val totalCollapsedBound = navBottomInset + 148.dp
 
     val playerSheetState = rememberPlayerSheetState(
         dismissedBound = 0.dp,
         collapsedBound = totalCollapsedBound,
         expandedBound = screenHeight
     )
+    val playerCustom by context.playerCustomizationFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.tsuki.ui.player.PlayerCustomizationConfig()
+    )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var isMiniPlayerMinimized by remember { mutableStateOf(false) }
+    var feedScrolledDownPx by remember { mutableFloatStateOf(0f) }
+    var awaitingFurtherScrollDown by remember { mutableStateOf(false) }
+    var furtherScrollDownPx by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(isMusicPlaying, playerState.currentTrack) {
         if (!isMusicPlaying || playerState.currentTrack == null) {
             if (!playerSheetState.isDismissed) playerSheetState.dismiss()
@@ -480,14 +601,13 @@ fun TSukiMainScreen(playerController: PlayerController) {
         }
     }
 
-    val widgetIntent by MainActivity.pendingWidgetIntent.collectAsState()
+    val widgetIntent by MainActivity.pendingWidgetIntent.collectAsStateWithLifecycle()
     LaunchedEffect(widgetIntent) {
         val cur = widgetIntent ?: return@LaunchedEffect
         val dest = cur.getStringExtra("destination") ?: cur.data?.lastPathSegment
         if (dest != null) {
             if (playerSheetState.isExpanded) playerSheetState.collapseSoft()
-            isPlayerExpanded = false
-            isCornerPip = false
+            videoDisplayMode = VideoDisplayMode.HIDDEN
             when (dest) {
                 "HOME" -> currentDestination = if (musicOnly) TSukiDestination.MUSIC else TSukiDestination.HOME
                 "MUSIC", "SEARCH" -> currentDestination = TSukiDestination.MUSIC
@@ -505,12 +625,11 @@ fun TSukiMainScreen(playerController: PlayerController) {
         if (cur.getBooleanExtra("open_player", false) || cur.action == "com.example.tsuki.action.OPEN_PLAYER") {
             if (playerController.uiState.value.currentTrack != null) {
                 if (playerController.uiState.value.isVideoMode) {
-                    isPlayerExpanded = true
-                    isCornerPip = false
+                    videoDisplayMode = VideoDisplayMode.EXPANDED
                     playerSheetState.collapseImmediate()
                 } else {
                     playerSheetState.expandSoft()
-                    isPlayerExpanded = false
+                    videoDisplayMode = VideoDisplayMode.HIDDEN
                 }
             }
         }
@@ -518,7 +637,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
     }
 
     fun closeCornerPip() {
-        isCornerPip = false
+        videoDisplayMode = VideoDisplayMode.HIDDEN
         playerController.mediaController?.pause()
     }
 
@@ -528,12 +647,9 @@ fun TSukiMainScreen(playerController: PlayerController) {
     BackHandler(enabled = isPlayerExpanded && isVideoPlaying) {
         minimizeToCornerPip()
     }
-    BackHandler(enabled = showTogether) { showTogether = false }
-    BackHandler(enabled = showShorts) { showShorts = false }
-    BackHandler(enabled = showPersonalization) { showPersonalization = false }
-    BackHandler(enabled = showLogin) { showLogin = false }
-    BackHandler(enabled = showStats) { showStats = false }
-    BackHandler(enabled = showImportPlaylist) { showImportPlaylist = false }
+    BackHandler(enabled = screenStack.isNotEmpty()) {
+        popScreen()
+    }
 
     LaunchedEffect(playerState.isVideoMode) {
         if (playerState.isVideoMode && !playerSheetState.isCollapsed) {
@@ -566,25 +682,101 @@ fun TSukiMainScreen(playerController: PlayerController) {
             LoginScreen(
                 authManager = authManager,
                 onLoginSuccess = {
-                    showLogin = false
+                    popScreen()
                     scope.launch { homeViewModel.loadFeed() }
                 },
-                onBack = { showLogin = false }
+                onBack = { popScreen() }
             )
         } else if (showPersonalization) {
             PersonalizationScreen(
-                onBack = { showPersonalization = false }
+                onBack = { popScreen() }
             )
         } else if (showStats) {
             StatsScreen(
-                onBack = { showStats = false }
+                onBack = { popScreen() }
             )
         } else if (showImportPlaylist) {
             ImportPlaylistScreen(
-                onBack = { showImportPlaylist = false }
+                onBack = { popScreen() }
+            )
+        } else if (showDiscordSettings) {
+            com.example.tsuki.ui.screens.DiscordSettingsScreen(
+                playerController = playerController,
+                onBack = { popScreen() }
             )
         } else {
+            val isPlayerExpandedNow = playerSheetState.isExpanded
+            LaunchedEffect(
+                currentDestination,
+                screenStack.size,
+                isMusicPlaying,
+                isPlayerExpandedNow,
+                playerCustom.miniPlayerAutoMinimizeOnScroll
+            ) {
+                feedScrolledDownPx = 0f
+                awaitingFurtherScrollDown = false
+                furtherScrollDownPx = 0f
+                if (!isMusicPlaying || isPlayerExpandedNow || !playerCustom.miniPlayerAutoMinimizeOnScroll) {
+                    isMiniPlayerMinimized = false
+                }
+            }
+            LaunchedEffect(currentDestination) {
+                isMiniPlayerMinimized = false
+            }
+            val latestAutoMin by rememberUpdatedState(playerCustom.miniPlayerAutoMinimizeOnScroll)
+            val latestMusicPlaying by rememberUpdatedState(isMusicPlaying)
+            val latestExpanded by rememberUpdatedState(playerSheetState.isExpanded)
+            val miniPlayerScrollConnection = remember(density) {
+                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                    override fun onPostScroll(
+                        consumed: androidx.compose.ui.geometry.Offset,
+                        available: androidx.compose.ui.geometry.Offset,
+                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+                    ): androidx.compose.ui.geometry.Offset {
+                        if (latestAutoMin && latestMusicPlaying && !latestExpanded) {
+                            val minThresholdPx = with(density) { 108.dp.toPx() }
+                            val restoreThresholdPx = with(density) { 24.dp.toPx() }
+                            val reMinimizeThresholdPx = with(density) { 48.dp.toPx() }
+                            if (consumed.y < -1f) {
+                                val down = -consumed.y
+                                feedScrolledDownPx = (feedScrolledDownPx + down).coerceAtMost(minThresholdPx * 4f)
+                                if (!isMiniPlayerMinimized) {
+                                    if (awaitingFurtherScrollDown) {
+                                        furtherScrollDownPx += down
+                                        if (furtherScrollDownPx >= reMinimizeThresholdPx) {
+                                            isMiniPlayerMinimized = true
+                                            awaitingFurtherScrollDown = false
+                                            furtherScrollDownPx = 0f
+                                        }
+                                    } else if (feedScrolledDownPx >= minThresholdPx) {
+                                        isMiniPlayerMinimized = true
+                                    }
+                                }
+                            } else if (consumed.y > 1f) {
+                                feedScrolledDownPx = (feedScrolledDownPx - consumed.y).coerceAtLeast(0f)
+                                furtherScrollDownPx = 0f
+                                if (feedScrolledDownPx <= restoreThresholdPx) {
+                                    isMiniPlayerMinimized = false
+                                    awaitingFurtherScrollDown = false
+                                }
+                            }
+                            if (available.y > 10f) {
+                                feedScrolledDownPx = 0f
+                                furtherScrollDownPx = 0f
+                                isMiniPlayerMinimized = false
+                                awaitingFurtherScrollDown = false
+                            }
+                        }
+                        return androidx.compose.ui.geometry.Offset.Zero
+                    }
+                }
+            }
             val tabStateHolder = rememberSaveableStateHolder()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(miniPlayerScrollConnection)
+            ) {
             AnimatedContent(
                 targetState = effectiveDestination,
                 transitionSpec = {
@@ -603,21 +795,18 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                     playerController = playerController,
                                     onExpandPlayer = {
                                         if (playerController.uiState.value.isVideoMode) {
-                                            isPlayerExpanded = true
-                                            isCornerPip = false
+                                            videoDisplayMode = VideoDisplayMode.EXPANDED
                                             playerSheetState.collapseImmediate()
                                         } else {
                                             playerSheetState.expandSoft()
-                                            isPlayerExpanded = false
+                                            videoDisplayMode = VideoDisplayMode.HIDDEN
                                         }
                                     },
-                                    onPersonalizationClick = { showPersonalization = true },
+                                    onPersonalizationClick = { navigateTo(Screen.Personalization) },
                                     onShortClick = { tracks, index ->
-                                        shortsInitialTracks = tracks
-                                        shortsStartIndex = index
-                                        showShorts = true
+                                        navigateTo(Screen.Shorts(tracks, index))
                                     },
-                                    onLoginClick = { showLogin = true }
+                                    onLoginClick = { navigateTo(Screen.Login) }
                                 )
                             }
 
@@ -626,8 +815,8 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                 recommendations = recommendations,
                                 isLoading = isLoadingMusic,
                                 playerController = playerController,
-                                onExpandPlayer = { playerSheetState.expandSoft(); isCornerPip = false; isPlayerExpanded = false },
-                                onLoginClick = { showLogin = true },
+                                onExpandPlayer = { playerSheetState.expandSoft(); videoDisplayMode = VideoDisplayMode.HIDDEN },
+                                onLoginClick = { navigateTo(Screen.Login) },
                                 onTrackClick = { track ->
                                     val queue = when {
                                         trendingMusic.any { it.id == track.id } -> trendingMusic
@@ -640,7 +829,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                         startIndex = idx,
                                         playAsVideo = false
                                     )
-                                    isCornerPip = false
+                                    videoDisplayMode = VideoDisplayMode.HIDDEN
                                 }
                             )
 
@@ -648,12 +837,11 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                 playerController = playerController,
                                 onExpandPlayer = {
                                     if (playerController.uiState.value.isVideoMode) {
-                                        isPlayerExpanded = true
-                                        isCornerPip = false
+                                        videoDisplayMode = VideoDisplayMode.EXPANDED
                                         playerSheetState.collapseImmediate()
                                     } else {
                                         playerSheetState.expandSoft()
-                                        isPlayerExpanded = false
+                                        videoDisplayMode = VideoDisplayMode.HIDDEN
                                     }
                                 },
                                 onExploreClick = { currentDestination = if (musicOnly) TSukiDestination.MUSIC else TSukiDestination.HOME }
@@ -674,13 +862,11 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                         playAsVideo = track.isVideoItem
                                     )
                                     if (track.isVideoItem) {
-                                        isPlayerExpanded = true
-                                        isCornerPip = false
+                                        videoDisplayMode = VideoDisplayMode.EXPANDED
                                         playerSheetState.collapseImmediate()
                                     } else {
                                         playerSheetState.expandSoft()
-                                        isCornerPip = false
-                                        isPlayerExpanded = false
+                                        videoDisplayMode = VideoDisplayMode.HIDDEN
                                     }
                                 }
                             )
@@ -712,31 +898,81 @@ fun TSukiMainScreen(playerController: PlayerController) {
                             TSukiDestination.SETTINGS -> {
                                 SettingsScreen(
                                     onBack = { currentDestination = if (musicOnly) TSukiDestination.MUSIC else TSukiDestination.HOME },
-                                    onImportSpotifyClick = { showImportPlaylist = true },
-                                    onPersonalizationClick = { showPersonalization = true },
-                                    onStatsClick = { showStats = true },
-                                    onTogetherClick = { showTogether = true }
+                                    onImportSpotifyClick = { navigateTo(Screen.ImportPlaylist) },
+                                    onDiscordClick = { navigateTo(Screen.DiscordSettings) },
+                                    onPersonalizationClick = { navigateTo(Screen.Personalization) },
+                                    onStatsClick = { navigateTo(Screen.Stats) }
                                 )
                             }
                         }
                     }
                 }
             }
+            }
         }
 
-        if (showTogether) {
-            com.example.tsuki.ui.screens.TogetherScreen(
-                onBack = { showTogether = false },
-                pendingJoinInput = pendingTogetherJoin,
-                onConsumePendingJoin = { com.example.tsuki.ui.screens.TogetherDeepLink.pending.value = null }
-            )
-        }
         activeUpdateInfo?.let { info ->
             com.example.tsuki.ui.components.UpdateDialog(updateInfo = info, onDismiss = { activeUpdateInfo = null })
         }
 
-        val isOverlayOpen = showPersonalization || showShorts || showLogin || showStats || showImportPlaylist || showTogether
+        val restoreMiniPlayer: () -> Unit = {
+            isMiniPlayerMinimized = false
+            awaitingFurtherScrollDown = feedScrolledDownPx > 0f
+            furtherScrollDownPx = 0f
+        }
+        val minimizeMiniPlayer: () -> Unit = {
+            isMiniPlayerMinimized = true
+            awaitingFurtherScrollDown = false
+            furtherScrollDownPx = 0f
+        }
+        val miniProgressProvider: () -> Float = {
+            val t = playerController.playbackTick.value
+            if (t.durationMs > 0) (t.positionMs.toFloat() / t.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+        }
+        val miniLiveColors by PlayerColorManager.currentColors.collectAsStateWithLifecycle()
+
+        val playerSilkState = com.example.tsuki.ui.player.rememberSilkArtworkState(playerState.currentTrack?.artworkUrl)
+        val miniSilkState = com.example.tsuki.ui.player.rememberSilkArtworkState(playerState.currentTrack?.artworkUrl)
+        LaunchedEffect(playerState.currentTrack?.artworkUrl, playerSheetState.isCollapsed) {
+            val url = playerState.currentTrack?.artworkUrl
+            if (playerSheetState.isCollapsed && !url.isNullOrBlank()) {
+                if (playerSilkState.currentUrl.isNullOrBlank()) {
+                    playerSilkState.snapToUrl(url)
+                } else if (playerSilkState.currentUrl != url) {
+                    kotlinx.coroutines.delay(900L)
+                    playerSilkState.snapToUrl(url)
+                }
+            }
+        }
+
         val isPillHidden = isOverlayOpen
+        if (!isPillHidden) {
+            val scrimAlpha = remember {
+                derivedStateOf { (1f - (playerSheetState.progress * 3.5f)).coerceIn(0f, 1f) }
+            }
+            if (scrimAlpha.value > 0.01f) {
+                val bgColor = MaterialTheme.colorScheme.background
+                val scrimHeight = if (isMusicPlaying && !isMiniPlayerMinimized) {
+                    navBottomInset + 160.dp
+                } else {
+                    navBottomInset + 92.dp
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(scrimHeight)
+                        .graphicsLayer { alpha = scrimAlpha.value }
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.45f to bgColor.copy(alpha = 0.65f),
+                                1f to bgColor.copy(alpha = 0.96f)
+                            )
+                        )
+                )
+            }
+        }
         if (!isOverlayOpen) {
             PlayerBottomSheet(
                 state = playerSheetState,
@@ -749,50 +985,62 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                 .height(totalCollapsedBound),
                             contentAlignment = Alignment.TopCenter
                         ) {
-                            MiniPlayer(
-                                track = playerState.currentTrack,
-                                isPlaying = playerState.isPlaying,
-                                isBuffering = playerState.isBuffering,
-                                isVideoMode = playerState.isVideoMode,
-                                progressProvider = {
-                                    val t = playerController.playbackTick.value
-                                    if (t.durationMs > 0) (t.positionMs.toFloat() / t.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-                                },
-                                onPlayPauseClick = { playerController.togglePlayPause() },
-                                onVideoToggleClick = {
-                                    playerController.toggleVideoMode()
-                                    if (!playerState.isVideoMode) {
-                                        isPlayerExpanded = true
-                                        isCornerPip = false
-                                        playerSheetState.collapseImmediate()
-                                    }
-                                },
-                                onNextClick = { playerController.playNext() },
-                                onPreviousClick = { playerController.playPrevious() },
-                                onClick = { playerSheetState.expandSoft() },
-                                onDismiss = { playerSheetState.dismiss(); if (isMusicPlaying) playerController.stopAndClearPlayback() },
-                                showVideoToggle = !musicOnly,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.78f)
-                            )
+                            AnimatedVisibility(
+                                visible = !isMiniPlayerMinimized,
+                                enter = fadeIn(M3MotionTokens.effectsDefault()) +
+                                    scaleIn(M3MotionTokens.expressiveDefault(), initialScale = 0.88f) +
+                                    slideInVertically(M3MotionTokens.spatialDefault()) { it / 2 },
+                                exit = fadeOut(M3MotionTokens.effectsFast()) +
+                                    scaleOut(M3MotionTokens.effectsFast(), targetScale = 0.86f) +
+                                    slideOutVertically(M3MotionTokens.spatialFast()) { it / 2 }
+                            ) {
+                                MiniPlayer(
+                                    state = MiniPlayerUiState(
+                                        track = playerState.currentTrack,
+                                        isPlaying = playerState.isPlaying,
+                                        isBuffering = playerState.isBuffering,
+                                        isVideoMode = playerState.isVideoMode,
+                                        showVideoToggle = !musicOnly,
+                                        style = playerCustom.miniPlayerStyle,
+                                        artworkTransitionEnabled = playerCustom.artworkTransitionEnabled && playerCustom.artworkTransitionMiniPlayer
+                                    ),
+                                    actions = MiniPlayerActions(
+                                        onPlayPause = { playerController.togglePlayPause() },
+                                        onVideoToggle = {
+                                            playerController.toggleVideoMode()
+                                            if (!playerState.isVideoMode) {
+                                                videoDisplayMode = VideoDisplayMode.EXPANDED
+                                                playerSheetState.collapseImmediate()
+                                            }
+                                        },
+                                        onNext = { playerController.playNext() },
+                                        onPrevious = { playerController.playPrevious() },
+                                        onExpand = { playerSheetState.expandSoft() },
+                                        onDismiss = { playerSheetState.dismiss(); if (isMusicPlaying) playerController.stopAndClearPlayback() },
+                                        onMinimize = minimizeMiniPlayer
+                                    ),
+                                    progressProvider = miniProgressProvider,
+                                    liveColors = miniLiveColors,
+                                    silkArtworkState = miniSilkState,
+                                    modifier = Modifier.fillMaxWidth(playerCustom.miniPlayerStyle.widthFraction())
+                                )
+                            }
                         }
                     }
                 },
                 content = {
                     if (playerState.currentTrack != null && !playerState.isVideoMode) {
-                        val tick by playerController.playbackTick.collectAsStateWithLifecycle()
                         MusicPlayerScreenV9(
                             track = playerState.currentTrack,
                             isPlaying = playerState.isPlaying,
                             isBuffering = playerState.isBuffering,
-                            currentPosition = tick.positionMs,
-                            duration = tick.durationMs,
                             shuffleEnabled = playerState.shuffleEnabled,
                             repeatMode = playerState.repeatMode,
                             playerController = playerController,
                             onDismiss = { playerSheetState.collapseSoft() },
                             windowSizeClass = windowSizeClass,
-                            onTogetherClick = { showTogether = true; playerSheetState.collapseSoft() }
+                            silkArtworkState = playerSilkState,
+                            playerCustomization = playerCustom
                         )
                     }
                 }
@@ -815,23 +1063,78 @@ fun TSukiMainScreen(playerController: PlayerController) {
                         .graphicsLayer { alpha = bottomBarVisibility.value },
                     contentAlignment = Alignment.Center
                 ) {
-                        val pillItems = remember(effectiveDestination, showTogether, musicOnly) {
-                            val visible = if (musicOnly) {
+                        val visibleDestinations = remember(musicOnly) {
+                            if (musicOnly) {
                                 listOf(TSukiDestination.MUSIC, TSukiDestination.LIBRARY, TSukiDestination.RECOGNIZE, TSukiDestination.SETTINGS)
                             } else {
                                 TSukiDestination.entries
                             }
-                            visible.map { dest ->
-                            TSukiNavTabItem(
-                                label = context.resources.getString(dest.labelRes),
-                                icon = dest.icon,
-                                selected = dest == effectiveDestination,
-                                onClick = { if (showTogether) showTogether = false; currentDestination = dest }
-                            )
                         }
-                    }
-                    TSukiPillNavBar(items = pillItems)
+                        val pillItems = remember(effectiveDestination, visibleDestinations) {
+                            visibleDestinations.map { dest ->
+                                TSukiNavTabItem(
+                                    label = context.resources.getString(dest.labelRes),
+                                    icon = dest.icon,
+                                    selected = dest == effectiveDestination,
+                                    onClick = {
+                                        currentDestination = dest
+                                    }
+                                )
+                            }
+                        }
+                        val libraryTabIndex = remember(visibleDestinations) {
+                            visibleDestinations.indexOf(TSukiDestination.LIBRARY)
+                        }
+                        val showOrbInNavBar = isMiniPlayerMinimized &&
+                            isMusicPlaying &&
+                            playerCustom.miniPlayerMinimizedMode == MiniPlayerMinimizedMode.NAV_BAR_DISC &&
+                            !isPlayerExpanded
+                        TSukiPillNavBar(
+                            items = pillItems,
+                            centerSlotAfterIndex = libraryTabIndex,
+                            centerSlotVisible = showOrbInNavBar,
+                            centerSlot = {
+                                MinimizedMiniPlayerOrb(
+                                    track = playerState.currentTrack,
+                                    isPlaying = playerState.isPlaying,
+                                    isBuffering = playerState.isBuffering,
+                                    progressProvider = miniProgressProvider,
+                                    liveColors = miniLiveColors,
+                                    onRestore = restoreMiniPlayer,
+                                    onPlayPause = { playerController.togglePlayPause() },
+                                    onExpand = { playerSheetState.expandSoft() },
+                                    size = 44.dp,
+                                    elevated = false
+                                )
+                            }
+                        )
                 }
+            }
+            AnimatedVisibility(
+                visible = isMiniPlayerMinimized &&
+                    isMusicPlaying &&
+                    playerCustom.miniPlayerMinimizedMode == MiniPlayerMinimizedMode.CORNER_BUBBLE &&
+                    !isPlayerExpanded &&
+                    showBottomBar.value,
+                enter = scaleIn(M3MotionTokens.expressiveBouncy(), initialScale = 0.7f) + fadeIn(M3MotionTokens.effectsDefault()),
+                exit = scaleOut(M3MotionTokens.effectsFast(), targetScale = 0.7f) + fadeOut(M3MotionTokens.effectsFast()),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 16.dp, bottom = 78.dp)
+            ) {
+                MinimizedMiniPlayerOrb(
+                    track = playerState.currentTrack,
+                    isPlaying = playerState.isPlaying,
+                    isBuffering = playerState.isBuffering,
+                    progressProvider = miniProgressProvider,
+                    liveColors = miniLiveColors,
+                    onRestore = restoreMiniPlayer,
+                    onPlayPause = { playerController.togglePlayPause() },
+                    onExpand = { playerSheetState.expandSoft() },
+                    size = 56.dp,
+                    elevated = true
+                )
             }
         }
 
@@ -857,7 +1160,8 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 playerController = playerController,
                 onExpand = { expandFromCornerPip() },
                 onClose = { closeCornerPip() },
-                onEnterSystemPip = { enterSystemPip() }
+                onEnterSystemPip = { enterSystemPip() },
+                attachVideoSurface = isVideoPlaying && isCornerPip && !isPlayerExpanded && !showPersonalization && !showShorts
             )
         }
 
@@ -903,11 +1207,12 @@ fun TSukiMainScreen(playerController: PlayerController) {
                     if (isVideoPlaying) {
                         minimizeToCornerPip()
                     } else {
-                        isPlayerExpanded = false
+                        videoDisplayMode = VideoDisplayMode.HIDDEN
                     }
                 },
                 onMinimizeToPip = { minimizeToCornerPip() },
-                onEnterSystemPip = { enterSystemPip() }
+                onEnterSystemPip = { enterSystemPip() },
+                attachVideoSurface = isPlayerExpanded && isVideoPlaying
             )
         }
 
@@ -929,7 +1234,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
             ) + fadeOut()
         ) {
             TSukiShortsScreen(
-                onBack = { showShorts = false },
+                onBack = { popScreen() },
                 initialIndex = shortsStartIndex,
                 initialTracks = shortsInitialTracks
             )

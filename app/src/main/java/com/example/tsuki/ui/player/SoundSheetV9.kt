@@ -2,20 +2,22 @@ package com.example.tsuki.ui.player
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BlurOn
@@ -30,7 +33,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Group
@@ -38,12 +40,9 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -64,7 +63,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,12 +72,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.R
 import com.example.tsuki.data.local.PlayerPreferences
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import com.example.tsuki.playback.PlayerController
+import com.example.tsuki.playback.audio.AudioOutputKind
+import com.example.tsuki.playback.audio.icon
+import com.example.tsuki.playback.audio.rememberAudioOutputDevice
 import com.example.tsuki.util.ConnectivityObserver
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun V9SoundSheetV9(
     playerController: PlayerController,
@@ -90,8 +94,8 @@ internal fun V9SoundSheetV9(
     crossfadeEnabled: Boolean,
     crossfadeDurationSeconds: Float,
     onOpenEqualizer: () -> Unit,
+    onOpenAudioOutput: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    onTogetherClick: (() -> Unit)? = null,
     onAodClick: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -111,6 +115,7 @@ internal fun V9SoundSheetV9(
     )
     val currentTrack = ui.currentTrack
 
+    var timerExpanded by rememberSaveable { mutableStateOf(sleepActive) }
     var speedExpanded by rememberSaveable { mutableStateOf(false) }
     var qualityExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -170,6 +175,21 @@ internal fun V9SoundSheetV9(
         stringResource(R.string.set_quality_low) to PlayerPreferences.AUDIO_QUALITY_LOW
     )
 
+    val eqSupport = when {
+        !eqEnabled -> stringResource(R.string.sound_eq_off)
+        eqPresetKey == "custom" -> stringResource(R.string.sound_eq_custom)
+        else -> eqPresetLabel(eqPresetKey)
+    }
+    val sleepSupport = when {
+        sleepActive && sleepRemainingMs < 0 -> stringResource(R.string.player_sleep_end)
+        sleepActive -> stringResource(
+            R.string.player_sleep_in,
+            (sleepRemainingMs / 60000).toInt(),
+            ((sleepRemainingMs % 60000) / 1000).toInt()
+        )
+        else -> stringResource(R.string.player_sleep_off)
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -179,6 +199,7 @@ internal fun V9SoundSheetV9(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
@@ -186,7 +207,7 @@ internal fun V9SoundSheetV9(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp),
+                    .padding(bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -207,7 +228,7 @@ internal fun V9SoundSheetV9(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.player_sound),
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -232,526 +253,504 @@ internal fun V9SoundSheetV9(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                    SheetSectionLabel(stringResource(R.string.sound_section_audio))
-
-                    SoundSheetRow(
-                        icon = Icons.Rounded.Equalizer,
-                        title = stringResource(R.string.player_eq),
-                        support = when {
-                            !eqEnabled -> stringResource(R.string.sound_eq_off)
-                            eqPresetKey == "custom" -> stringResource(R.string.sound_eq_custom)
-                            else -> eqPresetLabel(eqPresetKey)
-                        },
-                        supportActive = eqEnabled && eqPresetKey != "flat",
-                        onClick = {
-                            onDismiss()
-                            onOpenEqualizer()
-                        },
-                        trailing = { Chevron() }
-                    )
-
-                    SoundSheetRow(
-                        icon = Icons.Rounded.VolumeUp,
-                        title = stringResource(R.string.player_norm),
-                        support = if (normLevel > 0) {
-                            normLabels.getOrElse(normLevel) { normLabels.first() }
+            val preferredAudioOutput by prefs.preferredAudioOutput.collectAsStateWithLifecycle(initialValue = null)
+            val audioOutputDevice = rememberAudioOutputDevice(preferred = preferredAudioOutput)
+            SoundSheetCard {
+                SoundSheetRow(
+                    icon = audioOutputDevice.kind.icon(),
+                    title = audioOutputDevice.name,
+                    support = if (audioOutputDevice.name == audioOutputDevice.typeLabel) {
+                        stringResource(R.string.audio_output_label)
+                    } else {
+                        "${stringResource(R.string.audio_output_label)} • ${audioOutputDevice.typeLabel}"
+                    },
+                    supportActive = audioOutputDevice.kind != AudioOutputKind.SPEAKER,
+                    onClick = {
+                        if (onOpenAudioOutput != null) {
+                            onOpenAudioOutput()
                         } else {
-                            stringResource(R.string.player_norm_on)
-                        },
-                        supportActive = normLevel > 0
-                    )
-                    Row(
+                            runCatching {
+                                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    Intent(Settings.Panel.ACTION_VOLUME)
+                                } else {
+                                    Intent(Settings.ACTION_SOUND_SETTINGS)
+                                }
+                                context.startActivity(intent)
+                            }
+                        }
+                    }
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                M3HeroStatusTile(
+                    icon = Icons.Rounded.Equalizer,
+                    title = stringResource(R.string.player_eq),
+                    subtitle = eqSupport,
+                    active = eqEnabled,
+                    activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = {
+                        onDismiss()
+                        onOpenEqualizer()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                M3HeroStatusTile(
+                    icon = Icons.Rounded.Bedtime,
+                    title = stringResource(R.string.player_sleep),
+                    subtitle = sleepSupport,
+                    active = sleepActive,
+                    activeContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    activeContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    onClick = { timerExpanded = !timerExpanded },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = timerExpanded,
+                enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)) + fadeIn(),
+                exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 620f)) + fadeOut()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        normLabels.forEachIndexed { index, label ->
-                            FilterChip(
-                                selected = normLevel == index,
-                                onClick = { playerController.setLoudnessNormalizerLevel(index) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-
-                    SoundSheetRow(
-                        icon = Icons.Rounded.HighQuality,
-                        title = stringResource(R.string.player_quality),
-                        support = qualitySupport,
-                        supportActive = false,
-                        onClick = { qualityExpanded = !qualityExpanded },
-                        trailing = { ExpandChevron(qualityExpanded) }
-                    )
-                    AnimatedVisibility(
-                        visible = qualityExpanded,
-                        enter = expandVertically(
-                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f)
-                        ) + fadeIn(),
-                        exit = shrinkVertically(
-                            animationSpec = spring(dampingRatio = 0.9f, stiffness = 620f)
-                        ) + fadeOut()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp)
-                                    .padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                qualityOptions.forEach { option ->
-                                    FilterChip(
-                                        selected = audioSetting == option.second,
-                                        onClick = { playerController.setAudioQualitySetting(option.second) },
-                                        label = { Text(option.first) }
-                                    )
-                                }
-                            }
-                            val streams = ui.availableAudioStreams
-                            if (streams.isNotEmpty()) {
-                                val codecs = streams.mapNotNull { it.codec?.takeIf { codec -> codec.isNotBlank() } }.distinct()
-                                val bitrates = streams.map { it.bitrate }.distinct().sortedDescending()
-                                Text(
-                                    text = stringResource(R.string.sound_stream),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 6.dp)
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp)
-                                        .padding(bottom = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    codecs.forEach { codec ->
-                                        FilterChip(
-                                            selected = ui.selectedAudioCodec == codec,
-                                            onClick = {
-                                                streams.filter { it.codec == codec }.let { list ->
-                                                    list.firstOrNull { it.bitrate == ui.selectedAudioBitrate }
-                                                        ?: list.maxByOrNull { it.bitrate }
-                                                }?.let { playerController.selectAudioStream(it) }
-                                            },
-                                            label = { Text(codec) }
-                                        )
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp)
-                                        .padding(bottom = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    bitrates.forEach { bitrate ->
-                                        val kbps = if (bitrate >= 1000) bitrate / 1000 else bitrate
-                                        FilterChip(
-                                            selected = ui.selectedAudioBitrate == bitrate,
-                                            onClick = {
-                                                streams.filter { it.bitrate == bitrate }.let { list ->
-                                                    list.firstOrNull { it.codec == ui.selectedAudioCodec }
-                                                        ?: list.first()
-                                                }.let { playerController.selectAudioStream(it) }
-                                            },
-                                            label = { Text("$kbps kbps") }
-                                        )
-                                    }
-                                }
-                            } else {
-                                Spacer(modifier = Modifier.size(8.dp))
-                            }
-                        }
-                    }
-
-                    SectionDivider()
-                    SheetSectionLabel(stringResource(R.string.sound_section_playback))
-
-                    SoundSheetRow(
-                        icon = Icons.Rounded.Speed,
-                        title = stringResource(R.string.sound_speed_pitch),
-                        support = "$speedLabel • $pitchLabel",
-                        supportActive = abs(playbackSpeed - 1f) >= 0.01f || pitch != 0,
-                        onClick = { speedExpanded = !speedExpanded },
-                        trailing = { ExpandChevron(speedExpanded) }
-                    )
-                    AnimatedVisibility(
-                        visible = speedExpanded,
-                        enter = expandVertically(
-                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f)
-                        ) + fadeIn(),
-                        exit = shrinkVertically(
-                            animationSpec = spring(dampingRatio = 0.9f, stiffness = 620f)
-                        ) + fadeOut()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp)
-                                    .padding(bottom = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilterChip(
-                                    selected = abs(playbackSpeed - 1f) < 0.01f && pitch == 0,
-                                    onClick = { playerController.setAudioPreset(1f, 0) },
-                                    label = { Text(stringResource(R.string.player_preset_original)) }
-                                )
-                                FilterChip(
-                                    selected = abs(playbackSpeed - 1.25f) < 0.01f && pitch == 2,
-                                    onClick = { playerController.setAudioPreset(1.25f, 2) },
-                                    label = { Text(stringResource(R.string.player_preset_nightcore)) }
-                                )
-                                FilterChip(
-                                    selected = abs(playbackSpeed - 0.85f) < 0.01f && pitch == -2,
-                                    onClick = { playerController.setAudioPreset(0.85f, -2) },
-                                    label = { Text(stringResource(R.string.player_preset_slowed)) }
-                                )
-                            }
-                            var speedDraft by remember(playbackSpeed) {
-                                mutableFloatStateOf(playbackSpeed.coerceIn(0.5f, 2f))
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.player_speed),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Slider(
-                                    value = speedDraft,
-                                    onValueChange = { speedDraft = it },
-                                    onValueChangeFinished = { playerController.setPlaybackSpeed(speedDraft) },
-                                    valueRange = 0.5f..2f,
-                                    steps = 5,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "${formatSpeed(speedDraft)}x",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.width(44.dp),
-                                    textAlign = TextAlign.End
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.player_pitch),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedIconButton(
-                                    onClick = { playerController.setPlaybackPitch((pitch - 1).coerceAtLeast(-6)) },
-                                    enabled = pitch > -6,
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Remove,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Text(
-                                    text = pitchLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (pitch != 0) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .width(92.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .padding(vertical = 6.dp)
-                                )
-                                OutlinedIconButton(
-                                    onClick = { playerController.setPlaybackPitch((pitch + 1).coerceAtMost(6)) },
-                                    enabled = pitch < 6,
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    SoundSheetRow(
-                        icon = Icons.Rounded.BlurOn,
-                        title = stringResource(R.string.player_crossfade),
-                        support = if (crossfadeEnabled) {
-                            "${crossfadeDurationSeconds.roundToInt()}s • ${stringResource(R.string.player_crossfade_sub)}"
-                        } else {
-                            stringResource(R.string.player_crossfade_sub)
-                        },
-                        supportActive = crossfadeEnabled,
-                        trailing = {
-                            Switch(
-                                checked = crossfadeEnabled,
-                                onCheckedChange = { playerController.setCrossfadeEnabled(it) }
-                            )
-                        }
-                    )
-                    AnimatedVisibility(
-                        visible = crossfadeEnabled,
-                        enter = expandVertically(
-                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f)
-                        ) + fadeIn(),
-                        exit = shrinkVertically(
-                            animationSpec = spring(dampingRatio = 0.9f, stiffness = 620f)
-                        ) + fadeOut()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Slider(
-                                value = crossfadeDurationSeconds,
-                                onValueChange = { playerController.setCrossfadeDuration(it) },
-                                valueRange = 1f..12f,
-                                steps = 10,
+                            Text(
+                                text = stringResource(R.string.sound_section_timer),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                text = "${crossfadeDurationSeconds.roundToInt()}s",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.width(36.dp)
-                            )
-                        }
-                    }
-
-                    SoundSheetRow(
-                        icon = Icons.Rounded.FastForward,
-                        title = stringResource(R.string.player_skip_silence),
-                        support = stringResource(R.string.player_skip_silence_sub),
-                        supportActive = skipSilence,
-                        trailing = {
-                            Switch(
-                                checked = skipSilence,
-                                onCheckedChange = { playerController.setSkipSilenceEnabled(it) }
-                            )
-                        }
-                    )
-
-                    SectionDivider()
-                    SheetSectionLabel(stringResource(R.string.sound_section_timer))
-
-                    SoundSheetRow(
-                        icon = Icons.Rounded.Bedtime,
-                        title = stringResource(R.string.player_sleep),
-                        support = when {
-                            sleepActive && sleepRemainingMs < 0 -> stringResource(R.string.player_sleep_end)
-                            sleepActive -> stringResource(
-                                R.string.player_sleep_in,
-                                (sleepRemainingMs / 60000).toInt(),
-                                ((sleepRemainingMs % 60000) / 1000).toInt()
-                            )
-                            else -> stringResource(R.string.player_sleep_off)
-                        },
-                        supportActive = sleepActive,
-                        trailing = if (sleepActive) ({
-                            TextButton(onClick = { playerController.cancelSleepTimer() }) {
-                                Text(stringResource(R.string.player_stop))
-                            }
-                        }) else null
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = sleepTimerInfo.stopAtSongEnd,
-                            onClick = {
-                                if (sleepTimerInfo.stopAtSongEnd) {
-                                    playerController.cancelSleepTimer()
-                                } else {
-                                    playerController.setSleepTimerEndOfSong()
+                            if (sleepActive) {
+                                TextButton(onClick = { playerController.cancelSleepTimer() }) {
+                                    Text(stringResource(R.string.player_stop))
                                 }
-                            },
-                            label = { Text(stringResource(R.string.player_stop_at_end)) },
-                            leadingIcon = if (sleepTimerInfo.stopAtSongEnd) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else {
-                                null
                             }
-                        )
-                        listOf(5, 15, 30, 45, 60).forEach { minutes ->
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             FilterChip(
-                                selected = sleepTimerInfo.selectedMinutes == minutes,
+                                selected = sleepTimerInfo.stopAtSongEnd,
                                 onClick = {
-                                    if (sleepTimerInfo.selectedMinutes == minutes) {
+                                    if (sleepTimerInfo.stopAtSongEnd) {
                                         playerController.cancelSleepTimer()
                                     } else {
-                                        playerController.setSleepTimer(minutes)
+                                        playerController.setSleepTimerEndOfSong()
                                     }
                                 },
-                                label = { Text(stringResource(R.string.player_minutes, minutes)) }
+                                label = { Text(stringResource(R.string.player_stop_at_end)) },
+                                leadingIcon = if (sleepTimerInfo.stopAtSongEnd) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null
                             )
-                        }
-                    }
-
-                    SectionDivider()
-                    SheetSectionLabel(stringResource(R.string.sound_section_shortcuts))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp)
-                            .padding(top = 4.dp, bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AssistChip(
-                            onClick = {
-                                onDismiss()
-                                onAodClick()
-                            },
-                            label = { Text(stringResource(R.string.player_aod)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.DarkMode,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                            listOf(5, 15, 30, 45, 60).forEach { minutes ->
+                                FilterChip(
+                                    selected = sleepTimerInfo.selectedMinutes == minutes,
+                                    onClick = {
+                                        if (sleepTimerInfo.selectedMinutes == minutes) {
+                                            playerController.cancelSleepTimer()
+                                        } else {
+                                            playerController.setSleepTimer(minutes)
+                                        }
+                                    },
+                                    label = { Text(stringResource(R.string.player_minutes, minutes)) }
                                 )
                             }
-                        )
-                        currentTrack?.let { track ->
-                            AssistChip(
-                                onClick = {
-                                    onDismiss()
-                                    if (!isOnline) {
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(R.string.common_no_connection),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    } else {
-                                        playerController.startRadio(track)
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(R.string.pld_starting_radio_artist, track.artist),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                label = { Text(stringResource(R.string.player_radio)) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Radio,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            )
-                        }
-                        if (onTogetherClick != null) {
-                            AssistChip(
-                                onClick = {
-                                    onDismiss()
-                                    onTogetherClick()
-                                },
-                                label = { Text(stringResource(R.string.set_tool_together)) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Group,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            )
                         }
                     }
                 }
             }
+
+            M3SheetSectionHeader(stringResource(R.string.sound_section_audio))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                M3SegmentedCardItem(
+                    index = 0,
+                    count = 2,
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    title = stringResource(R.string.player_norm),
+                    subtitle = if (normLevel > 0) {
+                        normLabels.getOrElse(normLevel) { normLabels.first() }
+                    } else {
+                        stringResource(R.string.player_norm_on)
+                    },
+                    active = normLevel > 0,
+                    contentBelow = {
+                        M3ConnectedSegmentedBar(
+                            options = normLabels,
+                            selectedIndex = normLevel,
+                            onSelect = { playerController.setLoudnessNormalizerLevel(it) },
+                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
+                        )
+                    }
+                )
+                M3SegmentedCardItem(
+                    index = 1,
+                    count = 2,
+                    icon = Icons.Rounded.HighQuality,
+                    title = stringResource(R.string.player_quality),
+                    subtitle = qualitySupport,
+                    active = qualityExpanded,
+                    onClick = { qualityExpanded = !qualityExpanded },
+                    trailing = { M3ExpandChevron(qualityExpanded) },
+                    contentBelow = {
+                        AnimatedVisibility(
+                            visible = qualityExpanded,
+                            enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)) + fadeIn(),
+                            exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 620f)) + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                M3ConnectedSegmentedBar(
+                                    options = qualityOptions.map { it.first },
+                                    selectedIndex = qualityOptions.indexOfFirst { it.second == audioSetting }.coerceAtLeast(0),
+                                    onSelect = { idx ->
+                                        qualityOptions.getOrNull(idx)?.second?.let {
+                                            playerController.setAudioQualitySetting(it)
+                                        }
+                                    }
+                                )
+                                val streams = ui.availableAudioStreams
+                                if (streams.isNotEmpty()) {
+                                    val codecs = streams.mapNotNull { it.codec?.takeIf { c -> c.isNotBlank() } }.distinct()
+                                    val bitrates = streams.map { it.bitrate }.distinct().sortedDescending()
+                                    Text(
+                                        text = stringResource(R.string.sound_stream),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        codecs.forEach { codec ->
+                                            val codecStreams = streams.filter { it.codec == codec }
+                                            val eligibleForCodec = if (saverActive) {
+                                                codecStreams.filter {
+                                                    com.example.tsuki.network.AudioQualityPolicy.normalizeBitrateBps(it.bitrate) <=
+                                                        com.example.tsuki.network.AudioQualityPolicy.LOW_TARGET_BITRATE
+                                                }
+                                            } else codecStreams
+                                            FilterChip(
+                                                selected = ui.selectedAudioCodec == codec,
+                                                enabled = !saverActive || eligibleForCodec.isNotEmpty(),
+                                                onClick = {
+                                                    val pool = eligibleForCodec.ifEmpty { codecStreams }
+                                                    pool.let { list ->
+                                                        list.firstOrNull { it.bitrate == ui.selectedAudioBitrate }
+                                                            ?: if (saverActive) list.minByOrNull { it.bitrate } else list.maxByOrNull { it.bitrate }
+                                                    }?.let { playerController.selectAudioStream(it) }
+                                                },
+                                                label = { Text(codec) }
+                                            )
+                                        }
+                                        bitrates.forEach { bitrate ->
+                                            val kbps = if (bitrate >= 1000) bitrate / 1000 else bitrate
+                                            val allowedBySaver = !saverActive ||
+                                                com.example.tsuki.network.AudioQualityPolicy.normalizeBitrateBps(bitrate) <=
+                                                com.example.tsuki.network.AudioQualityPolicy.LOW_TARGET_BITRATE
+                                            FilterChip(
+                                                selected = ui.selectedAudioBitrate == bitrate,
+                                                enabled = allowedBySaver,
+                                                onClick = {
+                                                    streams.filter { it.bitrate == bitrate }.let { list ->
+                                                        list.firstOrNull { it.codec == ui.selectedAudioCodec }
+                                                            ?: list.first()
+                                                    }.let { playerController.selectAudioStream(it) }
+                                                },
+                                                label = { Text("$kbps kbps") }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+
+            M3SheetSectionHeader(stringResource(R.string.sound_section_playback))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                val speedActive = abs(playbackSpeed - 1f) >= 0.01f || pitch != 0
+                val presetIndex = when {
+                    abs(playbackSpeed - 1f) < 0.01f && pitch == 0 -> 0
+                    abs(playbackSpeed - 1.25f) < 0.01f && pitch == 2 -> 1
+                    abs(playbackSpeed - 0.85f) < 0.01f && pitch == -2 -> 2
+                    else -> -1
+                }
+                val presetLabels = listOf(
+                    stringResource(R.string.player_preset_original),
+                    stringResource(R.string.player_preset_nightcore),
+                    stringResource(R.string.player_preset_slowed)
+                )
+                M3SegmentedCardItem(
+                    index = 0,
+                    count = 3,
+                    icon = Icons.Rounded.Speed,
+                    title = stringResource(R.string.sound_speed_pitch),
+                    subtitle = "$speedLabel • $pitchLabel",
+                    active = speedActive,
+                    onClick = { speedExpanded = !speedExpanded },
+                    trailing = { M3ExpandChevron(speedExpanded) },
+                    contentBelow = {
+                        AnimatedVisibility(
+                            visible = speedExpanded,
+                            enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)) + fadeIn(),
+                            exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 620f)) + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                M3ConnectedSegmentedBar(
+                                    options = presetLabels,
+                                    selectedIndex = presetIndex,
+                                    onSelect = { idx ->
+                                        when (idx) {
+                                            0 -> playerController.setAudioPreset(1f, 0)
+                                            1 -> playerController.setAudioPreset(1.25f, 2)
+                                            2 -> playerController.setAudioPreset(0.85f, -2)
+                                        }
+                                    }
+                                )
+                                var speedDraft by remember(playbackSpeed) {
+                                    mutableFloatStateOf(playbackSpeed.coerceIn(0.5f, 2f))
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.player_speed),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Slider(
+                                        value = speedDraft,
+                                        onValueChange = { speedDraft = it },
+                                        onValueChangeFinished = { playerController.setPlaybackSpeed(speedDraft) },
+                                        valueRange = 0.5f..2f,
+                                        steps = 5,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ) {
+                                        Text(
+                                            text = "${formatSpeed(speedDraft)}x",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.player_pitch),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedIconButton(
+                                        onClick = { playerController.setPlaybackPitch((pitch - 1).coerceAtLeast(-6)) },
+                                        enabled = pitch > -6,
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Remove,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ) {
+                                        Text(
+                                            text = pitchLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (pitch != 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier
+                                                .width(88.dp)
+                                                .padding(vertical = 6.dp)
+                                        )
+                                    }
+                                    OutlinedIconButton(
+                                        onClick = { playerController.setPlaybackPitch((pitch + 1).coerceAtMost(6)) },
+                                        enabled = pitch < 6,
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
+                M3SegmentedCardItem(
+                    index = 1,
+                    count = 3,
+                    icon = Icons.Rounded.BlurOn,
+                    title = stringResource(R.string.player_crossfade),
+                    subtitle = if (crossfadeEnabled) {
+                        "${crossfadeDurationSeconds.roundToInt()}s • ${stringResource(R.string.player_crossfade_sub)}"
+                    } else {
+                        stringResource(R.string.player_crossfade_sub)
+                    },
+                    active = crossfadeEnabled,
+                    trailing = {
+                        Switch(
+                            checked = crossfadeEnabled,
+                            onCheckedChange = { playerController.setCrossfadeEnabled(it) }
+                        )
+                    },
+                    contentBelow = {
+                        AnimatedVisibility(
+                            visible = crossfadeEnabled,
+                            enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)) + fadeIn(),
+                            exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 620f)) + fadeOut()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Slider(
+                                    value = crossfadeDurationSeconds,
+                                    onValueChange = { playerController.setCrossfadeDuration(it) },
+                                    valueRange = 1f..12f,
+                                    steps = 10,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                ) {
+                                    Text(
+                                        text = "${crossfadeDurationSeconds.roundToInt()}s",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+                M3SegmentedCardItem(
+                    index = 2,
+                    count = 3,
+                    icon = Icons.Rounded.FastForward,
+                    title = stringResource(R.string.player_skip_silence),
+                    subtitle = stringResource(R.string.player_skip_silence_sub),
+                    active = skipSilence,
+                    trailing = {
+                        Switch(
+                            checked = skipSilence,
+                            onCheckedChange = { playerController.setSkipSilenceEnabled(it) }
+                        )
+                    }
+                )
+            }
+
+            M3SheetSectionHeader(stringResource(R.string.sound_section_shortcuts))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                M3QuickTileButton(
+                    icon = Icons.Rounded.DarkMode,
+                    label = stringResource(R.string.player_aod),
+                    onClick = {
+                        onDismiss()
+                        onAodClick()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                currentTrack?.let { track ->
+                    M3QuickTileButton(
+                        icon = Icons.Rounded.Radio,
+                        label = stringResource(R.string.player_radio),
+                        onClick = {
+                            onDismiss()
+                            if (!isOnline) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.common_no_connection),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                playerController.startRadio(track)
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.pld_starting_radio_artist, track.artist),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
-}
-
-@Composable
-private fun SheetSectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 18.dp, end = 16.dp, top = 18.dp, bottom = 4.dp)
-    )
-}
-
-@Composable
-private fun SectionDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-    )
-}
-
-@Composable
-private fun Chevron() {
-    Icon(
-        imageVector = Icons.Rounded.ExpandMore,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.rotate(-90f)
-    )
-}
-
-@Composable
-private fun ExpandChevron(expanded: Boolean) {
-    val rotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 480f),
-        label = "soundChevron"
-    )
-    Icon(
-        imageVector = Icons.Rounded.ExpandMore,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.rotate(rotation)
-    )
 }
 
 @Composable

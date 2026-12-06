@@ -9,7 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.searchHistoryDataStore by preferencesDataStore(
+internal val Context.searchHistoryDataStore by preferencesDataStore(
     name = "search_history",
     corruptionHandler = ReplaceFileCorruptionHandler(produceNewData = { emptyPreferences() })
 )

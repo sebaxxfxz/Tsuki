@@ -28,7 +28,7 @@ object PlayerCacheProvider {
             LeastRecentlyUsedCacheEvictor(sizeMb.toLong() * 1024L * 1024L)
         }
         return SimpleCache(
-            File(context.cacheDir, "exoplayer"),
+            File(context.filesDir, "exoplayer"),
             evictor,
             StandaloneDatabaseProvider(context),
         )

@@ -17,16 +17,28 @@ object LyricsUtils {
         val rawEndSec: Double?,
         val hadTrailingSpace: Boolean
     )
-    private val VOICE_LABEL_REGEX = Regex("^([Vv]\\d{1,2})\\s*:")
+    val VOICE_LABEL_REGEX = Regex("""^(\[[Vv]\d{1,2}\]|[Vv]\d{1,2}\s*:)""")
 
-    private val TTML_DETECT_REGEX = Regex("""<[A-Za-z0-9_-]*:?tt[\s>:]""")
-    private val TTML_P_BEGIN_DETECT_REGEX = Regex("""<p\s+[^>]*begin\s*=""")
-    private val TTML_PARAGRAPH_REGEX = Regex("""<p\b([^>]*)>(.*?)</p\s*>""", RegexOption.DOT_MATCHES_ALL)
-    private val TTML_SPAN_REGEX = Regex("""<span\b([^>]*)>(.*?)</span\s*>""", RegexOption.DOT_MATCHES_ALL)
+    private val TTML_DETECT_REGEX = Regex("""<(?:[A-Za-z0-9_-]+:)?tt[\s>:]""", RegexOption.IGNORE_CASE)
+    private val TTML_P_BEGIN_DETECT_REGEX = Regex("""<(?:[A-Za-z0-9_-]+:)?p\s+[^>]*begin\s*=""", RegexOption.IGNORE_CASE)
+    private val TTML_AGENT_DECLARATION_REGEX = Regex("""<(?:[A-Za-z0-9_-]+:)?agent\b([^>]*)>""", RegexOption.IGNORE_CASE)
+    private val TTML_PARAGRAPH_REGEX = Regex("""<(?:[A-Za-z0-9_-]+:)?p\b([^>]*?)(?:>(.*?)</(?:[A-Za-z0-9_-]+:)?p\s*>|/>)""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val TTML_SPAN_REGEX = Regex("""<(?:[A-Za-z0-9_-]+:)?span\b([^>]*?)(?:>(.*?)</(?:[A-Za-z0-9_-]+:)?span\s*>|/>)""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val TTML_SPAN_TIMED_REGEX = Regex("""<(?:[A-Za-z0-9_-]+:)?span\b[^>]*begin\s*=""", RegexOption.IGNORE_CASE)
     private val TTML_ATTRIBUTE_REGEX = Regex("""([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*("([^"]*)"|'([^']*)')""")
     private val TTML_NUMBER_PART_REGEX = Regex("""^\d+(?:\.\d+)?$""")
     private val XML_TAG_REGEX = Regex("""<[^>]*>""")
     private const val DEFAULT_TTML_LINE_DURATION_MS = 4000L
+
+    private data class ParsedTtmlLine(
+        val pAttrs: String,
+        val inner: String,
+        val spanMatches: List<MatchResult>,
+        val pBegin: Long?,
+        val pEnd: Long?,
+        val firstSpanBegin: Long?,
+        val lastSpanEnd: Long?
+    )
 
     fun unescapeHtml(text: String): String =
         if (!text.contains('&')) text
@@ -72,8 +84,19 @@ object LyricsUtils {
     fun isLineSyncedLrc(lyrics: String): Boolean =
         lyrics.lineSequence().any { LINE_REGEX.matches(it.trim()) }
 
+    fun isLineSyncedLyrics(lyrics: String): Boolean {
+        if (isTtmlLyrics(lyrics)) {
+            return TTML_P_BEGIN_DETECT_REGEX.containsMatchIn(lyrics) ||
+                TTML_SPAN_TIMED_REGEX.containsMatchIn(lyrics) ||
+                lyrics.contains("begin=", ignoreCase = true)
+        }
+        return isLineSyncedLrc(lyrics)
+    }
+
     fun hasWordSyncedLyrics(lyrics: String): Boolean {
-        if (isTtmlLyrics(lyrics)) return true
+        if (isTtmlLyrics(lyrics)) {
+            return TTML_SPAN_TIMED_REGEX.containsMatchIn(lyrics)
+        }
         return lyrics.lineSequence().any { line ->
             (LINE_REGEX.matches(line.trim()) || line.trim().startsWith("[")) && ENHANCED_LRC_WORD_TIME_REGEX.containsMatchIn(line)
         }
@@ -82,70 +105,135 @@ object LyricsUtils {
     fun isTtmlLyrics(lyrics: String): Boolean =
         TTML_DETECT_REGEX.containsMatchIn(lyrics) ||
             TTML_P_BEGIN_DETECT_REGEX.containsMatchIn(lyrics) ||
-            lyrics.contains("<tt") ||
-            lyrics.contains("<p begin=")
+            lyrics.contains("<tt", ignoreCase = true) ||
+            lyrics.contains("<p begin=", ignoreCase = true) ||
+            lyrics.contains(":p begin=", ignoreCase = true) ||
+            (lyrics.contains("<p", ignoreCase = true) && lyrics.contains("<span", ignoreCase = true) && lyrics.contains("begin=", ignoreCase = true))
 
     fun parseTtmlLyrics(lyrics: String): List<LyricsEntry> {
-        val withoutComments = lyrics.replace(Regex("""<!--.*?-->"""), "")
-        val paragraphs = TTML_PARAGRAPH_REGEX.findAll(withoutComments)
-            .map { it to parseTtmlTimeMs(ttmlAttributeValue(it.groupValues[1], "begin")) }
+        val withoutComments = lyrics.replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), "")
+        val agentDeclarations = TTML_AGENT_DECLARATION_REGEX.findAll(withoutComments)
+            .mapNotNull { m ->
+                val attrs = m.groupValues[1]
+                val id = ttmlAttributeValue(attrs, "id") ?: return@mapNotNull null
+                val type = ttmlAttributeValue(attrs, "type")?.lowercase()
+                id to type
+            }
             .toList()
-        if (paragraphs.isEmpty()) return emptyList()
 
-        val entries = mutableListOf<LyricsEntry>()
-        for (index in paragraphs.indices) {
-            val (match, beginMs) = paragraphs[index]
-            val start = beginMs ?: continue
-            val endRaw = parseTtmlTimeMs(ttmlAttributeValue(match.groupValues[1], "end"))
-            val end = endRaw
-                ?: paragraphs.drop(index + 1).firstOrNull { it.second != null }?.second
-                ?: start + DEFAULT_TTML_LINE_DURATION_MS
+        val agentAliasMap = mutableMapOf<String, String>()
+        var personIndex = 1
+        for ((id, type) in agentDeclarations) {
+            if (type == "group") {
+                agentAliasMap[id] = "v1000"
+            } else {
+                agentAliasMap[id] = "v$personIndex"
+                personIndex++
+            }
+        }
 
+        val rawParagraphMatches = TTML_PARAGRAPH_REGEX.findAll(withoutComments).toList()
+        if (rawParagraphMatches.isEmpty()) return emptyList()
+
+        val parsedParas = rawParagraphMatches.map { match ->
+            val pAttrs = match.groupValues[1]
             val inner = match.groupValues[2]
             val spanMatches = TTML_SPAN_REGEX.findAll(inner).toList()
+            val pBegin = parseTtmlTimeMs(ttmlAttributeValue(pAttrs, "begin"))
+            val pEnd = parseTtmlTimeMs(ttmlAttributeValue(pAttrs, "end"))
+            val firstSpanBegin = spanMatches.firstNotNullOfOrNull {
+                parseTtmlTimeMs(ttmlAttributeValue(it.groupValues[1], "begin"))
+            }
+            val lastSpanEnd = spanMatches.reversed().firstNotNullOfOrNull {
+                parseTtmlTimeMs(ttmlAttributeValue(it.groupValues[1], "end"))
+            }
+            ParsedTtmlLine(
+                pAttrs = pAttrs,
+                inner = inner,
+                spanMatches = spanMatches,
+                pBegin = pBegin,
+                pEnd = pEnd,
+                firstSpanBegin = firstSpanBegin,
+                lastSpanEnd = lastSpanEnd
+            )
+        }
+
+        val entries = mutableListOf<LyricsEntry>()
+        var lastTimedMs = -1L
+
+        for (index in parsedParas.indices) {
+            val para = parsedParas[index]
+            val explicitStart = para.pBegin ?: para.firstSpanBegin
+            val start = explicitStart ?: if (lastTimedMs >= 0L) lastTimedMs else -1L
+            if (explicitStart != null) {
+                lastTimedMs = explicitStart
+            }
+
+            val explicitEnd = para.pEnd ?: para.lastSpanEnd
+            val end = explicitEnd
+                ?: parsedParas.drop(index + 1).firstNotNullOfOrNull { it.pBegin ?: it.firstSpanBegin }
+                ?: if (start >= 0L) start + DEFAULT_TTML_LINE_DURATION_MS else -1L
+
+            val rawAgent = ttmlAttributeValue(para.pAttrs, "agent")
+                ?: para.spanMatches.firstNotNullOfOrNull { ttmlAttributeValue(it.groupValues[1], "agent") }
+            val textVoiceMatch = if (rawAgent == null) {
+                VOICE_LABEL_REGEX.find(XML_TAG_REGEX.replace(para.inner, "").trim())
+            } else null
+            val textAgent = textVoiceMatch?.groupValues?.getOrNull(1)
+                ?.removePrefix("[")?.removeSuffix("]")?.removeSuffix(":")?.trim()?.lowercase()
+            val rawCandidate = rawAgent ?: textAgent
+            val agent = rawCandidate?.let { agentAliasMap[it] ?: it.lowercase() }
+
+            val hasTimedSpans = para.spanMatches.any {
+                parseTtmlTimeMs(ttmlAttributeValue(it.groupValues[1], "begin")) != null
+            }
 
             var words: List<WordTimestamp>? = null
             val text: String
 
-            if (spanMatches.isEmpty()) {
-                text = flattenTtmlText(inner)
+            if (!hasTimedSpans) {
+                text = flattenTtmlText(para.inner)
                 if (text.isEmpty()) {
-                    entries.add(ttmlInstrumentalEntry(start, end))
+                    if (start >= 0L) {
+                        entries.add(ttmlInstrumentalEntry(start, end, agent))
+                    }
                     continue
                 }
             } else {
                 val segments = mutableListOf<WordTimestamp>()
-                for (spanIndex in spanMatches.indices) {
-                    val spanMatch = spanMatches[spanIndex]
+                for (spanIndex in para.spanMatches.indices) {
+                    val spanMatch = para.spanMatches[spanIndex]
                     val spanText = flattenTtmlText(spanMatch.groupValues[2])
                     if (spanText.isEmpty()) continue
                     val spanAttrs = spanMatch.groupValues[1]
                     val wordStartMs = parseTtmlTimeMs(ttmlAttributeValue(spanAttrs, "begin"))
                         ?: segments.lastOrNull()?.let { (it.endTime * 1000.0).toLong() }
-                        ?: start
+                        ?: (if (start >= 0L) start else 0L)
                     val wordEndMs = parseTtmlTimeMs(ttmlAttributeValue(spanAttrs, "end"))
-                        ?: spanMatches.drop(spanIndex + 1)
+                        ?: para.spanMatches.drop(spanIndex + 1)
                             .firstOrNull { flattenTtmlText(it.groupValues[2]).isNotEmpty() }
                             ?.let { next -> parseTtmlTimeMs(ttmlAttributeValue(next.groupValues[1], "begin")) }
-                        ?: end
-                    val gapAfter = if (spanIndex + 1 < spanMatches.size) {
-                        inner.substring(spanMatch.range.last + 1, spanMatches[spanIndex + 1].range.first)
+                        ?: (if (end >= 0L) end else wordStartMs + 500L)
+                    val gapAfter = if (spanIndex + 1 < para.spanMatches.size) {
+                        para.inner.substring(spanMatch.range.last + 1, para.spanMatches[spanIndex + 1].range.first)
                     } else {
-                        inner.substring(spanMatch.range.last + 1)
+                        para.inner.substring(spanMatch.range.last + 1)
                     }
                     val spacedText = if (gapAfter.any { it.isWhitespace() }) "$spanText " else spanText
                     segments.add(
                         WordTimestamp(
                             text = spacedText,
-                            startTime = wordStartMs / 1000.0,
-                            endTime = wordEndMs / 1000.0
+                            startTime = (wordStartMs.coerceAtLeast(0L)) / 1000.0,
+                            endTime = (wordEndMs.coerceAtLeast(wordStartMs)) / 1000.0
                         )
                     )
                 }
                 if (segments.isEmpty()) {
-                    text = flattenTtmlText(inner)
+                    text = flattenTtmlText(para.inner)
                     if (text.isEmpty()) {
-                        entries.add(ttmlInstrumentalEntry(start, end))
+                        if (start >= 0L) {
+                            entries.add(ttmlInstrumentalEntry(start, end, agent))
+                        }
                         continue
                     }
                 } else {
@@ -159,17 +247,19 @@ object LyricsUtils {
                     time = start,
                     text = text,
                     words = words,
-                    durationMs = (end - start).coerceAtLeast(0L)
+                    durationMs = if (start >= 0L && end >= start) end - start else 0L,
+                    agent = agent
                 )
             )
         }
         return if (entries.isEmpty()) emptyList() else entries.sorted()
     }
 
-    private fun ttmlInstrumentalEntry(start: Long, end: Long) = LyricsEntry(
+    private fun ttmlInstrumentalEntry(start: Long, end: Long, agent: String? = null) = LyricsEntry(
         time = start,
         text = "",
         durationMs = (end - start).coerceAtLeast(0L),
+        agent = agent,
         isInstrumental = true
     )
 
@@ -237,7 +327,8 @@ object LyricsUtils {
         val timesPart = match.groupValues[1]
         val rawTextPart = match.groupValues[3].trim()
         val voiceMatch = VOICE_LABEL_REGEX.find(rawTextPart)
-        val agent = voiceMatch?.groupValues?.getOrNull(1)?.lowercase()
+        val agent = voiceMatch?.groupValues?.getOrNull(1)
+            ?.removePrefix("[")?.removeSuffix("]")?.removeSuffix(":")?.trim()?.lowercase()
         val textPart = if (voiceMatch != null) {
             rawTextPart.substring(voiceMatch.range.last + 1).trim()
         } else {
@@ -394,6 +485,8 @@ object LyricsUtils {
 
     fun hasMeaningfulLyricsContent(lyrics: String): Boolean {
         val normalized = normalizeLyricsText(lyrics)
-        return normalized.isNotEmpty() && normalized != LYRICS_NOT_FOUND
+        if (normalized.isEmpty() || normalized == LYRICS_NOT_FOUND) return false
+        val entries = parseLyrics(normalized)
+        return entries.any { it.text.isNotBlank() || it.isInstrumental }
     }
 }

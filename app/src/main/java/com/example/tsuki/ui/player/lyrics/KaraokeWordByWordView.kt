@@ -3,7 +3,7 @@ package com.example.tsuki.ui.player.lyrics
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,11 +52,15 @@ fun KaraokeWordByWordView(
         playbackSpeed = playbackSpeed,
     )
 
-    val scale = textSizeSp / 30f
     val normalTextStyle = MaterialTheme.typography.headlineMedium.copy(
         fontWeight = FontWeight.ExtraBold,
         fontSize = textSizeSp.sp,
         lineHeight = (textSizeSp + 8).sp,
+        shadow = androidx.compose.ui.graphics.Shadow(
+            color = Color.White.copy(alpha = 0.45f),
+            blurRadius = (textSizeSp * 0.6f),
+            offset = androidx.compose.ui.geometry.Offset.Zero
+        )
     )
     val accompanimentTextStyle = MaterialTheme.typography.titleLarge.copy(
         fontWeight = FontWeight.Bold,
@@ -69,9 +74,28 @@ fun KaraokeWordByWordView(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val focusOffset = maxHeight * 0.35f
+        val density = LocalDensity.current
+        val focusOffsetPx = with(density) { focusOffset.toPx() }
+        val keepAlivePx = with(density) { 72.dp.toPx() }
+        val scrollOffsetPx = computeKaraokeScrollOffsetPx(focusOffsetPx, keepAlivePx)
+        val startsMs = remember(syncedLyrics) { syncedLyrics.lines.map { it.start } }
+        val endsMs = remember(syncedLyrics) { syncedLyrics.lines.map { it.end } }
+        val initialIndex = remember(syncedLyrics) {
+            findActiveSyncedLineIndex(
+                startsMs,
+                endsMs,
+                (basePositionMs() + syncOffsetMs).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+            ).coerceAtLeast(0)
+        }
+        val listState = remember(syncedLyrics) {
+            LazyListState(
+                firstVisibleItemIndex = initialIndex,
+                firstVisibleItemScrollOffset = scrollOffsetPx
+            )
+        }
 
         KaraokeLyricsView(
-            listState = remember(syncedLyrics) { androidx.compose.foundation.lazy.LazyListState() },
+            listState = listState,
             lyrics = syncedLyrics,
             currentPosition = {
                 (smoothPositionState.value + syncOffsetMs)

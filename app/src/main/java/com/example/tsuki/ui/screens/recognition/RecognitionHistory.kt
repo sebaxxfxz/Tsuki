@@ -155,18 +155,16 @@ private fun HistoryHeader(count: Int, onClear: () -> Unit) {
         }
     }
     if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(stringResource(R.string.rec_clear_history)) },
-            text = { Text(stringResource(R.string.rec_clear_history_body)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = false
-                    onClear()
-                }) { Text(stringResource(R.string.common_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.common_cancel)) }
+        com.example.tsuki.ui.components.TsukiConfirmSheet(
+            title = stringResource(R.string.rec_clear_history),
+            message = stringResource(R.string.rec_clear_history_body),
+            confirmLabel = stringResource(R.string.common_delete),
+            cancelLabel = stringResource(R.string.common_cancel),
+            destructive = true,
+            onDismiss = { confirm = false },
+            onConfirm = {
+                confirm = false
+                onClear()
             }
         )
     }

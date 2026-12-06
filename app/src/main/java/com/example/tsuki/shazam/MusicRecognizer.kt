@@ -6,6 +6,8 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -53,6 +55,27 @@ object MusicRecognizer {
     }
 
     @SuppressLint("MissingPermission")
+    private fun createAudioRecord(sampleRate: Int, minBuf: Int): AudioRecord? {
+        val bufSize = maxOf(minBuf, sampleRate * 2)
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        )
+        for (source in sources) {
+            val rec = AudioRecord(
+                source,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufSize
+            )
+            if (rec.state == AudioRecord.STATE_INITIALIZED) return rec
+            runCatching { rec.release() }
+        }
+        return null
+    }
+
+    @SuppressLint("MissingPermission")
     private suspend fun captureAndRecognize(
         maxDurationMs: Long,
         attempt: Int,
@@ -70,24 +93,21 @@ object MusicRecognizer {
             if (minBuf <= 0) {
                 return@withContext Result.failure(IllegalStateException("FORMAT"))
             }
-            val record = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, sampleRate * 2)
-            )
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                runCatching { record.release() }
-                return@withContext Result.failure(IllegalStateException("MIC"))
-            }
+            val record = createAudioRecord(sampleRate, minBuf)
+                ?: return@withContext Result.failure(IllegalStateException("MIC"))
 
             record.startRecording()
+            val stopOnCancel = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) runCatching { record.stop() }
+            }
             val generator = ShazamSignatureGenerator()
             val buffer = ShortArray(sampleRate / 10)
             val startAt = System.currentTimeMillis()
             var level = 0f
             val span = 90 / tries
+            var zeroReads = 0
+            var lastEmitAt = 0L
+            var lastPct = -1
 
             try {
                 while (isActive && System.currentTimeMillis() - startAt < maxDurationMs) {
@@ -95,21 +115,37 @@ object MusicRecognizer {
                     if (read < 0) {
                         return@withContext Result.failure(IllegalStateException("READ:$read"))
                     }
-                    if (read > 0) {
-                        generator.feedPcm16Mono(buffer.copyOf(read))
-                        var sum = 0.0
-                        for (i in 0 until read) {
-                            val v = buffer[i] / 32768.0
-                            sum += v * v
+                    if (read == 0) {
+                        zeroReads++
+                        if (zeroReads >= 150) {
+                            return@withContext Result.failure(IllegalStateException("READ:0"))
                         }
-                        val rms = sqrt(sum / read).toFloat()
-                        level = (level * 0.72f + (rms * 4f).coerceIn(0f, 1f) * 0.28f).coerceIn(0f, 1f)
+                        delay(20)
+                        continue
+                    }
+                    zeroReads = 0
+                    generator.feedPcm16Mono(buffer.copyOf(read))
+                    var sum = 0.0
+                    for (i in 0 until read) {
+                        val v = buffer[i] / 32768.0
+                        sum += v * v
+                    }
+                    val rms = sqrt(sum / read).toFloat()
+                    level = (level * 0.72f + (rms * 4f).coerceIn(0f, 1f) * 0.28f).coerceIn(0f, 1f)
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitAt >= 60L) {
+                        lastEmitAt = now
                         onLevel(level)
                     }
-                    val elapsed = System.currentTimeMillis() - startAt
-                    onProgress((attempt * span + (elapsed * span / maxDurationMs).toInt()).coerceIn(5, 95))
+                    val elapsed = now - startAt
+                    val pct = (attempt * span + (elapsed * span / maxDurationMs).toInt()).coerceIn(5, 95)
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress(pct)
+                    }
                 }
             } finally {
+                stopOnCancel?.dispose()
                 runCatching { record.stop() }
                 runCatching { record.release() }
             }

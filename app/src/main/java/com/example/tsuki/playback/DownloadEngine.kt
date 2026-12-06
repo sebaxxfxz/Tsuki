@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
+import com.example.tsuki.data.local.DownloadsDatabase
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.domain.model.MediaType
 import com.example.tsuki.network.YouTubeExtractor
@@ -40,27 +41,31 @@ class DownloadEngine(private val context: Context) {
     val offlineTracks: kotlinx.coroutines.flow.StateFlow<List<MediaTrack>> = _offlineTracks
     private val downloadedIds = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val activeDownloads = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val downloadsDb = DownloadsDatabase.getInstance(context)
 
     init {
         scope.launch {
-            val tracks = getDownloadedTracks()
-            downloadedIds.clear()
-            tracks.forEach { downloadedIds[it.videoId ?: it.id] = true }
-            _offlineTracks.value = tracks
+            migrateLegacyMetaFiles()
+            refreshSync()
+            repairPlaceholderDownloads()
         }
     }
 
     fun refresh() {
         scope.launch {
-            val tracks = getDownloadedTracks()
-            downloadedIds.clear()
-            tracks.forEach { downloadedIds[it.videoId ?: it.id] = true }
-            _offlineTracks.value = tracks
+            refreshSync()
         }
     }
 
+    private suspend fun refreshSync() = withContext(Dispatchers.IO) {
+        val tracks = downloadsDb.getAllDownloadedTracks().ifEmpty { getDownloadedTracks() }
+        downloadedIds.clear()
+        tracks.forEach { downloadedIds[it.videoId ?: it.id] = true }
+        _offlineTracks.value = tracks
+    }
+
     private val youtubeExtractor = YouTubeExtractor()
-    private val httpClient = okhttp3.OkHttpClient.Builder()
+    private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
@@ -174,22 +179,129 @@ class DownloadEngine(private val context: Context) {
 
     private fun legacyMetaFile(videoId: String) = File(legacyDownloadDir, "$videoId.meta.json")
 
-    private fun writeMeta(track: MediaTrack, videoId: String) {
-        try {
-            metaFile(videoId).writeText(
-                metaJson.encodeToString(
-                    DownloadMeta.serializer(),
-                    DownloadMeta(track.title, track.artist, track.artworkUrl)
-                )
-            )
-        } catch (_: Exception) {}
+    private suspend fun writeMeta(
+        track: MediaTrack,
+        videoId: String,
+        targetFile: File,
+        isVideo: Boolean = false,
+        fallbackTitle: String? = null,
+        fallbackArtist: String? = null,
+        fallbackArtworkUrl: String? = null,
+        fallbackDurationMs: Long = 0L
+    ): ResolvedDownloadMetadata {
+        val resolved = resolveDownloadMetadata(
+            trackTitle = track.title,
+            trackArtist = track.artist,
+            trackArtworkUrl = track.artworkUrl,
+            trackDurationMs = track.durationMs,
+            fallbackTitle = fallbackTitle,
+            fallbackArtist = fallbackArtist,
+            fallbackArtworkUrl = fallbackArtworkUrl,
+            fallbackDurationMs = fallbackDurationMs,
+            videoId = videoId
+        )
+        downloadsDb.saveDownload(
+            videoId = videoId,
+            title = resolved.title,
+            artist = resolved.artist,
+            artworkUrl = resolved.artworkUrl,
+            filePath = targetFile.absolutePath,
+            durationMs = resolved.durationMs,
+            isVideo = isVideo,
+            fileSize = targetFile.length()
+        )
+        refreshSync()
+        return resolved
     }
 
-    private fun readMeta(videoId: String): DownloadMeta? = try {
-        (metaFile(videoId).takeIf { it.exists() } ?: legacyMetaFile(videoId).takeIf { it.exists() })?.let {
-            metaJson.decodeFromString<DownloadMeta>(it.readText())
+    private suspend fun repairPlaceholderDownloads() = withContext(Dispatchers.IO) {
+        val current = runCatching { downloadsDb.getAllDownloadedTracks() }.getOrElse { return@withContext }
+        val placeholders = current.filter { t ->
+            val vid = t.videoId ?: t.id
+            isPlaceholderDownloadMetadata(t.title, t.artist, vid)
         }
-    } catch (_: Exception) { null }
+        if (placeholders.isEmpty()) return@withContext
+        var repaired = false
+        for (t in placeholders) {
+            val vid = t.videoId ?: t.id
+            if (vid.isBlank() || activeDownloads.containsKey(vid)) continue
+            val detailed = runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(15_000L) { youtubeExtractor.getStreamUrlsDetailed(vid) }
+            }.getOrNull() ?: continue
+            val resolved = resolveDownloadMetadata(
+                trackTitle = t.title,
+                trackArtist = t.artist,
+                trackArtworkUrl = t.artworkUrl,
+                trackDurationMs = t.durationMs,
+                fallbackTitle = detailed.title,
+                fallbackArtist = detailed.uploaderName,
+                fallbackArtworkUrl = detailed.thumbnailUrl,
+                fallbackDurationMs = detailed.durationMs,
+                videoId = vid
+            )
+            if (isPlaceholderDownloadMetadata(resolved.title, resolved.artist, vid)) continue
+            val filePath = t.streamUrl?.let { raw ->
+                runCatching { android.net.Uri.parse(raw).path }.getOrNull()
+            }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                ?: listOf("m4a", "webm", "mp4").firstNotNullOfOrNull { ext ->
+                    File(downloadDir, "$vid.$ext").takeIf { it.exists() && it.length() > 0L }
+                }
+                ?: continue
+            downloadsDb.saveDownload(
+                videoId = vid,
+                title = resolved.title,
+                artist = resolved.artist,
+                artworkUrl = resolved.artworkUrl,
+                filePath = filePath.absolutePath,
+                durationMs = resolved.durationMs,
+                isVideo = t.isVideoItem,
+                fileSize = filePath.length()
+            )
+            repaired = true
+        }
+        if (repaired) refreshSync()
+    }
+
+    private suspend fun migrateLegacyMetaFiles() = withContext(Dispatchers.IO) {
+        val dirs = listOf(downloadDir, legacyDownloadDir).distinctBy { it.absolutePath }
+        dirs.forEach { dir ->
+            val metaFiles = dir.listFiles { _, name -> name.endsWith(".meta.json") } ?: return@forEach
+            for (metaFile in metaFiles) {
+                val videoId = metaFile.name.removeSuffix(".meta.json")
+                val targetAudio = File(dir, "$videoId.m4a").takeIf { it.exists() && it.length() > 0 }
+                    ?: File(dir, "$videoId.webm").takeIf { it.exists() && it.length() > 0 }
+                val targetVideo = File(dir, "$videoId.mp4").takeIf { it.exists() && it.length() > 0 }
+                val meta = runCatching {
+                    metaJson.decodeFromString<DownloadMeta>(metaFile.readText())
+                }.getOrNull()
+                if (meta != null) {
+                    if (targetAudio != null) {
+                        downloadsDb.saveDownload(
+                            videoId = videoId,
+                            title = meta.title,
+                            artist = meta.artist,
+                            artworkUrl = meta.artworkUrl,
+                            filePath = targetAudio.absolutePath,
+                            isVideo = false,
+                            fileSize = targetAudio.length()
+                        )
+                    }
+                    if (targetVideo != null) {
+                        downloadsDb.saveDownload(
+                            videoId = videoId,
+                            title = meta.title,
+                            artist = meta.artist,
+                            artworkUrl = meta.artworkUrl,
+                            filePath = targetVideo.absolutePath,
+                            isVideo = true,
+                            fileSize = targetVideo.length()
+                        )
+                    }
+                }
+                runCatching { metaFile.delete() }
+            }
+        }
+    }
 
     suspend fun downloadTrack(
         track: MediaTrack,
@@ -198,10 +310,16 @@ class DownloadEngine(private val context: Context) {
         val videoId = track.videoId ?: track.id
         if (videoId.isBlank()) return@withContext null
         File(downloadDir, "$videoId.m4a").takeIf { it.exists() && it.length() > 0 }?.let {
+            if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
+                writeMeta(track, videoId, it, isVideo = false)
+            }
             downloadedIds[videoId] = true
             return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(it).toString(), mediaType = MediaType.LOCAL_AUDIO, isVideoItem = false)
         }
         File(downloadDir, "$videoId.webm").takeIf { it.exists() && it.length() > 0 }?.let {
+            if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
+                writeMeta(track, videoId, it, isVideo = false)
+            }
             downloadedIds[videoId] = true
             return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(it).toString(), mediaType = MediaType.LOCAL_AUDIO, isVideoItem = false)
         }
@@ -215,6 +333,9 @@ class DownloadEngine(private val context: Context) {
                 val doneFile = File(downloadDir, "$videoId.m4a").takeIf { it.exists() && it.length() > 0 }
                     ?: File(downloadDir, "$videoId.webm").takeIf { it.exists() && it.length() > 0 }
                 if (doneFile != null) {
+                    if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
+                        writeMeta(track, videoId, doneFile, isVideo = false)
+                    }
                     downloadedIds[videoId] = true
                     return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(doneFile).toString(), mediaType = MediaType.LOCAL_AUDIO, isVideoItem = false)
                 }
@@ -227,8 +348,14 @@ class DownloadEngine(private val context: Context) {
             } catch (_: Exception) { null } ?: return@withContext null
 
 
-            val downloadUrl = detailed.audioUrl ?: detailed.aacAudioUrl ?: detailed.videoUrl
-                ?: return@withContext null
+            val policyAudioUrl = detailed.resolveAudioChoiceForPolicy()?.url ?: detailed.audioUrl
+            val downloadUrl = com.example.tsuki.network.DataSaverNetworkPolicy.selectDownloadAudioUrl(
+                policyAudioUrl = policyAudioUrl,
+                aacAudioUrl = detailed.aacAudioUrl,
+                aacBitrateBps = detailed.aacAudioBitrate,
+                progressiveVideoUrl = detailed.videoUrl,
+                isDataSaver = com.example.tsuki.network.AudioQualityPolicy.isActive()
+            ) ?: return@withContext null
             val ext = if (
                 downloadUrl.contains("audio%2Fwebm") || downloadUrl.contains("audio/webm") ||
                 downloadUrl.contains("codec%3Dopus") || downloadUrl.contains("codec=opus")
@@ -244,11 +371,23 @@ class DownloadEngine(private val context: Context) {
                 return@withContext null
             }
 
-            writeMeta(track, videoId)
+            val resolved = writeMeta(
+                track = track,
+                videoId = videoId,
+                targetFile = targetFile,
+                isVideo = false,
+                fallbackTitle = detailed.title,
+                fallbackArtist = detailed.uploaderName,
+                fallbackArtworkUrl = detailed.thumbnailUrl,
+                fallbackDurationMs = detailed.durationMs
+            )
             downloadedIds[videoId] = true
-            refresh()
 
             return@withContext track.copy(
+                title = resolved.title,
+                artist = resolved.artist,
+                artworkUrl = resolved.artworkUrl,
+                durationMs = resolved.durationMs,
                 isLocal = true,
                 streamUrl = android.net.Uri.fromFile(targetFile).toString(),
                 mediaType = MediaType.LOCAL_AUDIO,
@@ -281,6 +420,9 @@ class DownloadEngine(private val context: Context) {
         val videoId = track.videoId ?: track.id
         if (videoId.isBlank()) return@withContext null
         File(downloadDir, "$videoId.mp4").takeIf { it.exists() && it.length() > 0 }?.let {
+            if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
+                writeMeta(track, videoId, it, isVideo = true)
+            }
             downloadedIds[videoId] = true
             return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(it).toString(), mediaType = MediaType.STREAM_VIDEO, isVideoItem = true)
         }
@@ -304,18 +446,51 @@ class DownloadEngine(private val context: Context) {
             } catch (_: Exception) { null } ?: return@withContext null
             val targetFile = File(downloadDir, "$videoId.mp4")
 
-            val qualityMatch = streams?.availableQualities?.firstOrNull { it.label.contains(quality, ignoreCase = true) }?.url
-            val progressiveUrl = streams?.progressiveVideoUrl
-            val videoUrl = qualityMatch ?: streams?.videoUrl
-            val audioUrl = streams?.aacAudioUrl ?: streams?.audioUrl
+            val isSaver = com.example.tsuki.network.AudioQualityPolicy.isActive()
+            val saverOption = if (isSaver) {
+                com.example.tsuki.network.VideoStreamSelector.selectQualityOption(
+                    qualities = streams.availableQualities,
+                    preferredLabel = quality,
+                    isDataSaver = true,
+                    isMetered = false
+                )
+            } else null
+            val qualityMatch = if (isSaver) {
+                saverOption?.url
+            } else {
+                streams.availableQualities.firstOrNull { it.label.contains(quality, ignoreCase = true) }?.url
+            }
+            val progressiveUrl = if (isSaver) {
+                saverOption?.takeIf { !it.isVideoOnly && it.height in 1..480 }?.url
+            } else {
+                streams.progressiveVideoUrl
+            }
+            val videoUrl = qualityMatch ?: if (isSaver) null else streams.videoUrl
+            val audioUrl = if (isSaver) {
+                streams.resolveAudioChoiceForPolicy()?.url ?: streams.audioUrl ?: streams.aacAudioUrl
+            } else {
+                streams.aacAudioUrl ?: streams.audioUrl
+            }
 
             if (progressiveUrl != null) {
                 val downloaded = downloadToFile(progressiveUrl, targetFile, onProgress)
                 if (downloaded) {
-                    writeMeta(track, videoId)
+                    val resolved = writeMeta(
+                        track = track,
+                        videoId = videoId,
+                        targetFile = targetFile,
+                        isVideo = true,
+                        fallbackTitle = streams.title,
+                        fallbackArtist = streams.uploaderName,
+                        fallbackArtworkUrl = streams.thumbnailUrl,
+                        fallbackDurationMs = streams.durationMs
+                    )
                     downloadedIds[videoId] = true
-                    refresh()
                     return@withContext track.copy(
+                        title = resolved.title,
+                        artist = resolved.artist,
+                        artworkUrl = resolved.artworkUrl,
+                        durationMs = resolved.durationMs,
                         isLocal = true,
                         streamUrl = android.net.Uri.fromFile(targetFile).toString(),
                         mediaType = MediaType.STREAM_VIDEO,
@@ -342,10 +517,22 @@ class DownloadEngine(private val context: Context) {
                     tempAudio.delete()
                     if (muxSuccess) {
                         onProgress(100)
-                        writeMeta(track, videoId)
+                        val resolved = writeMeta(
+                            track = track,
+                            videoId = videoId,
+                            targetFile = targetFile,
+                            isVideo = true,
+                            fallbackTitle = streams.title,
+                            fallbackArtist = streams.uploaderName,
+                            fallbackArtworkUrl = streams.thumbnailUrl,
+                            fallbackDurationMs = streams.durationMs
+                        )
                         downloadedIds[videoId] = true
-                        refresh()
                         return@withContext track.copy(
+                            title = resolved.title,
+                            artist = resolved.artist,
+                            artworkUrl = resolved.artworkUrl,
+                            durationMs = resolved.durationMs,
                             isLocal = true,
                             streamUrl = android.net.Uri.fromFile(targetFile).toString(),
                             mediaType = MediaType.STREAM_VIDEO,
@@ -588,37 +775,44 @@ class DownloadEngine(private val context: Context) {
     }
 
     fun getDownloadedTracks(): List<MediaTrack> {
+        val fromDb = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            downloadsDb.getAllDownloadedTracks()
+        }
+        if (fromDb.isNotEmpty()) return fromDb
+
         val primary = downloadDir.listFiles()?.toList().orEmpty()
         val legacy = if (legacyDownloadDir.absolutePath != downloadDir.absolutePath) legacyDownloadDir.listFiles()?.toList().orEmpty() else emptyList()
         val allFiles = (primary + legacy).distinctBy { it.absolutePath }
         if (allFiles.isEmpty()) return emptyList()
         return allFiles.mapNotNull { file ->
             val videoId = file.nameWithoutExtension
-            val meta = readMeta(videoId)
+            if (activeDownloads.containsKey(videoId)) return@mapNotNull null
             val fileUri = android.net.Uri.fromFile(file).toString()
-            if (file.extension == "m4a" || file.extension == "webm") {
+            val isVid = file.extension == "mp4"
+            if (file.extension == "m4a" || file.extension == "webm" || isVid) {
                 MediaTrack(
                     id = videoId,
-                    title = meta?.title ?: "Descargado • $videoId",
-                    artist = meta?.artist ?: "TSuki Offline",
-                    artworkUrl = meta?.artworkUrl ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    title = "Descargado • $videoId",
+                    artist = "TSuki Offline",
+                    artworkUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
                     isLocal = true,
                     streamUrl = fileUri,
-                    mediaType = MediaType.LOCAL_AUDIO,
-                    videoId = videoId
-                )
-            } else if (file.extension == "mp4") {
-                MediaTrack(
-                    id = videoId,
-                    title = meta?.title ?: "Descargado • $videoId",
-                    artist = meta?.artist ?: "TSuki Offline",
-                    artworkUrl = meta?.artworkUrl ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-                    isLocal = true,
-                    streamUrl = fileUri,
-                    mediaType = MediaType.STREAM_VIDEO,
+                    mediaType = if (isVid) MediaType.STREAM_VIDEO else MediaType.LOCAL_AUDIO,
                     videoId = videoId,
-                    isVideoItem = true
-                )
+                    isVideoItem = isVid
+                ).also { tr ->
+                    scope.launch {
+                        downloadsDb.saveDownloadIfAbsent(
+                            videoId = videoId,
+                            title = tr.title,
+                            artist = tr.artist,
+                            artworkUrl = tr.artworkUrl,
+                            filePath = file.absolutePath,
+                            isVideo = isVid,
+                            fileSize = file.length()
+                        )
+                    }
+                }
             } else null
         }.distinctBy { "${it.videoId ?: it.id}_${it.isVideoItem}" }
     }
@@ -646,6 +840,9 @@ class DownloadEngine(private val context: Context) {
             metaFile(videoId).delete()
             legacyMetaFile(videoId).delete()
             downloadedIds.remove(videoId)
+        }
+        scope.launch {
+            downloadsDb.removeDownload(videoId, onlyVideo)
         }
         refresh()
         return deleted

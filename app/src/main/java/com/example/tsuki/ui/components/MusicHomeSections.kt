@@ -1,6 +1,7 @@
 package com.example.tsuki.ui.components
 
 import androidx.compose.animation.core.RepeatMode
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -35,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -63,10 +65,20 @@ import com.example.tsuki.network.TSukiPlaylist
 import com.example.tsuki.ui.theme.CardHeroShape
 import com.example.tsuki.ui.theme.LocalThumbCornerDp
 
+const val HI_RES_ARTWORK_PX = 1200
+const val DATA_SAVER_ARTWORK_PX = 544
+const val COMPACT_ARTWORK_PX = 360
+const val LIST_ARTWORK_PX = 320
+const val AVATAR_ARTWORK_PX = 160
 private val ytimgLowResPattern = Regex("/(default|mqdefault)\\.jpg")
+private val ytimgAnyThumbPattern = Regex("/(default|mqdefault|hqdefault|sddefault|maxresdefault)\\.(jpg|webp)(\\?.*)?$")
 private val gcuSizePattern = Regex("=w(\\d+)-h(\\d+)")
+private val gcuSquarePattern = Regex("=s(\\d+)")
 
-fun upgradeImageUrl(url: String?): String? {
+fun upgradeImageUrl(
+    url: String?,
+    targetPx: Int = HI_RES_ARTWORK_PX
+): String? {
     if (url.isNullOrBlank()) return url
     var result = url
     if (result.contains("i.ytimg.com/vi/")) {
@@ -74,44 +86,118 @@ fun upgradeImageUrl(url: String?): String? {
     }
     if (result.contains("googleusercontent.com") || result.contains("ggpht.com")) {
         result = result.replace(gcuSizePattern) { match ->
-            val w = match.groupValues[1].toIntOrNull() ?: 1080
-            val h = match.groupValues[2].toIntOrNull() ?: 1080
-            if (w < 1080 || h < 1080) "=w${maxOf(w, 1080)}-h${maxOf(h, 1080)}" else match.value
+            val w = match.groupValues[1].toIntOrNull() ?: targetPx
+            val h = match.groupValues[2].toIntOrNull() ?: targetPx
+            if (targetPx < HI_RES_ARTWORK_PX) {
+                "=w$targetPx-h$targetPx"
+            } else if (w < targetPx || h < targetPx) {
+                "=w${maxOf(w, targetPx)}-h${maxOf(h, targetPx)}"
+            } else {
+                match.value
+            }
+        }
+        result = result.replace(gcuSquarePattern) { match ->
+            val s = match.groupValues[1].toIntOrNull() ?: targetPx
+            if (targetPx < HI_RES_ARTWORK_PX) {
+                "=s$targetPx"
+            } else if (s < targetPx) {
+                "=s$targetPx"
+            } else {
+                match.value
+            }
         }
     }
     return result
 }
 
+fun artworkCandidateUrls(url: String?): List<String> {
+    if (url.isNullOrBlank()) return emptyList()
+    if (url.contains("i.ytimg.com/vi/") || url.contains("i.ytimg.com/vi_webp/")) {
+        val match = ytimgAnyThumbPattern.find(url)
+        if (match != null) {
+            val ext = match.groupValues[2]
+            return listOf(
+                url.replace(ytimgAnyThumbPattern, "/maxresdefault.$ext"),
+                url.replace(ytimgAnyThumbPattern, "/sddefault.$ext"),
+                url.replace(ytimgAnyThumbPattern, "/hqdefault.$ext"),
+                url
+            ).distinct()
+        }
+    }
+    return listOfNotNull(upgradeImageUrl(url, HI_RES_ARTWORK_PX), url).distinct()
+}
+
+private val ytThumbRegex = Regex("/(hqdefault|sddefault|maxresdefault)\\.jpg")
+private val playlistSafeIdRegex = Regex("[^A-Za-z0-9_-]")
+
 fun optimizeListThumbnail(url: String?): String? {
     if (url.isNullOrBlank()) return url
     var result = url
     if (result.contains("i.ytimg.com/vi/")) {
-        result = result.replace(Regex("/(hqdefault|sddefault|maxresdefault)\\.jpg"), "/mqdefault.jpg")
+        result = result.replace(ytThumbRegex, "/mqdefault.jpg")
     }
     if (result.contains("googleusercontent.com") || result.contains("ggpht.com")) {
         result = result.replace(gcuSizePattern, "=w320-h320")
+        result = result.replace(gcuSquarePattern, "=s320")
     }
     return result
 }
 
+fun listImageDiskCacheKey(url: String?): String? = optimizeListThumbnail(url) ?: url
+
+fun optimizeAvatarThumbnail(url: String?): String? {
+    if (url.isNullOrBlank()) return url
+    var result = url
+    if (result.contains("i.ytimg.com/vi/")) {
+        result = result.replace(ytThumbRegex, "/mqdefault.jpg")
+    }
+    if (result.contains("googleusercontent.com") || result.contains("ggpht.com")) {
+        result = result.replace(gcuSizePattern, "=w${AVATAR_ARTWORK_PX}-h${AVATAR_ARTWORK_PX}")
+        result = result.replace(gcuSquarePattern, "=s$AVATAR_ARTWORK_PX")
+    }
+    return result
+}
+
+fun buildHiResImageRequest(
+    context: android.content.Context,
+    url: String,
+    compact: Boolean = false,
+    dataSaver: Boolean = com.example.tsuki.network.AudioQualityPolicy.dataSaverActive,
+    crossfadeMs: Int = if (compact) 0 else 120
+): ImageRequest {
+    val targetPx = if (compact) COMPACT_ARTWORK_PX else HI_RES_ARTWORK_PX
+    val upgraded = upgradeImageUrl(url, targetPx)
+    return ImageRequest.Builder(context)
+        .data(upgraded)
+        .size(targetPx)
+        .memoryCacheKey("${upgraded}_$targetPx")
+        .diskCacheKey(upgraded)
+        .crossfade(crossfadeMs)
+        .build()
+}
+
 @Composable
-fun rememberHiResImageModel(url: String?, compact: Boolean = false): Any? {
+fun rememberHiResImageModel(
+    url: String?,
+    compact: Boolean = false,
+    crossfadeMs: Int = if (compact) 0 else 120
+): Any? {
     val context = LocalContext.current
-    return remember(url, compact) {
+    val dataSaver by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
+    return remember(url, compact, dataSaver, crossfadeMs) {
         if (url.isNullOrBlank()) null
-        else ImageRequest.Builder(context)
-            .data(upgradeImageUrl(url))
-            .memoryCacheKey(upgradeImageUrl(url) ?: url)
-            .diskCacheKey(upgradeImageUrl(url) ?: url)
-            .apply {
-                if (compact) size(600).crossfade(false) else crossfade(true)
-            }
-            .build()
+        else buildHiResImageRequest(
+            context = context,
+            url = url,
+            compact = compact,
+            dataSaver = dataSaver,
+            crossfadeMs = crossfadeMs
+        )
     }
 }
 
 fun playlistCoverFile(context: android.content.Context, playlistId: String): java.io.File {
-    val safe = playlistId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    val safe = playlistId.replace(playlistSafeIdRegex, "_")
     return java.io.File(java.io.File(context.filesDir, "playlist_covers"), "$safe.jpg")
 }
 
@@ -128,14 +214,37 @@ fun rememberPlaylistCoverModel(playlistId: String, thumbnailUrl: String?): Any? 
 @Composable
 fun rememberListImageModel(url: String?): Any? {
     val context = LocalContext.current
-    return remember(url) {
+    val dataSaver by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
+    return remember(url, dataSaver) {
         if (url.isNullOrBlank()) null
         else {
-            val optimized = optimizeListThumbnail(url)
+            val optimized = optimizeListThumbnail(url) ?: url
+            val tier = if (dataSaver) "ds" else "std"
             ImageRequest.Builder(context)
                 .data(optimized)
-                .memoryCacheKey(optimized ?: url)
-                .diskCacheKey(url)
+                .size(LIST_ARTWORK_PX, LIST_ARTWORK_PX)
+                .memoryCacheKey("${optimized}_${LIST_ARTWORK_PX}_$tier")
+                .diskCacheKey(listImageDiskCacheKey(url))
+                .crossfade(120)
+                .build()
+        }
+    }
+}
+
+@Composable
+fun rememberAvatarImageModel(url: String?): Any? {
+    val context = LocalContext.current
+    val dataSaver by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
+    return remember(url, dataSaver) {
+        if (url.isNullOrBlank()) null
+        else {
+            val optimized = optimizeAvatarThumbnail(url) ?: url
+            val tier = if (dataSaver) "ds" else "std"
+            ImageRequest.Builder(context)
+                .data(optimized)
+                .size(AVATAR_ARTWORK_PX, AVATAR_ARTWORK_PX)
+                .memoryCacheKey("${optimized}_${AVATAR_ARTWORK_PX}_$tier")
+                .diskCacheKey(optimized)
                 .crossfade(120)
                 .build()
         }
@@ -243,30 +352,12 @@ fun MusicSectionHeader(
                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp, fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.primary
             )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (count != null && count > 0) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.height(22.dp)
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = count.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                    }
-                }
-            }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             if (sublabel != null) {
                 Text(
                     text = sublabel,
@@ -322,7 +413,7 @@ fun AccountPlaylistsHeader(
         ) {
             if (!avatarUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = avatarUrl,
+                    model = rememberAvatarImageModel(avatarUrl),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -508,7 +599,7 @@ fun AlbumSearchCard(
             modifier = Modifier.fillMaxWidth().aspectRatio(1f)
         ) {
             AsyncImage(
-                model = rememberListImageModel(item.thumbnails.firstOrNull()),
+                model = rememberListImageModel(item.thumbnails.lastOrNull()),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -556,7 +647,7 @@ fun ArtistSearchCard(
             modifier = Modifier.size(140.dp)
         ) {
             AsyncImage(
-                model = rememberListImageModel(item.thumbnails.firstOrNull()),
+                model = rememberListImageModel(item.thumbnails.lastOrNull()),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -602,7 +693,7 @@ fun PlaylistSearchCard(
             modifier = Modifier.fillMaxWidth().aspectRatio(1f)
         ) {
             AsyncImage(
-                model = rememberListImageModel(item.thumbnails.firstOrNull()),
+                model = rememberListImageModel(item.thumbnails.lastOrNull()),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

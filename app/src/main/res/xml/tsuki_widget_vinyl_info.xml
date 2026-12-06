@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="150dp"
+    android:minHeight="150dp"
+    android:maxResizeWidth="480dp"
+    android:maxResizeHeight="480dp"
+    android:targetCellWidth="3"
+    android:targetCellHeight="3"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_tsuki_vinyl"
+    android:previewLayout="@layout/widget_tsuki_vinyl"
+    android:description="@string/widget_vinyl"
+    android:widgetCategory="home_screen"
+    android:resizeMode="horizontal|vertical" />

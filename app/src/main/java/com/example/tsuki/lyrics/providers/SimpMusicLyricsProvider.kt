@@ -14,7 +14,7 @@ object SimpMusicLyricsProvider : LyricsProvider {
 
     override val name: String = "SimpMusic"
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()

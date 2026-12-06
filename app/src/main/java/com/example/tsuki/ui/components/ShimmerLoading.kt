@@ -38,7 +38,7 @@ fun Modifier.shimmerEffect(
     durationMillis: Int = 1200,
     delayMillis: Int = 0,
 ): Modifier {
-    val progress by transition.animateFloat(
+    val progressState = transition.animateFloat(
         initialValue = -1f,
         targetValue = 2f,
         animationSpec = infiniteRepeatable(
@@ -49,10 +49,12 @@ fun Modifier.shimmerEffect(
     )
     val surfaceColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val highlightColor = MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp).copy(alpha = 0.15f)
-    val shimmerColors = listOf(surfaceColor, surfaceColor, highlightColor.copy(alpha = 0.9f), highlightColor, highlightColor.copy(alpha = 0.9f), surfaceColor, surfaceColor)
+    val shimmerColors = remember(surfaceColor, highlightColor) {
+        listOf(surfaceColor, surfaceColor, highlightColor.copy(alpha = 0.9f), highlightColor, highlightColor.copy(alpha = 0.9f), surfaceColor, surfaceColor)
+    }
     return this.clip(shape).drawBehind {
         val diagonal = max(size.width, size.height) * 1.5f
-        val startOffset = diagonal * progress
+        val startOffset = diagonal * progressState.value
         val endOffset = startOffset + diagonal * 0.6f
         drawRect(
             brush = Brush.linearGradient(

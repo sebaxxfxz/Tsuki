@@ -61,8 +61,6 @@
                 android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-
-                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- Abrir enlaces de YouTube (watch, youtu.be, shorts) desde otras apps -->
             <intent-filter>
@@ -92,73 +90,117 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tsuki" android:host="together" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="open.spotify.com" android:pathPrefix="/playlist" />
+                <data android:scheme="https" android:host="open.spotify.com" android:pathPrefix="/album" />
+                <data android:scheme="https" android:host="open.spotify.com" android:pathPrefix="/track" />
+                <data android:scheme="https" android:host="open.spotify.com" android:pathPrefix="/intl-" />
+            </intent-filter>
         </activity>
-        <!-- Home Screen App Widget -->
-        <receiver
-            android:name=".ui.widget.TSukiWidgetProvider"
+
+        <activity-alias
+            android:name="com.example.tsuki.appicon.MainActivityDefault"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.example.tsuki.appicon.MainActivityMidnight"
             android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/tsuki_icon_midnight"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name="com.example.tsuki.appicon.MainActivitySakura"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/tsuki_icon_sakura"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity
+            android:name=".appicon.AppIconActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.TSuki">
+            <intent-filter>
+                <action android:name="com.example.tsuki.action.APP_ICON" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <receiver
+            android:name=".ui.widget.TSukiWidgetActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".ui.widget.TSukiCapsuleWidgetReceiver"
+            android:label="@string/widget_capsule"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/tsuki_widget_info" />
+                android:resource="@xml/tsuki_widget_capsule_info" />
         </receiver>
 
         <receiver
-            android:name=".ui.widget.glance.TSukiGlanceReceiver"
+            android:name=".ui.widget.TSukiSpotlightWidgetReceiver"
+            android:label="@string/widget_spotlight"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/tsuki_glance_widget_info" />
+                android:resource="@xml/tsuki_widget_spotlight_info" />
         </receiver>
 
         <receiver
-            android:name=".ui.widget.glance.TSukiMiniGlanceReceiver"
+            android:name=".ui.widget.TSukiNowPlayingWidgetReceiver"
+            android:label="@string/widget_now_playing_card"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/tsuki_glance_widget_info_mini" />
+                android:resource="@xml/tsuki_widget_now_playing_info" />
         </receiver>
 
         <receiver
-            android:name=".ui.widget.glance.TSukiSquareGlanceReceiver"
+            android:name=".ui.widget.TSukiVinylWidgetReceiver"
+            android:label="@string/widget_vinyl"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/tsuki_glance_widget_info_square" />
-        </receiver>
-
-        <receiver
-            android:name=".ui.widget.glance.TSukiQuickResumeGlanceReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/tsuki_glance_widget_info_quick" />
-        </receiver>
-
-        <receiver
-            android:name=".ui.widget.glance.TSukiHeroGlanceReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/tsuki_glance_widget_info_hero" />
+                android:resource="@xml/tsuki_widget_vinyl_info" />
         </receiver>
 
         <meta-data
@@ -180,6 +222,27 @@
         <receiver
             android:name=".util.UpdateDownloadReceiver"
             android:exported="false" />
+
+        <service
+            android:name=".recognition.TsukiRecognitionTileService"
+            android:exported="true"
+            android:icon="@drawable/tsuki_ic_qs_recognize"
+            android:label="@string/shortcut_recognize_long"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <activity
+            android:name=".recognition.TsukiRecognitionDialogActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 
 </manifest>

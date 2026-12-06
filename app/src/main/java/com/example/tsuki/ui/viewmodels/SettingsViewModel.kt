@@ -17,8 +17,43 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.example.tsuki.ui.player.ImmersiveHeroHeight
+import com.example.tsuki.ui.player.MiniPlayerStyle
+import com.example.tsuki.ui.player.NowPlayingStyle
+import com.example.tsuki.ui.player.PlayerArtworkStyle
+import com.example.tsuki.ui.player.PlayerBackdropIntensity
+import com.example.tsuki.ui.player.PlayerBackgroundStyle
+import com.example.tsuki.ui.player.PlayerBottomLayout
+import com.example.tsuki.ui.player.PlayerControlsStyle
+import com.example.tsuki.ui.player.PlayerCustomizationConfig
+import com.example.tsuki.ui.player.PlayerCustomizationPreset
+import com.example.tsuki.ui.player.PlayerTitleAlignment
+import com.example.tsuki.ui.player.applyPlayerCustomizationPreset
+import com.example.tsuki.ui.player.playerCustomizationFlow
+import com.example.tsuki.ui.player.presetSpec
+import com.example.tsuki.ui.player.resetPlayerCustomization
+import com.example.tsuki.ui.player.setImmersiveHeroHeight
+import com.example.tsuki.ui.player.MiniPlayerMinimizedMode
+import com.example.tsuki.ui.player.setMiniPlayerAutoMinimizeOnScroll
+import com.example.tsuki.ui.player.setMiniPlayerMinimizedMode
+import com.example.tsuki.ui.player.setMiniPlayerStyle
+import com.example.tsuki.ui.player.setNowPlayingStyle
+import com.example.tsuki.ui.player.setPlayerAnimatedArtworkEnabled
+import com.example.tsuki.ui.player.setPlayerArtworkTransitionEnabled
+import com.example.tsuki.ui.player.setPlayerMiniArtworkTransitionEnabled
+import com.example.tsuki.ui.player.setPlayerArtworkCornerDp
+import com.example.tsuki.ui.player.setPlayerArtworkStyle
+import com.example.tsuki.ui.player.setPlayerBackdropIntensity
+import com.example.tsuki.ui.player.setPlayerBackgroundMotionEnabled
+import com.example.tsuki.ui.player.setPlayerBackgroundStyle
+import com.example.tsuki.ui.player.setPlayerBottomLayout
+import com.example.tsuki.ui.player.setPlayerControlsStyle
+import com.example.tsuki.ui.player.setPlayerShowUtilityRow
+import com.example.tsuki.ui.player.setPlayerShowVolumeSlider
+import com.example.tsuki.ui.player.setPlayerTitleAlignment
 
 data class SettingsUiState(
     val crossfadeEnabled: Boolean = false,
@@ -51,7 +86,12 @@ data class SettingsUiState(
     val skipSilenceEnabled: Boolean = false,
     val accentColor: String = AppearancePreferences.ACCENT_AUTO,
     val privateMode: Boolean = false,
-    val musicOnly: Boolean = false
+    val musicOnly: Boolean = false,
+    val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.MODERN,
+    val playerBackgroundStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.MESH,
+    val playerCustomization: PlayerCustomizationConfig = PlayerCustomizationConfig(),
+    val defaultVideoQuality: String = PlayerPreferences.VIDEO_QUALITY_AUTO,
+    val preferredVideoAudioLanguage: String = PlayerPreferences.VIDEO_AUDIO_LANG_ORIGINAL
 )
 
 private data class PlayerSettingsData(
@@ -257,12 +297,27 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    val uiState: StateFlow<SettingsUiState> = combine(baseState, syncSettings) { base, s ->
+    private val videoPlaybackPrefs = combine(
+        playerPrefs.defaultVideoQuality,
+        playerPrefs.preferredVideoAudioLanguage
+    ) { quality, audioLang -> quality to audioLang }
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        baseState,
+        syncSettings,
+        getApplication<Application>().playerCustomizationFlow,
+        videoPlaybackPrefs
+    ) { base, s, custom, (videoQuality, videoAudioLang) ->
         base.copy(
             syncLikedEnabled = s.liked,
             syncPlaylistsEnabled = s.playlists,
             syncHistoryEnabled = s.history,
-            recoSource = s.recoSource
+            recoSource = s.recoSource,
+            nowPlayingStyle = custom.nowPlayingStyle,
+            playerBackgroundStyle = custom.backgroundStyle,
+            playerCustomization = custom,
+            defaultVideoQuality = videoQuality,
+            preferredVideoAudioLanguage = videoAudioLang
         )
     }.stateIn(
         scope = viewModelScope,
@@ -271,6 +326,128 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             availableLyricsProviders = listOf(PlayerPreferences.LYRICS_PROVIDER_AUTO) + lyricsHelper.availableProviderNames
         )
     )
+
+    fun setNowPlayingStyle(styleStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setNowPlayingStyle(NowPlayingStyle.fromString(styleStr))
+        }
+    }
+
+    fun setPlayerBackgroundStyle(styleStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerBackgroundStyle(PlayerBackgroundStyle.fromString(styleStr))
+        }
+    }
+
+    fun setPlayerArtworkStyle(styleStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerArtworkStyle(PlayerArtworkStyle.fromString(styleStr))
+        }
+    }
+
+    fun setPlayerArtworkCornerDp(cornerDp: Float) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerArtworkCornerDp(cornerDp)
+        }
+    }
+
+    fun setPlayerAnimatedArtworkEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerAnimatedArtworkEnabled(enabled)
+        }
+    }
+
+    fun setPlayerArtworkTransitionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerArtworkTransitionEnabled(enabled)
+        }
+    }
+
+    fun setPlayerMiniArtworkTransitionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerMiniArtworkTransitionEnabled(enabled)
+        }
+    }
+
+    fun setPlayerShowVolumeSlider(enabled: Boolean) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerShowVolumeSlider(enabled)
+        }
+    }
+
+    fun resetPlayerCustomization() {
+        viewModelScope.launch {
+            getApplication<Application>().resetPlayerCustomization()
+            playerPrefs.setProgressBarStyle(ProgressBarStyle.STANDARD)
+        }
+    }
+
+    fun setPlayerControlsStyle(styleStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerControlsStyle(PlayerControlsStyle.fromString(styleStr))
+        }
+    }
+
+    fun setPlayerTitleAlignment(alignStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerTitleAlignment(PlayerTitleAlignment.fromString(alignStr))
+        }
+    }
+
+    fun setPlayerBackdropIntensity(intensityStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerBackdropIntensity(PlayerBackdropIntensity.fromString(intensityStr))
+        }
+    }
+
+    fun setPlayerBackgroundMotionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerBackgroundMotionEnabled(enabled)
+        }
+    }
+
+    fun setPlayerShowUtilityRow(enabled: Boolean) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerShowUtilityRow(enabled)
+        }
+    }
+
+    fun setImmersiveHeroHeight(heightStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setImmersiveHeroHeight(ImmersiveHeroHeight.fromString(heightStr))
+        }
+    }
+
+    fun setMiniPlayerStyle(styleStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setMiniPlayerStyle(MiniPlayerStyle.fromString(styleStr))
+        }
+    }
+
+    fun setMiniPlayerMinimizedMode(modeStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setMiniPlayerMinimizedMode(MiniPlayerMinimizedMode.fromString(modeStr))
+        }
+    }
+
+    fun setMiniPlayerAutoMinimizeOnScroll(enabled: Boolean) {
+        viewModelScope.launch {
+            getApplication<Application>().setMiniPlayerAutoMinimizeOnScroll(enabled)
+        }
+    }
+
+    fun setPlayerBottomLayout(layoutStr: String) {
+        viewModelScope.launch {
+            getApplication<Application>().setPlayerBottomLayout(PlayerBottomLayout.fromString(layoutStr))
+        }
+    }
+
+    fun applyPlayerCustomizationPreset(preset: PlayerCustomizationPreset) {
+        viewModelScope.launch {
+            getApplication<Application>().applyPlayerCustomizationPreset(preset)
+            playerPrefs.setProgressBarStyle(presetSpec(preset).second)
+        }
+    }
 
     fun setSkipSilenceEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -346,9 +523,27 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setDefaultVideoQuality(quality: String) {
+        viewModelScope.launch {
+            playerPrefs.setDefaultVideoQuality(quality)
+        }
+    }
+
+    fun setPreferredVideoAudioLanguage(lang: String) {
+        viewModelScope.launch {
+            playerPrefs.setPreferredVideoAudioLanguage(lang)
+        }
+    }
+
     fun setDataSaver(enabled: Boolean) {
         viewModelScope.launch {
             playerPrefs.setDataSaver(enabled)
+            com.example.tsuki.network.AudioQualityPolicy.setDataSaverActive(enabled)
+            if (enabled) {
+                com.example.tsuki.data.subscriptions.SubNotifyScheduler.setEnabled(getApplication(), false)
+            } else if (runCatching { homePrefs.subNotifyEnabled.first() }.getOrDefault(false)) {
+                com.example.tsuki.data.subscriptions.SubNotifyScheduler.setEnabled(getApplication(), true)
+            }
         }
     }
 
@@ -455,6 +650,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             playerPrefs.setProgressBarStyle(
                 when (style) {
+                    "WAVY" -> ProgressBarStyle.WAVY
                     "THICK" -> ProgressBarStyle.THICK
                     "MINIMAL" -> ProgressBarStyle.MINIMAL
                     else -> ProgressBarStyle.STANDARD

@@ -2,19 +2,17 @@ package com.example.tsuki.ui.player.lyrics
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.tsuki.domain.model.LyricsEntry
 import com.example.tsuki.domain.model.WordTimestamp
+import com.example.tsuki.lyrics.LyricsPlaybackClock
 import com.mocharealm.accompanist.lyrics.core.model.ISyncedLine
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
-import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
-import kotlin.math.roundToLong
 
 private const val MIN_SYLLABLE_DURATION_MS = 1
 private const val LINE_SYNC_MAX_GAP_MS = 3000L
@@ -27,22 +25,54 @@ const val SMOOTH_POSITION_DRIFT_CORRECTION = 0.55f
 fun List<LyricsEntry>.hasWordSyncedLine(): Boolean =
     any { it.hasWordSync && it.time >= 0 }
 
+fun List<LyricsEntry>.hasTimedLyrics(): Boolean {
+    val timed = filter { it.time >= 0L }
+    if (timed.isEmpty()) return false
+    if (timed.size == 1) return true
+    return timed.any { it.time > 0L }
+}
+
 fun List<LyricsEntry>.toSyncedLyrics(): SyncedLyrics {
+    if (!hasTimedLyrics()) {
+        return SyncedLyrics(lines = emptyList())
+    }
+
+    val filtered = filter { !(it.text.isBlank() && it.words.isNullOrEmpty()) }
+    val firstTimedIdx = filtered.indexOfFirst { it.time >= 0L }
+    if (firstTimedIdx < 0) {
+        return SyncedLyrics(lines = emptyList())
+    }
+
+    val effectiveStarts = LongArray(filtered.size)
+    val firstTimedTime = filtered[firstTimedIdx].time
+    for (i in filtered.indices) {
+        val entry = filtered[i]
+        effectiveStarts[i] = when {
+            entry.time >= 0L -> entry.time
+            i < firstTimedIdx -> {
+                val remaining = firstTimedIdx - i
+                var candidate = (firstTimedTime - 2000L * remaining).coerceAtLeast(0L)
+                if (i > 0 && candidate <= effectiveStarts[i - 1]) {
+                    candidate = effectiveStarts[i - 1] + 1L
+                }
+                candidate
+            }
+            else -> {
+                val prevStart = effectiveStarts[i - 1]
+                val prevWordsEnd = filtered[i - 1].words?.maxOfOrNull { (it.endTime * 1000.0).toLong() }
+                if (prevWordsEnd != null && prevWordsEnd > prevStart) prevWordsEnd else prevStart + 1L
+            }
+        }
+    }
+
     val lines = mutableListOf<ISyncedLine>()
-
-    forEachIndexed { index, entry ->
-        if (entry.time < 0L) return@forEachIndexed
-        if (entry.text.isBlank() && entry.words.isNullOrEmpty()) return@forEachIndexed
-
+    filtered.forEachIndexed { index, entry ->
         val words = entry.words
+        val alignment = KaraokeAlignment.Start
+
         if (!words.isNullOrEmpty()) {
             val mainWords = words.filter { !it.isBackground }
             val backgroundWords = words.filter { it.isBackground }
-            val alignment =
-                when (entry.agent?.lowercase()) {
-                    "v2" -> KaraokeAlignment.End
-                    else -> KaraokeAlignment.Start
-                }
 
             val mainSyllables = mainWords.ifEmpty { words }.toKaraokeSyllables()
             if (mainSyllables.isEmpty()) return@forEachIndexed
@@ -63,26 +93,38 @@ fun List<LyricsEntry>.toSyncedLyrics(): SyncedLyrics {
                 ),
             )
         } else {
-            val nextEntry = getOrNull(index + 1)
+            val startMs = effectiveStarts[index]
+            val nextStartMs = effectiveStarts.getOrNull(index + 1)
             val lineEnd =
-                if (nextEntry != null && nextEntry.time > entry.time) {
-                    val gap = nextEntry.time - entry.time
+                if (nextStartMs != null && nextStartMs > startMs) {
+                    val gap = nextStartMs - startMs
                     if (gap > LINE_SYNC_MAX_GAP_MS) {
-                        minOf(nextEntry.time - 1L, entry.time + LINE_SYNC_FALLBACK_DURATION_MS)
-                            .coerceAtLeast(entry.time + 1L)
+                        minOf(nextStartMs - 1L, startMs + LINE_SYNC_FALLBACK_DURATION_MS)
+                            .coerceAtLeast(startMs + 1L)
                     } else {
-                        (nextEntry.time - 1L).coerceAtLeast(entry.time + 1L)
+                        (nextStartMs - 1L).coerceAtLeast(startMs + 1L)
                     }
                 } else {
-                    entry.time + LINE_SYNC_FALLBACK_DURATION_MS
+                    startMs + LINE_SYNC_FALLBACK_DURATION_MS
                 }
 
-            lines.add(
-                SyncedLine(
+            val singleSyllable = listOf(
+                KaraokeSyllable(
                     content = entry.text,
-                    translation = null,
-                    start = entry.time.toInt(),
+                    start = startMs.toInt(),
                     end = lineEnd.toInt(),
+                    phonetic = null,
+                )
+            )
+            lines.add(
+                KaraokeLine.MainKaraokeLine(
+                    syllables = singleSyllable,
+                    translation = null,
+                    alignment = alignment,
+                    start = startMs.toInt(),
+                    end = lineEnd.toInt(),
+                    phonetic = null,
+                    accompanimentLines = emptyList(),
                 ),
             )
         }
@@ -129,59 +171,39 @@ private fun Double.toMilliseconds(): Int =
     }
 
 @Composable
-fun rememberSmoothPositionMs(
-    basePositionMsProvider: () -> Long,
-    isPlaying: Boolean,
-    playbackSpeed: Float,
-): Long = rememberSmoothPositionState(basePositionMsProvider, isPlaying, playbackSpeed).value
-
-@Composable
 fun rememberSmoothPositionState(
     basePositionMsProvider: () -> Long,
     isPlaying: Boolean,
     playbackSpeed: Float,
 ): androidx.compose.runtime.State<Long> {
-    val positionState = remember { androidx.compose.runtime.mutableStateOf(0L) }
+    val positionState = remember { androidx.compose.runtime.mutableStateOf(basePositionMsProvider().coerceAtLeast(0L)) }
     val latestProvider = androidx.compose.runtime.rememberUpdatedState(basePositionMsProvider)
+    val clock = remember { LyricsPlaybackClock() }
 
-    LaunchedEffect(isPlaying, playbackSpeed) {
-        var anchorPositionMs = latestProvider.value().coerceAtLeast(0L)
-        var anchorFrameNanos = 0L
-        positionState.value = anchorPositionMs
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, isPlaying, playbackSpeed) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            val initial = latestProvider.value().coerceAtLeast(0L)
+            clock.reset(initial)
+            positionState.value = initial
 
-        while (true) {
-            val rawPositionMs = latestProvider.value().coerceAtLeast(0L)
-            if (!isPlaying) {
-                anchorPositionMs = rawPositionMs
-                anchorFrameNanos = 0L
-                positionState.value = rawPositionMs
-                kotlinx.coroutines.delay(100)
-                continue
-            }
-            withFrameNanos { frameTimeNanos ->
-                if (anchorFrameNanos == 0L || kotlin.math.abs(rawPositionMs - anchorPositionMs) > 1000L) {
-                    anchorFrameNanos = frameTimeNanos
-                    anchorPositionMs = rawPositionMs
+            while (true) {
+                val rawPositionMs = latestProvider.value().coerceAtLeast(0L)
+                if (!isPlaying) {
+                    clock.reset(rawPositionMs)
+                    positionState.value = rawPositionMs
+                    kotlinx.coroutines.delay(250)
+                    continue
                 }
-                val elapsedMs = ((frameTimeNanos - anchorFrameNanos) / 1_000_000f) * playbackSpeed
-                var projectedPositionMs = anchorPositionMs + elapsedMs.roundToLong()
-                val driftMs = rawPositionMs - projectedPositionMs
-                projectedPositionMs =
-                    when {
-                        driftMs > SMOOTH_POSITION_MAX_FORWARD_DRIFT_MS ||
-                            driftMs < -SMOOTH_POSITION_MAX_BACKWARD_DRIFT_MS -> {
-                            anchorPositionMs = rawPositionMs
-                            anchorFrameNanos = frameTimeNanos
-                            rawPositionMs
-                        }
-
-                        driftMs != 0L ->
-                            projectedPositionMs +
-                                (driftMs * SMOOTH_POSITION_DRIFT_CORRECTION).roundToLong()
-
-                        else -> projectedPositionMs
-                    }
-                positionState.value = maxOf(0L, projectedPositionMs)
+                withFrameNanos { frameTimeNanos ->
+                    val smoothed = clock.update(
+                        sourcePositionMs = rawPositionMs,
+                        sampleTimeNanos = frameTimeNanos,
+                        speed = playbackSpeed,
+                        isAdvancing = isPlaying
+                    )
+                    positionState.value = smoothed
+                }
             }
         }
     }

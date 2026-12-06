@@ -20,10 +20,15 @@ data class TrackTagEntry(
 
 class TrackTagsDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
-            CREATE TABLE $TABLE_TRACK_TAGS (
+            CREATE TABLE IF NOT EXISTS $TABLE_TRACK_TAGS (
                 video_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
                 artist TEXT NOT NULL,
@@ -35,7 +40,6 @@ class TrackTagsDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_TRACK_TAGS")
         onCreate(db)
     }
 
@@ -125,6 +129,14 @@ class TrackTagsManager private constructor(context: Context) {
             e.printStackTrace()
         }
         list
+    }
+
+    suspend fun checkpointAndVacuum() = withContext(Dispatchers.IO) {
+        runCatching {
+            val db = dbHelper.writableDatabase
+            db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() }
+            db.execSQL("VACUUM")
+        }
     }
 
     companion object {

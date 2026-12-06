@@ -27,7 +27,7 @@ enum class RefreshRateMode {
     SAVER_60
 }
 
-private val Context.appearanceDataStore by preferencesDataStore(
+internal val Context.appearanceDataStore by preferencesDataStore(
     name = "appearance_preferences",
     corruptionHandler = ReplaceFileCorruptionHandler(produceNewData = { emptyPreferences() })
 )

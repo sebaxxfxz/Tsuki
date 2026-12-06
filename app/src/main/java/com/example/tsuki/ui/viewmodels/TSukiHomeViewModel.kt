@@ -29,7 +29,11 @@ data class TSukiHomeUiState(
     val resumeWatching         : List<com.example.tsuki.data.local.WatchHistoryEntry> = emptyList(),
     val selectedCategory       : String                = "Todos",
     val forYouContinuation     : String?               = null,
-    val availableCategories     : List<String>          = listOf("Todos", "Suscripciones", "Shorts", "Música", "Gaming", "Podcasts", "Tendencias")
+    val availableCategories     : List<String>          = listOf("Todos", "Suscripciones", "Shorts", "Música", "Gaming", "Podcasts", "Tendencias"),
+    val feedChips              : List<com.example.tsuki.network.YouTubeFeedChip> = emptyList(),
+    val selectedChipTitle      : String?               = null,
+    val isChipLoading          : Boolean               = false,
+    val isPersonalizedFeed     : Boolean               = false
 )
 
 class TSukiHomeViewModel(application: Application) : AndroidViewModel(application) {
@@ -37,12 +41,30 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
     private val feedRepository     = TSukiFeedRepository(application)
     private val historyManager     = WatchHistoryManager.getInstance(application)
     private val downloadEngine     = com.example.tsuki.playback.DownloadEngine.getInstance(application)
+    private val authManager        = com.example.tsuki.auth.YouTubeAuthManager.getInstance(application)
 
     private val _uiState = MutableStateFlow(TSukiHomeUiState())
     val uiState: StateFlow<TSukiHomeUiState> = _uiState.asStateFlow()
 
+    private var basePersonalizedSections: List<TSukiFeedSection> = emptyList()
+    private var baseForYouContinuation: String? = null
+
     init {
         loadFeed()
+        viewModelScope.launch {
+            authManager.awaitInitialized()
+            var lastAccountKey: String? = authManager.activeAccount.value?.id
+            authManager.activeAccount.collect { account ->
+                val newKey = account?.id
+                if (newKey != lastAccountKey) {
+                    lastAccountKey = newKey
+                    basePersonalizedSections = emptyList()
+                    baseForYouContinuation = null
+                    _uiState.value = _uiState.value.copy(selectedChipTitle = null)
+                    refresh()
+                }
+            }
+        }
         viewModelScope.launch {
             downloadEngine.offlineTracks.collect { downloaded ->
                 val current = _uiState.value
@@ -61,6 +83,51 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.value = _uiState.value.copy(selectedCategory = category)
     }
 
+    fun selectFeedChip(chip: com.example.tsuki.network.YouTubeFeedChip) {
+        val current = _uiState.value
+        if (chip.title == current.selectedChipTitle && !current.isChipLoading) return
+        val isDefaultChip = chip.continuationToken == null || chip == current.feedChips.firstOrNull()
+        if (isDefaultChip && basePersonalizedSections.isNotEmpty()) {
+            _uiState.value = current.copy(
+                sections = basePersonalizedSections,
+                forYouContinuation = baseForYouContinuation,
+                selectedChipTitle = chip.title,
+                isChipLoading = false
+            )
+            return
+        }
+        _uiState.value = current.copy(selectedChipTitle = chip.title, isChipLoading = true)
+        viewModelScope.launch {
+            try {
+                val page = feedRepository.loadFeedForChip(chip)
+                if (page != null && (page.tracks.isNotEmpty() || page.shorts.isNotEmpty())) {
+                    val inlineShorts = page.tracks.filter {
+                        it.isShort || (it.durationSeconds in 1..65) || it.title.contains("#shorts", ignoreCase = true)
+                    }.map { it.copy(isShort = true) }
+                    val combinedShorts = (page.shorts + inlineShorts).distinctBy { it.id }
+                    val shortIds = combinedShorts.map { it.id }.toSet()
+                    val mainTracks = page.tracks.filterNot { it.id in shortIds }
+                    val downloaded = _uiState.value.downloadedTracks
+                    val chipSections = buildList {
+                        if (downloaded.isNotEmpty()) add(TSukiFeedSection("Tus Descargas (Offline)", downloaded))
+                        if (mainTracks.isNotEmpty()) add(TSukiFeedSection("Para ti", mainTracks))
+                        if (combinedShorts.isNotEmpty()) add(TSukiFeedSection("Shorts y Videos Cortos", combinedShorts))
+                    }
+                    _uiState.value = _uiState.value.copy(
+                        sections = chipSections,
+                        forYouContinuation = page.continuation,
+                        isChipLoading = false
+                    )
+                } else {
+                    _uiState.value = _uiState.value.copy(isChipLoading = false)
+                    if (isDefaultChip) refresh()
+                }
+            } catch (_: Exception) {
+                _uiState.value = _uiState.value.copy(isChipLoading = false)
+            }
+        }
+    }
+
     fun loadMoreForYou() {
         if (_uiState.value.isLoadingMore) return
         val continuation = _uiState.value.forYouContinuation
@@ -75,7 +142,7 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
                         _uiState.value = _uiState.value.copy(forYouContinuation = page.continuation)
                     }
                 }
-                if (!appended) {
+                if (!appended && !com.example.tsuki.network.AudioQualityPolicy.isActive()) {
                     val state = _uiState.value
                     val existingIds = state.sections
                         .filter { it.title == "Para ti" }
@@ -137,14 +204,31 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     addAll(cached.sections)
                 }
+                val resolvedSections = if (feedRepository.lastFeedWasPersonalized) sectionsWithDownloads else varyParaTiOrder(sectionsWithDownloads)
+                val cachedChips = feedRepository.lastFeedChips
+                val defaultChipTitle = cachedChips.firstOrNull { it.isSelected }?.title ?: cachedChips.firstOrNull()?.title
+                basePersonalizedSections = resolvedSections
+                baseForYouContinuation = feedRepository.lastForYouContinuation
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
-                    sections = varyParaTiOrder(sectionsWithDownloads),
+                    sections = resolvedSections,
                     persona = persona,
                     hasCompletedOnboarding = brain.hasCompletedOnboarding,
                     downloadedTracks = downloaded,
-                    resumeWatching = resumeItems
+                    resumeWatching = resumeItems,
+                    forYouContinuation = feedRepository.lastForYouContinuation,
+                    feedChips = cachedChips,
+                    selectedChipTitle = _uiState.value.selectedChipTitle ?: defaultChipTitle,
+                    isPersonalizedFeed = feedRepository.lastFeedWasPersonalized
                 )
+                if (com.example.tsuki.network.DataSaverNetworkPolicy.shouldSkipAutoNetwork(
+                        isDataSaver = com.example.tsuki.network.AudioQualityPolicy.isActive(),
+                        isManualRefresh = false,
+                        hasValidCache = true
+                    )
+                ) {
+                    return@launch
+                }
             } else {
                 _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
             }
@@ -158,16 +242,24 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     addAll(feed.sections)
                 }
+                val resolvedSections = if (feedRepository.lastFeedWasPersonalized) sectionsWithDownloads else varyParaTiOrder(sectionsWithDownloads)
+                val chips = feedRepository.lastFeedChips
+                val defaultChipTitle = chips.firstOrNull { it.isSelected }?.title ?: chips.firstOrNull()?.title
+                basePersonalizedSections = resolvedSections
+                baseForYouContinuation = feedRepository.lastForYouContinuation
                 _uiState.value = TSukiHomeUiState(
                     isLoading              = false,
-                    sections               = varyParaTiOrder(sectionsWithDownloads),
+                    sections               = resolvedSections,
                     persona                = persona,
                     hasCompletedOnboarding = brain.hasCompletedOnboarding,
                     isOfflineMode          = false,
                     downloadedTracks       = downloaded,
                     resumeWatching         = resumeItems,
                     selectedCategory       = _uiState.value.selectedCategory,
-                    forYouContinuation     = feedRepository.lastForYouContinuation
+                    forYouContinuation     = feedRepository.lastForYouContinuation,
+                    feedChips              = chips,
+                    selectedChipTitle      = defaultChipTitle,
+                    isPersonalizedFeed     = feedRepository.lastFeedWasPersonalized
                 )
             } catch (e: Exception) {
                 if (_uiState.value.sections.isNotEmpty()) {
@@ -203,7 +295,7 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
             val resumeItems = history.filter { it.watchDurationMs > 3000L }
 
             try {
-                val feed   = feedRepository.loadFeed()
+                val feed   = feedRepository.loadFeed(forceRefresh = true)
                 val brain  = TSukiNeuroEngine.getBrainSnapshot()
                 val persona = TSukiNeuroEngine.getPersona(brain)
                 val sectionsWithDownloads = buildList {
@@ -212,13 +304,22 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     addAll(feed.sections)
                 }
+                val chips = feedRepository.lastFeedChips
+                val defaultChipTitle = chips.firstOrNull { it.isSelected }?.title ?: chips.firstOrNull()?.title
+                basePersonalizedSections = sectionsWithDownloads
+                baseForYouContinuation = feedRepository.lastForYouContinuation
                 _uiState.value = _uiState.value.copy(
                     isRefreshing = false,
                     sections     = sectionsWithDownloads,
                     persona      = persona,
                     isOfflineMode = false,
                     downloadedTracks = downloaded,
-                    resumeWatching = resumeItems
+                    resumeWatching = resumeItems,
+                    forYouContinuation = feedRepository.lastForYouContinuation,
+                    feedChips = chips,
+                    selectedChipTitle = defaultChipTitle,
+                    isChipLoading = false,
+                    isPersonalizedFeed = feedRepository.lastFeedWasPersonalized
                 )
             } catch (_: Exception) {
                 _uiState.value = _uiState.value.copy(

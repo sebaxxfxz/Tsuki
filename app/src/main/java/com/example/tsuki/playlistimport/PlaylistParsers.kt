@@ -161,21 +161,20 @@ object ArchiveTuneBackupParser {
         return try {
             val tmpDir = java.io.File(context.cacheDir, "archivetune_import_${System.currentTimeMillis()}")
             tmpDir.mkdirs()
+            val entryNames = LinkedHashSet<String>()
             var hasDb = false
             java.util.zip.ZipInputStream(bytes.inputStream()).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
-                    if (!entry.isDirectory) {
-                        val outFile = java.io.File(tmpDir, entry.name.substringAfterLast('/').substringAfterLast('\\'))
-                        if (entry.name.lowercase().endsWith(".db") || entry.name.lowercase().endsWith(".db-wal") || entry.name.lowercase().endsWith(".db-shm") || entry.name.lowercase().endsWith(".xml")) {
-                            outFile.parentFile?.mkdirs()
-                            outFile.outputStream().use { out -> zis.copyTo(out) }
-                            if (outFile.name.endsWith(".db")) hasDb = true
-                        } else {
-                            val name = entry.name.lowercase()
-                            if (name.endsWith(".db")) {
+                    if (!entry.isDirectory && com.example.tsuki.data.backup.UniversalBackupCodec.validateZipEntryPath(entry.name)) {
+                        val baseName = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                        if (baseName.isNotBlank()) {
+                            entryNames.add(baseName)
+                            val outFile = java.io.File(tmpDir, baseName)
+                            val lower = baseName.lowercase()
+                            if (lower.endsWith(".db") || lower.endsWith(".db-wal") || lower.endsWith(".db-shm") || lower.endsWith(".xml") || baseName == "Music Database" || lower.endsWith(".json")) {
                                 outFile.outputStream().use { out -> zis.copyTo(out) }
-                                hasDb = true
+                                if (lower.endsWith(".db") || baseName == "Music Database") hasDb = true
                             }
                         }
                     }
@@ -186,145 +185,56 @@ object ArchiveTuneBackupParser {
                 tmpDir.deleteRecursively()
                 return null
             }
-            val dbFile = tmpDir.listFiles()?.firstOrNull { it.name.lowercase().endsWith(".db") } ?: run { tmpDir.deleteRecursively(); return null }
+            val files = tmpDir.listFiles()?.toList().orEmpty()
+            val dbFile = files.firstOrNull { it.name.equals("song.db", ignoreCase = true) }
+                ?: files.firstOrNull { it.name == "Music Database" }
+                ?: files.firstOrNull { it.name.lowercase().endsWith(".db") }
+                ?: run { tmpDir.deleteRecursively(); return null }
             val db = try {
-                android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)
+                android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
             } catch (_: Exception) {
                 tmpDir.deleteRecursively()
                 return null
             }
-            val resultSongs = mutableListOf<ImportedSong>()
-            var playlistName: String? = null
             try {
-                val plCursor = db.rawQuery("SELECT id, name FROM playlist", null)
-                val playlists = mutableListOf<Pair<String, String>>()
-                while (plCursor.moveToNext()) {
-                    val id = plCursor.getString(0)
-                    val name = plCursor.getString(1)
-                    playlists.add(id to name)
+                val bundle = com.example.tsuki.data.backup.ForeignSqliteBackupParser.parse(
+                    com.example.tsuki.data.backup.AndroidSqliteTableReader(db),
+                    entryNames
+                )
+                val targetPlaylist = bundle.playlists.maxByOrNull { it.tracks.size }
+                val tracks = when {
+                    targetPlaylist != null && targetPlaylist.tracks.isNotEmpty() -> targetPlaylist.tracks
+                    bundle.favorites.isNotEmpty() -> bundle.favorites
+                    else -> bundle.watchHistory.map {
+                        com.example.tsuki.domain.model.MediaTrack(
+                            id = it.videoId,
+                            videoId = it.videoId,
+                            title = it.title,
+                            artist = it.artist,
+                            artworkUrl = it.artworkUrl
+                        )
+                    }
                 }
-                plCursor.close()
-                if (playlists.isNotEmpty()) {
-                    val target = playlists.maxByOrNull { pid ->
-                        val c = db.rawQuery("SELECT count(*) FROM playlist_song_map WHERE playlistId=?", arrayOf(pid.first))
-                        c.moveToFirst()
-                        val cnt = c.getInt(0)
-                        c.close()
-                        cnt
-                    } ?: playlists.first()
-                    val targetCount = db.rawQuery("SELECT count(*) FROM playlist_song_map WHERE playlistId=?", arrayOf(target.first)).use { 
-                        it.moveToFirst(); it.getInt(0) 
-                    }
-                    val likedCount = db.rawQuery("SELECT count(*) FROM song WHERE liked=1", null).use { 
-                        it.moveToFirst(); it.getInt(0) 
-                    }
-                    val artistMap = mutableMapOf<String, List<String>>()
-                    val amCur = db.rawQuery("SELECT songId, artistId FROM song_artist_map", null)
-                    val tmpMap = mutableMapOf<String, MutableList<String>>()
-                    while (amCur.moveToNext()) {
-                        val sid = amCur.getString(0)
-                        val aid = amCur.getString(1)
-                        tmpMap.getOrPut(sid) { mutableListOf() }.add(aid)
-                    }
-                    amCur.close()
-                    val artistNames = mutableMapOf<String, String>()
-                    val aCur = db.rawQuery("SELECT id, name FROM artist", null)
-                    while (aCur.moveToNext()) artistNames[aCur.getString(0)] = aCur.getString(1)
-                    aCur.close()
-                    for ((sid, aids) in tmpMap) {
-                        artistMap[sid] = aids.mapNotNull { artistNames[it] }
-                    }
-
-                    val playlistSongIds = if (targetCount > 0) {
-                        val ids = mutableListOf<String>()
-                        db.rawQuery("SELECT * FROM playlist_song_map WHERE playlistId=?", arrayOf(target.first)).use { c ->
-                            val songCol = c.getColumnIndex("songId")
-                            if (songCol >= 0) {
-                                while (c.moveToNext()) ids.add(c.getString(songCol))
-                            }
-                        }
-                        ids
-                    } else emptyList()
-
-                    if (playlistSongIds.isNotEmpty()) {
-                        for (sid in playlistSongIds) {
-                            db.rawQuery("SELECT title, duration, albumName, id, thumbnailUrl FROM song WHERE id=?", arrayOf(sid)).use { c ->
-                                if (!c.moveToFirst()) return@use
-                                val title = c.getString(0) ?: return@use
-                                if (title.isBlank()) return@use
-                                val dur = if (!c.isNull(1)) c.getInt(1) * 1000 else null
-                                val album = c.getString(2)?.takeIf { it.isNotBlank() }
-                                val songId = c.getString(3)
-                                val thumb = c.getString(4)?.takeIf { it.isNotBlank() }
-                                val artists = artistMap[songId] ?: emptyList()
-                                resultSongs.add(ImportedSong(title = title.trim(), artists = artists, album = album, durationMs = dur, videoId = songId.takeIf { it.length == 11 }, thumbnailUrl = thumb))
-                            }
-                        }
-                        playlistName = "${target.second} (ArchiveTune) • ${resultSongs.size}"
-                    } else if (likedCount > 0) {
-                        val likedCur = db.rawQuery("SELECT title, duration, albumName, id, thumbnailUrl FROM song WHERE liked=1", null)
-                        while (likedCur.moveToNext()) {
-                            val title = likedCur.getString(0) ?: continue
-                            if (title.isBlank()) continue
-                            val dur = if (!likedCur.isNull(1)) likedCur.getInt(1) * 1000 else null
-                            val album = likedCur.getString(2)?.takeIf { it.isNotBlank() }
-                            val sid = likedCur.getString(3)
-                            val thumb = likedCur.getString(4)?.takeIf { it.isNotBlank() }
-                            val artists = artistMap[sid] ?: emptyList()
-                            resultSongs.add(ImportedSong(title = title.trim(), artists = artists, album = album, durationMs = dur, videoId = sid.takeIf { it.length == 11 }, thumbnailUrl = thumb))
-                        }
-                        likedCur.close()
-                        playlistName = "Tus Me Gusta (ArchiveTune) • ${resultSongs.size}"
-                    } else {
-                        val allCur = db.rawQuery("SELECT title, duration, albumName, id, thumbnailUrl FROM song", null)
-                        while (allCur.moveToNext()) {
-                            val title = allCur.getString(0) ?: continue
-                            if (title.isBlank()) continue
-                            val dur = if (!allCur.isNull(1)) allCur.getInt(1) * 1000 else null
-                            val album = allCur.getString(2)?.takeIf { it.isNotBlank() }
-                            val sid = allCur.getString(3)
-                            val thumb = allCur.getString(4)?.takeIf { it.isNotBlank() }
-                            val artists = artistMap[sid] ?: emptyList()
-                            resultSongs.add(ImportedSong(title = title.trim(), artists = artists, album = album, durationMs = dur, videoId = sid.takeIf { it.length == 11 }, thumbnailUrl = thumb))
-                        }
-                        allCur.close()
-                        playlistName = "Respaldo Completo (ArchiveTune) • ${resultSongs.size}"
-                    }
-
-                } else {
-                    val likedCur = db.rawQuery("SELECT title, duration, albumName, id, thumbnailUrl FROM song WHERE liked=1", null)
-                    val artistMap = mutableMapOf<String, List<String>>()
-                    val amCur = db.rawQuery("SELECT songId, artistId FROM song_artist_map", null)
-                    val tmpMap2 = mutableMapOf<String, MutableList<String>>()
-                    while (amCur.moveToNext()) {
-                        val sid = amCur.getString(0)
-                        val aid = amCur.getString(1)
-                        tmpMap2.getOrPut(sid) { mutableListOf() }.add(aid)
-                    }
-                    amCur.close()
-                    val artistNames2 = mutableMapOf<String, String>()
-                    val aCur2 = db.rawQuery("SELECT id, name FROM artist", null)
-                    while (aCur2.moveToNext()) artistNames2[aCur2.getString(0)] = aCur2.getString(1)
-                    aCur2.close()
-                    for ((sid, aids) in tmpMap2) artistMap[sid] = aids.mapNotNull { artistNames2[it] }
-                    while (likedCur.moveToNext()) {
-                        val title = likedCur.getString(0) ?: continue
-                        if (title.isBlank()) continue
-                        val dur = if (!likedCur.isNull(1)) likedCur.getInt(1) * 1000 else null
-                        val album = likedCur.getString(2)?.takeIf { it.isNotBlank() }
-                        val sid = likedCur.getString(3)
-                        val thumb = likedCur.getString(4)?.takeIf { it.isNotBlank() }
-                            val artists = artistMap[sid] ?: emptyList()
-                        resultSongs.add(ImportedSong(title = title.trim(), artists = artists, album = album, durationMs = dur, videoId = sid.takeIf { it.length == 11 }, thumbnailUrl = thumb))
-                    }
-                    likedCur.close()
-                    playlistName = "Tus Me Gusta (ArchiveTune) • ${resultSongs.size}"
+                if (tracks.isEmpty()) return null
+                val sourceLabel = bundle.sourceFormat.name
+                val name = targetPlaylist?.let { "${it.name} ($sourceLabel) • ${tracks.size}" }
+                    ?: if (bundle.favorites.isNotEmpty()) "Tus Me Gusta ($sourceLabel) • ${tracks.size}"
+                    else "Respaldo ($sourceLabel) • ${tracks.size}"
+                val songs = tracks.map { t ->
+                    ImportedSong(
+                        title = t.title.trim(),
+                        artists = t.artist.split(",").map { it.trim() }.filter { it.isNotBlank() },
+                        album = t.album.takeIf { it.isNotBlank() },
+                        durationMs = t.durationMs.toInt().takeIf { it > 0 },
+                        videoId = (t.videoId ?: t.id).takeIf { it.length == 11 },
+                        thumbnailUrl = t.artworkUrl
+                    )
                 }
+                com.example.tsuki.playlistimport.SpotifyParsedResult(name, songs)
             } finally {
                 try { db.close() } catch (_: Exception) {}
                 try { tmpDir.deleteRecursively() } catch (_: Exception) {}
             }
-            if (resultSongs.isEmpty()) null else com.example.tsuki.playlistimport.SpotifyParsedResult(playlistName ?: "ArchiveTune Import", resultSongs)
         } catch (e: Exception) {
             android.util.Log.w("ArchiveTuneParser", "extractArchiveTuneDbPlaylists failed: ${e.message}", e)
             null

@@ -16,7 +16,7 @@ class NewPipeDownloader private constructor(private val context: Context) : Down
 
     @Volatile var sessionCookie: String? = null
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectionPool(okhttp3.ConnectionPool(32, 5, TimeUnit.MINUTES))
         .fastFallback(true)
         .connectTimeout(8, TimeUnit.SECONDS)

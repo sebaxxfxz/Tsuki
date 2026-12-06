@@ -29,7 +29,8 @@ class TSukiShortsRepository private constructor(private val context: Context) {
     suspend fun getHomeFeedShorts(): List<MediaTrack> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val cached = cachedFeed
-        if (cached != null && now - cachedAt < 5 * 60 * 1000L && cached.isNotEmpty()) {
+        val ttlMs = if (com.example.tsuki.network.AudioQualityPolicy.isActive()) 30 * 60 * 1000L else 5 * 60 * 1000L
+        if (cached != null && now - cachedAt < ttlMs && cached.isNotEmpty()) {
             val filtered = cached.filter { it.id !in recentlyShown }
             if (filtered.isNotEmpty()) return@withContext filtered.take(20)
         }
@@ -73,6 +74,10 @@ class TSukiShortsRepository private constructor(private val context: Context) {
             val ordered = filtered.sortedByDescending { it.viewCount }
             markShown(ordered.map { it.id })
             return@withContext ordered
+        }
+
+        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) {
+            return@withContext emptyList()
         }
 
         val fallbackQueries = listOf("shorts trending", "funny shorts", "viral shorts")

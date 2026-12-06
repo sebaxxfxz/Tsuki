@@ -344,7 +344,7 @@ fun AodPlayerScreen(
                         )
                 )
                 AsyncImage(
-                    model = track.artworkUrl,
+                    model = com.example.tsuki.ui.components.rememberHiResImageModel(track.artworkUrl),
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier
@@ -522,7 +522,9 @@ private fun AodClockWidget(styleIndex: Int, batteryLevel: Int, accentColor: Colo
             val hourFormat = if (is24h) "HH:mm" else "h:mm a"
             timeText = android.text.format.DateFormat.format(hourFormat, calendar).toString()
             dateText = android.text.format.DateFormat.format("EEE, MMM d", calendar).toString()
-            delay(1000L)
+            val msIntoMinute = calendar.get(java.util.Calendar.SECOND) * 1000L +
+                calendar.get(java.util.Calendar.MILLISECOND)
+            delay((60_000L - msIntoMinute).coerceIn(1_000L, 60_000L))
         }
     }
 
@@ -546,7 +548,8 @@ private fun AodClockWidget(styleIndex: Int, batteryLevel: Int, accentColor: Colo
             }
         }
 
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { onClick() }) }) {
+    val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { latestOnClick() }) }) {
         when (styleIndex) {
             0 -> Row(verticalAlignment = Alignment.Bottom) {
                 Text(styledTime(54.sp, 54.sp, FontWeight.Light), lineHeight = 54.sp)
@@ -644,6 +647,7 @@ private fun AodSliderSection(positionMs: Long, durationMs: Long, accentColor: Co
 @Composable
 private fun AodSlideToLockButton(accentColor: Color, onLock: () -> Unit) {
     val haptic = LocalHapticFeedback.current
+    val latestOnLock by androidx.compose.runtime.rememberUpdatedState(onLock)
     val knobTravel = 200.dp
     var progress by remember { mutableFloatStateOf(0f) }
     Box(
@@ -656,13 +660,15 @@ private fun AodSlideToLockButton(accentColor: Color, onLock: () -> Unit) {
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { change, amount ->
                         change.consume()
-                        accumulated = (accumulated + amount).coerceIn(0f, size.width.toFloat())
-                        progress = (accumulated / (size.width * 0.65f)).coerceIn(0f, 1f)
+                        if (size.width > 0) {
+                            accumulated = (accumulated + amount).coerceIn(0f, size.width.toFloat())
+                            progress = (accumulated / (size.width * 0.65f)).coerceIn(0f, 1f)
+                        }
                     },
                     onDragEnd = {
                         if (progress >= 0.85f) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onLock()
+                            latestOnLock()
                         }
                         accumulated = 0f
                         progress = 0f
@@ -705,6 +711,7 @@ private fun AodTouchLockOverlay(
     onUnlock: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val latestOnUnlock by androidx.compose.runtime.rememberUpdatedState(onUnlock)
     val knobTravel = 200.dp
 
     Box(
@@ -719,13 +726,15 @@ private fun AodTouchLockOverlay(
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { change, amount ->
                         change.consume()
-                        accumulated = (accumulated + amount).coerceIn(0f, size.width * 0.6f)
-                        progressState.value = accumulated / (size.width * 0.30f)
+                        if (size.width > 0) {
+                            accumulated = (accumulated + amount).coerceIn(0f, size.width * 0.6f)
+                            progressState.value = accumulated / (size.width * 0.30f)
+                        }
                     },
                     onDragEnd = {
                         if (progressState.value >= 1f) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onUnlock()
+                            latestOnUnlock()
                         }
                         accumulated = 0f
                         progressState.value = 0f

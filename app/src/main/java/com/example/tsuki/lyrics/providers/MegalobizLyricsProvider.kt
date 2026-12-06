@@ -14,7 +14,7 @@ object MegalobizLyricsProvider : LyricsProvider {
     override val name: String = "Megalobiz"
 
     private val client by lazy {
-        OkHttpClient.Builder()
+        com.example.tsuki.network.SharedHttpClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)

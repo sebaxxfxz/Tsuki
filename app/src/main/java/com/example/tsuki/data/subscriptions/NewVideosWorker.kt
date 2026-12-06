@@ -33,6 +33,7 @@ class NewVideosWorker(appContext: Context, params: WorkerParameters) : Coroutine
             }
             val prefs = HomePreferences(applicationContext)
             if (!prefs.subNotifyEnabled.first()) return Result.success()
+            if (com.example.tsuki.data.local.PlayerPreferences(applicationContext).dataSaver.first()) return Result.success()
             val ids = TSukiSubscriptionRepository.getInstance(applicationContext).getAllIds()
             if (ids.isEmpty()) return Result.success()
             val rss = ChannelRssClient()
@@ -89,10 +90,10 @@ object SubNotifyScheduler {
 
     fun setEnabled(context: Context, enabled: Boolean) {
         val wm = WorkManager.getInstance(context.applicationContext)
-        if (enabled) {
+        if (enabled && !com.example.tsuki.network.AudioQualityPolicy.isActive()) {
             val req = PeriodicWorkRequestBuilder<NewVideosWorker>(6, TimeUnit.HOURS)
                 .setConstraints(
-                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+                    Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
                 )
                 .build()
             wm.enqueueUniquePeriodicWork(WORK_TAG, ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, req)

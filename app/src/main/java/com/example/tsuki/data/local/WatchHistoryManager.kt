@@ -7,10 +7,13 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.domain.model.MediaType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,10 +34,15 @@ data class WatchHistoryEntry(
 
 class WatchHistoryDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
-            CREATE TABLE $TABLE_HISTORY (
+            CREATE TABLE IF NOT EXISTS $TABLE_HISTORY (
                 video_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
                 artist TEXT NOT NULL,
@@ -47,19 +55,48 @@ class WatchHistoryDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
             """.trimIndent()
         )
         db.execSQL(SQL_CREATE_PLAY_EVENTS)
+        createIndexes(db)
+        db.execSQL(SQL_CREATE_MONTHLY_ROLLUPS)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL(SQL_CREATE_PLAY_EVENTS)
         }
+        if (oldVersion < 3) {
+            runCatching {
+                db.execSQL("ALTER TABLE $TABLE_PLAY_EVENTS ADD COLUMN session_id TEXT")
+            }
+        }
+        if (oldVersion < 4) {
+            runCatching {
+                db.execSQL("ALTER TABLE $TABLE_PLAY_EVENTS ADD COLUMN album TEXT NOT NULL DEFAULT ''")
+            }
+            createIndexes(db)
+            runCatching {
+                db.execSQL(SQL_CREATE_MONTHLY_ROLLUPS)
+            }
+        }
+    }
+
+    private fun createIndexes(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_play_events_timestamp ON $TABLE_PLAY_EVENTS(timestamp)")
+        }
+        runCatching {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_play_events_video_id ON $TABLE_PLAY_EVENTS(video_id)")
+        }
+        runCatching {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_play_events_session_id ON $TABLE_PLAY_EVENTS(session_id)")
+        }
     }
 
     companion object {
         const val DATABASE_NAME = "tsuki_history.db"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 4
         const val TABLE_HISTORY = "watch_history"
         const val TABLE_PLAY_EVENTS = "play_events"
+        const val TABLE_MONTHLY_ROLLUPS = "monthly_rollups"
         private val SQL_CREATE_PLAY_EVENTS = """
             CREATE TABLE IF NOT EXISTS play_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,7 +105,21 @@ class WatchHistoryDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
                 artist TEXT NOT NULL,
                 artwork_url TEXT,
                 timestamp INTEGER NOT NULL,
-                play_time_ms INTEGER NOT NULL DEFAULT 0
+                play_time_ms INTEGER NOT NULL DEFAULT 0,
+                session_id TEXT,
+                album TEXT NOT NULL DEFAULT ''
+            )
+        """.trimIndent()
+        private val SQL_CREATE_MONTHLY_ROLLUPS = """
+            CREATE TABLE IF NOT EXISTS monthly_rollups (
+                month_start_ms INTEGER PRIMARY KEY,
+                total_time_ms INTEGER NOT NULL DEFAULT 0,
+                total_plays INTEGER NOT NULL DEFAULT 0,
+                unique_songs INTEGER NOT NULL DEFAULT 0,
+                unique_artists INTEGER NOT NULL DEFAULT 0,
+                top_songs_json TEXT NOT NULL DEFAULT '[]',
+                top_artists_json TEXT NOT NULL DEFAULT '[]',
+                updated_at_ms INTEGER NOT NULL DEFAULT 0
             )
         """.trimIndent()
     }
@@ -76,9 +127,11 @@ class WatchHistoryDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
 
 class WatchHistoryManager private constructor(context: Context) {
 
-    private val dbHelper = WatchHistoryDbHelper(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val dbHelper = WatchHistoryDbHelper(appContext)
     private val _historyVersion = MutableStateFlow(System.currentTimeMillis())
     val historyVersion: StateFlow<Long> = _historyVersion.asStateFlow()
+    private val snapshotCache = ConcurrentHashMap<StatsPeriod, Pair<Long, StatsSnapshot>>()
 
     @Volatile
     var privateMode: Boolean = false
@@ -208,6 +261,18 @@ class WatchHistoryManager private constructor(context: Context) {
                 db.endTransaction()
             }
             _historyVersion.value = now
+            try {
+                if (watchDurationMs > 0 && !privateMode) {
+                    com.example.tsuki.data.scrobble.ScrobbleCoordinator.getInstance(appContext)
+                        .onPlaybackProgress(
+                            title = track.title,
+                            artist = track.artist,
+                            album = null,
+                            listenedMs = watchDurationMs,
+                            durationMs = track.durationMs
+                        )
+                }
+            } catch (_: Exception) {}
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -343,10 +408,32 @@ class WatchHistoryManager private constructor(context: Context) {
             try {
                 db.delete(WatchHistoryDbHelper.TABLE_HISTORY, null, null)
                 db.delete(WatchHistoryDbHelper.TABLE_PLAY_EVENTS, null, null)
+                MonthlyRollupStore.clearRollups(db)
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+            snapshotCache.clear()
+            checkpointAndVacuum()
+            _historyVersion.value = System.currentTimeMillis()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    suspend fun clearStats() = withContext(Dispatchers.IO) {
+        try {
+            val db = dbHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                db.delete(WatchHistoryDbHelper.TABLE_PLAY_EVENTS, null, null)
+                MonthlyRollupStore.clearRollups(db)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            snapshotCache.clear()
+            checkpointAndVacuum()
             _historyVersion.value = System.currentTimeMillis()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -359,30 +446,119 @@ class WatchHistoryManager private constructor(context: Context) {
         artist: String,
         artworkUrl: String?,
         playTimeMs: Long,
-        timestamp: Long = System.currentTimeMillis()
+        timestamp: Long = System.currentTimeMillis(),
+        sessionId: String? = null,
+        album: String = ""
     ) = withContext(Dispatchers.IO) {
         if (playTimeMs <= 0) return@withContext
         if (privateMode) return@withContext
         try {
             val db = dbHelper.writableDatabase
+            val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(artist, album).ifBlank { artist.trim() }
             val values = ContentValues().apply {
                 put("video_id", videoId)
                 put("title", title)
-                put("artist", artist)
+                put("artist", cleanArtist)
+                put("artwork_url", artworkUrl)
+                put("timestamp", timestamp)
+                put("play_time_ms", playTimeMs)
+                put("session_id", sessionId)
+                put("album", album.trim())
+            }
+            db.insert(WatchHistoryDbHelper.TABLE_PLAY_EVENTS, null, values)
+            if (playEventInsertCount.incrementAndGet() % 50 == 0) {
+                runCatching {
+                    MonthlyRollupStore.backfillClosedMonths(db, System.currentTimeMillis())
+                }
+                try {
+                    db.delete(
+                        WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
+                        "id NOT IN (SELECT id FROM play_events WHERE id IS NOT NULL ORDER BY id DESC LIMIT 20000)",
+                        null
+                    )
+                } catch (_: Exception) {}
+            }
+            snapshotCache.clear()
+            _historyVersion.value = System.currentTimeMillis()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    suspend fun getAllPlayEvents(limit: Int = 5000): List<com.example.tsuki.data.backup.BackupPlayEvent> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<com.example.tsuki.data.backup.BackupPlayEvent>()
+        try {
+            val db = dbHelper.readableDatabase
+            db.query(
+                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
+                arrayOf("video_id", "title", "artist", "artwork_url", "timestamp", "play_time_ms"),
+                null,
+                null,
+                null,
+                null,
+                "timestamp DESC",
+                limit.coerceAtLeast(1).toString()
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val vid = cursor.getString(0).orEmpty()
+                    val playMs = cursor.getLong(5)
+                    if (vid.isBlank() || playMs <= 0L) continue
+                    result.add(
+                        com.example.tsuki.data.backup.BackupPlayEvent(
+                            videoId = vid,
+                            title = cursor.getString(1).orEmpty().ifBlank { vid },
+                            artist = cursor.getString(2).orEmpty(),
+                            artworkUrl = cursor.getString(3)?.takeIf { it.isNotBlank() },
+                            timestamp = cursor.getLong(4),
+                            playTimeMs = playMs
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        result
+    }
+
+    suspend fun importPlayEventIfAbsent(
+        videoId: String,
+        title: String,
+        artist: String,
+        artworkUrl: String?,
+        playTimeMs: Long,
+        timestamp: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (videoId.isBlank() || playTimeMs <= 0L) return@withContext false
+        try {
+            val db = dbHelper.writableDatabase
+            val exists = db.query(
+                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
+                arrayOf("id"),
+                "video_id = ? AND timestamp = ? AND play_time_ms = ?",
+                arrayOf(videoId, timestamp.toString(), playTimeMs.toString()),
+                null,
+                null,
+                null,
+                "1"
+            ).use { it.moveToFirst() }
+            if (exists) return@withContext false
+            val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(artist).ifBlank { artist.trim() }
+            val values = ContentValues().apply {
+                put("video_id", videoId)
+                put("title", title)
+                put("artist", cleanArtist)
                 put("artwork_url", artworkUrl)
                 put("timestamp", timestamp)
                 put("play_time_ms", playTimeMs)
             }
             db.insert(WatchHistoryDbHelper.TABLE_PLAY_EVENTS, null, values)
-            try {
-                db.delete(
-                    WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                    "id NOT IN (SELECT id FROM play_events ORDER BY id DESC LIMIT 20000)",
-                    null
-                )
-            } catch (_: Exception) {}
+            snapshotCache.clear()
+            _historyVersion.value = System.currentTimeMillis()
+            true
         } catch (e: Exception) {
             e.printStackTrace()
+            false
         }
     }
 
@@ -402,22 +578,26 @@ class WatchHistoryManager private constructor(context: Context) {
             var totalMs = 0L
             db.query(
                 WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("video_id", "artist", "timestamp", "play_time_ms"),
+                arrayOf("video_id", "artist", "timestamp", "play_time_ms", "session_id"),
                 "timestamp >= ?",
                 arrayOf(fromTimestamp.toString()),
                 null, null, null
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val videoId = cursor.getString(0) ?: ""
-                    artists.add(cursor.getString(1) ?: "")
+                    val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(cursor.getString(1))
+                    if (cleanArtist.isNotBlank()) {
+                        artists.add(ArtistNameNormalizer.canonicalKey(cleanArtist))
+                    }
                     val ts = cursor.getLong(2)
                     val ms = cursor.getLong(3)
+                    val sessionId = cursor.getString(4)
                     totalMs += ms
-                    chunksByVideo.getOrPut(videoId) { mutableListOf() }.add(PlayChunk(ts, ms))
+                    chunksByVideo.getOrPut(videoId) { mutableListOf() }.add(PlayChunk(ts, ms, sessionId))
                 }
             }
             var plays = 0
-            for (chunks in chunksByVideo.values) plays += PlaySessionCounter.playCount(chunks)
+            for (chunks in chunksByVideo.values) plays += PlaySessionCounter.playCountBySession(chunks)
             totals = ListeningTotals(plays, totalMs, chunksByVideo.size, artists.size)
         } catch (_: Exception) {}
         totals
@@ -432,7 +612,7 @@ class WatchHistoryManager private constructor(context: Context) {
             val agg = HashMap<String, WeekAgg>()
             db.query(
                 WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("video_id", "title", "artist", "artwork_url", "timestamp", "play_time_ms"),
+                arrayOf("video_id", "title", "artist", "artwork_url", "timestamp", "play_time_ms", "session_id"),
                 "timestamp >= ?",
                 arrayOf(fromTimestamp.toString()),
                 null, null, null
@@ -441,14 +621,17 @@ class WatchHistoryManager private constructor(context: Context) {
                     val videoId = cursor.getString(0) ?: ""
                     val ts = cursor.getLong(4)
                     val ms = cursor.getLong(5)
-                    val entry = agg.getOrPut(videoId) { WeekAgg(cursor.getString(1) ?: "", cursor.getString(2) ?: "", cursor.getString(3)) }
+                    val sessionId = cursor.getString(6)
+                    val rawArtist = cursor.getString(2) ?: ""
+                    val displayArtist = ArtistNameNormalizer.extractPrimaryArtist(rawArtist).ifBlank { rawArtist }
+                    val entry = agg.getOrPut(videoId) { WeekAgg(cursor.getString(1) ?: "", displayArtist, cursor.getString(3)) }
                     entry.ms += ms
-                    entry.chunks.add(PlayChunk(ts, ms))
+                    entry.chunks.add(PlayChunk(ts, ms, sessionId))
                 }
             }
-            for (entry in agg.values) entry.plays = PlaySessionCounter.playCount(entry.chunks)
+            for (entry in agg.values) entry.plays = PlaySessionCounter.playCountBySession(entry.chunks)
             agg.values
-                .sortedWith(compareByDescending<WeekAgg> { it.plays }.thenByDescending { it.ms })
+                .sortedWith(compareByDescending<WeekAgg> { it.ms }.thenByDescending { it.plays })
                 .take(limit)
                 .mapTo(list) { TopEntry(it.title, it.artist, it.artworkUrl, it.plays, it.ms) }
         } catch (_: Exception) {}
@@ -459,18 +642,54 @@ class WatchHistoryManager private constructor(context: Context) {
         val list = mutableListOf<TopEntry>()
         try {
             val db = dbHelper.readableDatabase
-            db.rawQuery(
-                """
-                SELECT artist, MAX(COALESCE(artwork_url,'')), COUNT(DISTINCT video_id), SUM(play_time_ms)
-                FROM play_events WHERE timestamp >= ?
-                GROUP BY artist ORDER BY SUM(play_time_ms) DESC LIMIT ?
-                """.trimIndent(),
-                arrayOf(fromTimestamp.toString(), limit.toString())
+            val artistVideos = HashMap<String, HashMap<String, MutableList<PlayChunk>>>()
+            val artistDisplay = HashMap<String, String>()
+            val artistArtwork = HashMap<String, String?>()
+            val artistMs = HashMap<String, Long>()
+            db.query(
+                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
+                arrayOf("video_id", "artist", "artwork_url", "timestamp", "play_time_ms", "session_id"),
+                "timestamp >= ?",
+                arrayOf(fromTimestamp.toString()),
+                null, null, null
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    list.add(TopEntry(cursor.getString(0), "${cursor.getInt(2)} canciones", cursor.getString(1), cursor.getInt(2), cursor.getLong(3)))
+                    val videoId = cursor.getString(0) ?: ""
+                    val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(cursor.getString(1))
+                    if (cleanArtist.isBlank()) continue
+                    val key = ArtistNameNormalizer.canonicalKey(cleanArtist)
+                    val artwork = cursor.getString(2)
+                    val ts = cursor.getLong(3)
+                    val ms = cursor.getLong(4)
+                    val sessionId = cursor.getString(5)
+                    artistDisplay.putIfAbsent(key, cleanArtist)
+                    if (artistArtwork[key].isNullOrBlank() && !artwork.isNullOrBlank()) {
+                        artistArtwork[key] = artwork
+                    }
+                    artistMs[key] = (artistMs[key] ?: 0L) + ms
+                    artistVideos
+                        .getOrPut(key) { HashMap() }
+                        .getOrPut(videoId) { mutableListOf() }
+                        .add(PlayChunk(ts, ms, sessionId))
                 }
             }
+            artistVideos.entries
+                .map { (key, videos) ->
+                    var totalPlays = 0
+                    for (chunks in videos.values) {
+                        totalPlays += PlaySessionCounter.playCountBySession(chunks)
+                    }
+                    TopEntry(
+                        title = artistDisplay[key].orEmpty(),
+                        subtitle = "${videos.size} canciones",
+                        artworkUrl = artistArtwork[key],
+                        plays = totalPlays,
+                        timeListenedMs = artistMs[key] ?: 0L
+                    )
+                }
+                .sortedWith(compareByDescending<TopEntry> { it.timeListenedMs }.thenByDescending { it.plays })
+                .take(limit)
+                .toCollection(list)
         } catch (_: Exception) {}
         list
     }
@@ -519,27 +738,314 @@ class WatchHistoryManager private constructor(context: Context) {
 
     suspend fun getDailyListenTime(days: Int = 365): List<DailyListen> = withContext(Dispatchers.IO) {
         val fromTs = System.currentTimeMillis() - days * 24L * 3600L * 1000L
-        val byDay = LinkedHashMap<Long, DailyListen>()
+        val events = queryRawEvents(fromMs = fromTs, toMs = null)
+        StatsAggregator.computeDailyActivity(events)
+    }
+
+    suspend fun getStatsSnapshot(
+        period: StatsPeriod,
+        nowMs: Long = System.currentTimeMillis()
+    ): StatsSnapshot = withContext(Dispatchers.IO) {
+        val version = _historyVersion.value
+        val cached = snapshotCache[period]
+        if (cached != null && cached.first == version) {
+            return@withContext cached.second
+        }
+
+        runCatching {
+            MonthlyRollupStore.backfillClosedMonths(dbHelper.writableDatabase, nowMs)
+        }
+
+        val earliestMs = queryEarliestEventMs()
+        val (periodStart, periodEnd) = StatsAggregator.periodBounds(period, nowMs, earliestMs)
+        val prevBounds = StatsAggregator.previousPeriodBounds(period, periodStart, periodEnd)
+        val activityFromMs = nowMs - 365L * 24L * 3600L * 1000L
+
+        val snapshot = coroutineScope {
+            val periodEventsDeferred = async {
+                queryRawEvents(
+                    fromMs = if (period == StatsPeriod.ALL_TIME) 0L else periodStart,
+                    toMs = periodEnd + 1L
+                )
+            }
+            val prevEventsDeferred = async {
+                if (prevBounds != null) {
+                    queryRawEvents(fromMs = prevBounds.first, toMs = prevBounds.second)
+                } else {
+                    emptyList()
+                }
+            }
+            val priorArtistsDeferred = async {
+                if (period == StatsPeriod.ALL_TIME) emptySet()
+                else queryPriorArtistKeys(beforeMs = periodStart)
+            }
+            val dailyEventsDeferred = async {
+                queryRawEvents(fromMs = activityFromMs, toMs = nowMs + 1L)
+            }
+            val rollupsDeferred = async {
+                when (period) {
+                    StatsPeriod.ALL_TIME -> MonthlyRollupStore.getAllRollups(dbHelper.readableDatabase)
+                    StatsPeriod.THIS_YEAR -> MonthlyRollupStore.getRollupsInRange(
+                        dbHelper.readableDatabase,
+                        periodStart,
+                        StatsAggregator.startOfMonth(nowMs)
+                    )
+                    else -> emptyList()
+                }
+            }
+
+            val periodEvents = periodEventsDeferred.await()
+            val prevEvents = prevEventsDeferred.await()
+            val priorArtists = priorArtistsDeferred.await()
+            val dailyEvents = dailyEventsDeferred.await()
+            val rollups = rollupsDeferred.await()
+
+            val aggregated = if (rollups.isNotEmpty()) {
+                StatsAggregator.mergeRollupsAndEvents(rollups, periodEvents, topLimit = 50)
+            } else {
+                StatsAggregator.aggregateEvents(periodEvents, topLimit = 50)
+            }
+
+            val prevTotals = if (prevBounds != null && prevEvents.isNotEmpty()) {
+                val prevAgg = StatsAggregator.aggregateEvents(prevEvents, topLimit = 1)
+                if (prevAgg.totals.totalTimeListenedMs > 0L || prevAgg.totals.totalPlays > 0) {
+                    prevAgg.totals
+                } else null
+            } else null
+
+            val dailyActivity = StatsAggregator.computeDailyActivity(dailyEvents)
+            val streaks = StatsAggregator.computeStreaks(dailyActivity, nowMs)
+            val discoveries = StatsAggregator.computeDiscoveries(periodEvents, priorArtists, limit = 10)
+            val personality = StatsAggregator.computePersonality(
+                totals = aggregated.totals,
+                hourDistribution = aggregated.hourDistribution,
+                weekdayDistribution = aggregated.weekdayDistribution,
+                topSongs = aggregated.topSongs,
+                topArtists = aggregated.topArtists,
+                discoveriesCount = discoveries.size,
+                avgSessionMs = aggregated.avgSessionMs,
+                longestStreakDays = streaks.longestStreakDays
+            )
+            val effectiveStart = if (period == StatsPeriod.ALL_TIME) {
+                listOfNotNull(
+                    earliestMs,
+                    rollups.minOfOrNull { it.monthStartMs }
+                ).minOrNull() ?: periodStart
+            } else {
+                periodStart
+            }
+            val dailyAvg = StatsAggregator.dailyAverageMs(
+                totalTimeMs = aggregated.totals.totalTimeListenedMs,
+                startMs = effectiveStart,
+                endMs = periodEnd
+            )
+
+            StatsSnapshot(
+                period = period,
+                periodStartMs = effectiveStart,
+                periodEndMs = periodEnd,
+                totals = aggregated.totals,
+                previousTotals = prevTotals,
+                dailyAverageMs = dailyAvg,
+                topSongs = aggregated.topSongs.take(10),
+                topArtists = aggregated.topArtists.take(10),
+                topAlbums = aggregated.topAlbums.take(10),
+                firstAlbumEventMs = aggregated.firstAlbumEventMs,
+                hourDistribution = aggregated.hourDistribution,
+                weekdayDistribution = aggregated.weekdayDistribution,
+                dailyActivity = dailyActivity,
+                streaks = streaks,
+                discoveries = discoveries,
+                personality = personality,
+                approximate = aggregated.approximate,
+                latestLegacyMs = aggregated.latestLegacyMs
+            )
+        }
+
+        snapshotCache[period] = version to snapshot
+        snapshot
+    }
+
+    suspend fun getWeeklyWrappedReport(
+        inProgress: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): WrappedPeriodReport? = withContext(Dispatchers.IO) {
+        val (startMs, endMs) = if (inProgress) {
+            StatsAggregator.currentWeekBounds(nowMs)
+        } else {
+            StatsAggregator.closedWeekBounds(nowMs)
+        }
+        val prevSpan = 7L * 24L * 3600L * 1000L
+        val prevStart = (startMs - prevSpan).coerceAtLeast(0L)
+        coroutineScope {
+            val eventsDef = async { queryRawEvents(startMs, endMs) }
+            val prevEventsDef = async { queryRawEvents(prevStart, startMs) }
+            val priorArtistsDef = async { queryPriorArtistKeys(startMs) }
+            val events = eventsDef.await()
+            val prevTime = prevEventsDef.await().sumOf { it.playTimeMs }
+            val priorArtists = priorArtistsDef.await()
+            StatsAggregator.buildWrappedReport(
+                granularity = WrappedGranularity.WEEKLY,
+                periodStartMs = startMs,
+                periodEndMs = endMs,
+                isInProgress = inProgress,
+                periodEvents = events,
+                priorArtistKeys = priorArtists,
+                previousTotalTimeMs = prevTime,
+                nowMs = nowMs
+            )
+        }
+    }
+
+    suspend fun getMonthlyWrappedReport(
+        inProgress: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): WrappedPeriodReport? = withContext(Dispatchers.IO) {
+        runCatching {
+            MonthlyRollupStore.backfillClosedMonths(dbHelper.writableDatabase, nowMs)
+        }
+        val (startMs, endMs) = if (inProgress) {
+            StatsAggregator.currentMonthBounds(nowMs)
+        } else {
+            StatsAggregator.closedMonthBounds(nowMs)
+        }
+        val (prevStart, prevEnd) = StatsAggregator.closedMonthBounds(startMs)
+        coroutineScope {
+            val eventsDef = async { queryRawEvents(startMs, endMs) }
+            val prevEventsDef = async { queryRawEvents(prevStart, prevEnd) }
+            val priorArtistsDef = async { queryPriorArtistKeys(startMs) }
+            val rollupsDef = async {
+                if (!inProgress) {
+                    MonthlyRollupStore.getRollupsInRange(dbHelper.readableDatabase, startMs, endMs)
+                } else emptyList()
+            }
+            val events = eventsDef.await()
+            val prevTime = prevEventsDef.await().sumOf { it.playTimeMs }
+            val priorArtists = priorArtistsDef.await()
+            val rollups = rollupsDef.await()
+            StatsAggregator.buildWrappedReport(
+                granularity = WrappedGranularity.MONTHLY,
+                periodStartMs = startMs,
+                periodEndMs = endMs,
+                isInProgress = inProgress,
+                periodEvents = events,
+                priorArtistKeys = priorArtists,
+                previousTotalTimeMs = prevTime,
+                nowMs = nowMs,
+                rollups = rollups
+            )
+        }
+    }
+
+    internal suspend fun getYearlyWrappedReport(
+        year: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): WrappedPeriodReport? = withContext(Dispatchers.IO) {
+        runCatching {
+            MonthlyRollupStore.backfillClosedMonths(dbHelper.writableDatabase, nowMs)
+        }
+        val (startMs, endMs) = StatsAggregator.yearBounds(year)
+        val (prevStart, prevEnd) = StatsAggregator.yearBounds(year - 1)
+        val isInProgress = nowMs < endMs
+        val effectiveEnd = if (isInProgress) nowMs else endMs
+        coroutineScope {
+            val eventsDef = async { queryRawEvents(startMs, effectiveEnd) }
+            val rollupsDef = async {
+                MonthlyRollupStore.getRollupsInRange(dbHelper.readableDatabase, startMs, effectiveEnd)
+            }
+            val prevRollupsDef = async {
+                MonthlyRollupStore.getRollupsInRange(dbHelper.readableDatabase, prevStart, prevEnd)
+            }
+            val priorArtistsDef = async { queryPriorArtistKeys(startMs) }
+            val events = eventsDef.await()
+            val rollups = rollupsDef.await()
+            val prevTime = prevRollupsDef.await().sumOf { it.totalTimeMs }
+            val priorArtists = priorArtistsDef.await()
+            StatsAggregator.buildWrappedReport(
+                granularity = WrappedGranularity.YEARLY,
+                periodStartMs = startMs,
+                periodEndMs = effectiveEnd,
+                isInProgress = isInProgress,
+                periodEvents = events,
+                priorArtistKeys = priorArtists,
+                previousTotalTimeMs = prevTime,
+                nowMs = nowMs,
+                rollups = rollups
+            )
+        }
+    }
+
+    private fun queryRawEvents(fromMs: Long, toMs: Long?): List<RawPlayEvent> {
+        val list = mutableListOf<RawPlayEvent>()
         try {
             val db = dbHelper.readableDatabase
+            val selection = if (toMs != null) "timestamp >= ? AND timestamp < ?" else "timestamp >= ?"
+            val args = if (toMs != null) arrayOf(fromMs.toString(), toMs.toString()) else arrayOf(fromMs.toString())
             db.query(
                 WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("timestamp", "play_time_ms"),
-                "timestamp >= ?",
-                arrayOf(fromTs.toString()),
-                null, null, null
+                arrayOf("video_id", "title", "artist", "album", "artwork_url", "timestamp", "play_time_ms", "session_id"),
+                selection,
+                args,
+                null,
+                null,
+                null
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val ts = cursor.getLong(0)
-                    val ms = cursor.getLong(1)
-                    val key = startOfDayLocal(ts)
-                    val existing = byDay[key]
-                    byDay[key] = if (existing == null) DailyListen(key, ms, 1)
-                    else existing.copy(timeListenedMs = existing.timeListenedMs + ms, plays = existing.plays + 1)
+                    val ms = cursor.getLong(6)
+                    if (ms <= 0L) continue
+                    list.add(
+                        RawPlayEvent(
+                            videoId = cursor.getString(0).orEmpty(),
+                            title = cursor.getString(1).orEmpty(),
+                            artist = cursor.getString(2).orEmpty(),
+                            album = cursor.getString(3).orEmpty(),
+                            artworkUrl = cursor.getString(4),
+                            timestampMs = cursor.getLong(5),
+                            playTimeMs = ms,
+                            sessionId = cursor.getString(7)
+                        )
+                    )
                 }
             }
         } catch (_: Exception) {}
-        byDay.values.sortedBy { it.dayStartMs }
+        return list
+    }
+
+    private fun queryPriorArtistKeys(beforeMs: Long): Set<String> {
+        val keys = HashSet<String>()
+        try {
+            val db = dbHelper.readableDatabase
+            db.rawQuery(
+                "SELECT DISTINCT artist, album FROM ${WatchHistoryDbHelper.TABLE_PLAY_EVENTS} WHERE timestamp < ?",
+                arrayOf(beforeMs.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val clean = ArtistNameNormalizer.extractPrimaryArtist(cursor.getString(0), cursor.getString(1))
+                    if (clean.isNotBlank()) {
+                        keys.add(ArtistNameNormalizer.canonicalKey(clean))
+                    }
+                }
+            }
+            val priorRollups = MonthlyRollupStore.getRollupsInRange(db, 0L, beforeMs)
+            for (rollup in priorRollups) {
+                for (artist in rollup.topArtists) {
+                    val key = artist.id.ifBlank { ArtistNameNormalizer.canonicalKey(artist.title) }
+                    if (key.isNotBlank()) keys.add(key)
+                }
+            }
+        } catch (_: Exception) {}
+        return keys
+    }
+
+    private fun queryEarliestEventMs(): Long? {
+        return try {
+            val db = dbHelper.readableDatabase
+            db.rawQuery("SELECT MIN(timestamp) FROM ${WatchHistoryDbHelper.TABLE_PLAY_EVENTS}", null).use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     data class WeeklyWrapped(
@@ -565,7 +1071,7 @@ class WatchHistoryManager private constructor(context: Context) {
             val db = dbHelper.readableDatabase
             db.query(
                 WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("timestamp", "play_time_ms", "title", "artist", "artwork_url", "video_id"),
+                arrayOf("timestamp", "play_time_ms", "title", "artist", "artwork_url", "video_id", "session_id"),
                 "timestamp >= ?",
                 arrayOf(fromTs.toString()),
                 null, null, null
@@ -574,13 +1080,15 @@ class WatchHistoryManager private constructor(context: Context) {
                     val ts = cursor.getLong(0)
                     val ms = cursor.getLong(1)
                     val title = cursor.getString(2) ?: ""
-                    val artist = cursor.getString(3) ?: ""
+                    val rawArtist = cursor.getString(3) ?: ""
+                    val artist = ArtistNameNormalizer.extractPrimaryArtist(rawArtist).ifBlank { rawArtist }
                     val artwork = cursor.getString(4)
                     val videoId = cursor.getString(5) ?: ""
+                    val sessionId = cursor.getString(6)
                     val ws = startOfWeekLocal(ts)
                     videoAgg.getOrPut(ws) { HashMap() }.getOrPut(videoId) { WeekAgg(title, artist, artwork) }.let {
                         it.ms += ms
-                        it.chunks.add(PlayChunk(ts, ms))
+                        it.chunks.add(PlayChunk(ts, ms, sessionId))
                     }
                 }
             }
@@ -593,16 +1101,20 @@ class WatchHistoryManager private constructor(context: Context) {
             var weekMs = 0L
             var weekPlays = 0
             for (v in videoAgg[ws].orEmpty().values) {
-                val plays = PlaySessionCounter.playCount(v.chunks)
+                val plays = PlaySessionCounter.playCountBySession(v.chunks)
                 weekMs += v.ms
                 weekPlays += plays
                 songAgg.getOrPut("${v.title}|${v.artist}") { WeekAgg(v.title, v.artist, v.artworkUrl) }.let {
                     it.plays += plays
                     it.ms += v.ms
                 }
-                artistAgg.getOrPut(v.artist) { WeekAgg(v.artist, "", v.artworkUrl) }.let {
-                    it.plays += plays
-                    it.ms += v.ms
+                val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(v.artist)
+                if (cleanArtist.isNotBlank()) {
+                    val artistKey = ArtistNameNormalizer.canonicalKey(cleanArtist)
+                    artistAgg.getOrPut(artistKey) { WeekAgg(cleanArtist, "", v.artworkUrl) }.let {
+                        it.plays += plays
+                        it.ms += v.ms
+                    }
                 }
             }
             val songs = songAgg.values
@@ -634,7 +1146,7 @@ class WatchHistoryManager private constructor(context: Context) {
             val db = dbHelper.readableDatabase
             db.query(
                 WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("timestamp", "play_time_ms", "title", "artist", "artwork_url", "video_id"),
+                arrayOf("timestamp", "play_time_ms", "title", "artist", "artwork_url", "video_id", "session_id"),
                 "timestamp >= ?",
                 arrayOf(monthStart.toString()),
                 null, null, null
@@ -643,12 +1155,14 @@ class WatchHistoryManager private constructor(context: Context) {
                     val ts = cursor.getLong(0)
                     val ms = cursor.getLong(1)
                     val title = cursor.getString(2) ?: ""
-                    val artist = cursor.getString(3) ?: ""
+                    val rawArtist = cursor.getString(3) ?: ""
+                    val artist = ArtistNameNormalizer.extractPrimaryArtist(rawArtist).ifBlank { rawArtist }
                     val artwork = cursor.getString(4)
                     val videoId = cursor.getString(5) ?: ""
+                    val sessionId = cursor.getString(6)
                     videoAgg.getOrPut(videoId) { WeekAgg(title, artist, artwork) }.let {
                         it.ms += ms
-                        it.chunks.add(PlayChunk(ts, ms))
+                        it.chunks.add(PlayChunk(ts, ms, sessionId))
                     }
                 }
             }
@@ -658,19 +1172,23 @@ class WatchHistoryManager private constructor(context: Context) {
         val songAgg = HashMap<String, WeekAgg>()
         val artistAgg = HashMap<String, WeekAgg>()
         for (v in videoAgg.values) {
-            val vPlays = PlaySessionCounter.playCount(v.chunks)
+            val vPlays = PlaySessionCounter.playCountBySession(v.chunks)
             totalMs += v.ms
             plays += vPlays
             songAgg.getOrPut("${v.title}|${v.artist}") { WeekAgg(v.title, v.artist, v.artworkUrl) }.let {
                 it.plays += vPlays
                 it.ms += v.ms
             }
-            artistAgg.getOrPut(v.artist) { WeekAgg(v.artist, "", v.artworkUrl) }.let {
-                it.plays += vPlays
-                it.ms += v.ms
+            val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(v.artist)
+            if (cleanArtist.isNotBlank()) {
+                val artistKey = ArtistNameNormalizer.canonicalKey(cleanArtist)
+                artistAgg.getOrPut(artistKey) { WeekAgg(cleanArtist, "", v.artworkUrl) }.let {
+                    it.plays += vPlays
+                    it.ms += v.ms
+                }
             }
         }
-        if (plays == 0) return@withContext null
+        if (plays == 0 && totalMs == 0L) return@withContext null
         val songs = songAgg.values
             .sortedWith(compareByDescending<WeekAgg> { it.plays }.thenByDescending { it.ms })
             .take(topLimit)
@@ -702,9 +1220,18 @@ class WatchHistoryManager private constructor(context: Context) {
         return cal.timeInMillis
     }
 
+    suspend fun checkpointAndVacuum() = withContext(Dispatchers.IO) {
+        runCatching {
+            val db = dbHelper.writableDatabase
+            db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() }
+            db.execSQL("VACUUM")
+        }
+    }
+
     companion object {
         @Volatile
         private var instance: WatchHistoryManager? = null
+        private val playEventInsertCount = java.util.concurrent.atomic.AtomicInteger(0)
 
         fun getInstance(context: Context): WatchHistoryManager {
             return instance ?: synchronized(this) {

@@ -1,8 +1,11 @@
 package com.example.tsuki.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -25,17 +27,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,20 +55,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.tsuki.R
+import com.example.tsuki.artist.ArtistError
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.AlbumDetail
-import com.example.tsuki.network.ArtistDetail
 import com.example.tsuki.network.MusicAlbumItem
 import com.example.tsuki.network.MusicPlaylistItem
-import com.example.tsuki.network.MusicSearchFilter
 import com.example.tsuki.network.TSukiInnerTubeClient
 import com.example.tsuki.playback.PlayerController
-import com.example.tsuki.ui.components.AlbumSearchRow
 import com.example.tsuki.ui.components.TrackListItem
-import com.example.tsuki.ui.components.TypedSearchSectionTitle
+import com.example.tsuki.ui.components.artist.ArtistDiscographySection
+import com.example.tsuki.ui.components.artist.ArtistEmptyState
+import com.example.tsuki.ui.components.artist.ArtistErrorState
+import com.example.tsuki.ui.components.artist.ArtistHero
+import com.example.tsuki.ui.components.artist.ArtistLoadingSkeleton
+import com.example.tsuki.ui.components.artist.ArtistOfflineState
+import com.example.tsuki.ui.components.artist.ArtistSectionHeader
+import com.example.tsuki.ui.components.artist.buildArtistDiscographyGroups
 import com.example.tsuki.ui.components.rememberListImageModel
 import com.example.tsuki.ui.components.rememberHiResImageModel
 import com.example.tsuki.ui.components.M3MotionTokens
+import com.example.tsuki.ui.viewmodels.ArtistViewModel
+import com.example.tsuki.ui.player.CanvasArtworkPlayer
+import com.example.tsuki.ui.player.canvas.rememberAlbumCanvasUrls
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -124,7 +138,8 @@ private fun playDetailAll(
     playerController: PlayerController?,
     tracks: List<MediaTrack>,
     isOnline: Boolean,
-    onExpandPlayer: () -> Unit
+    onExpandPlayer: () -> Unit,
+    queueTitle: String? = null
 ) {
     if (tracks.isEmpty()) return
     if (!isOnline) {
@@ -132,7 +147,7 @@ private fun playDetailAll(
         return
     }
     if (playerController != null) {
-        playerController.playQueue(tracks, 0, false)
+        playerController.playQueue(tracks, 0, false, queueTitle = queueTitle)
         onExpandPlayer()
     }
 }
@@ -146,54 +161,162 @@ private fun BrowseDetailHeader(
     tracks: List<MediaTrack>,
     playerController: PlayerController?,
     isOnline: Boolean,
-    onExpandPlayer: () -> Unit
+    onExpandPlayer: () -> Unit,
+    canvasUrls: Pair<String?, String?>? = null
 ) {
     val context = LocalContext.current
     val thumbCorner = LocalThumbCornerDp.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            shape = if (circular) CircleShape else RoundedCornerShape(thumbCorner.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 1.dp,
-            shadowElevation = 1.dp,
-            modifier = Modifier.size(128.dp)
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isPortrait = configuration.screenWidthDp < configuration.screenHeightDp
+
+    if (isPortrait) {
+        val entrance = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            launch { entrance.animateTo(1f, M3MotionTokens.expressiveDefault()) }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(300.dp)
+                .graphicsLayer { alpha = entrance.value }
         ) {
             AsyncImage(
-                model = rememberListImageModel(artworkUrl),
+                model = rememberHiResImageModel(artworkUrl),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-        }
-        Spacer(Modifier.width(16.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (subtitle.isNotBlank()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
+            if (canvasUrls != null && (canvasUrls.first != null || canvasUrls.second != null)) {
+                CanvasArtworkPlayer(
+                    primaryUrl = canvasUrls.first,
+                    fallbackUrl = canvasUrls.second,
+                    isPlaying = true,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
-            Spacer(Modifier.height(4.dp))
-            FilledTonalButton(
-                onClick = { playDetailAll(context, playerController, tracks, isOnline, onExpandPlayer) },
-                enabled = tracks.isNotEmpty()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
+                                0.35f to Color.Transparent,
+                                0.65f to Color.Transparent,
+                                1.0f to MaterialTheme.colorScheme.background
+                            )
+                        )
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.common_play))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                FilledTonalButton(
+                    onClick = { playDetailAll(context, playerController, tracks, isOnline, onExpandPlayer, queueTitle = title) },
+                    enabled = tracks.isNotEmpty(),
+                    shape = CircleShape,
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.common_play))
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = if (circular) CircleShape else RoundedCornerShape(thumbCorner.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 1.dp,
+                shadowElevation = 1.dp,
+                modifier = Modifier.size(280.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AsyncImage(
+                        model = rememberHiResImageModel(artworkUrl),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (canvasUrls != null && (canvasUrls.first != null || canvasUrls.second != null)) {
+                        CanvasArtworkPlayer(
+                            primaryUrl = canvasUrls.first,
+                            fallbackUrl = canvasUrls.second,
+                            isPlaying = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(24.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.height(48.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = { playDetailAll(context, playerController, tracks, isOnline, onExpandPlayer, queueTitle = title) },
+                        enabled = tracks.isNotEmpty(),
+                        modifier = Modifier.height(48.dp),
+                        shape = CircleShape
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.common_play))
+                    }
+                }
             }
         }
     }
@@ -222,51 +345,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.browseDetailTrackList
             },
             onMoreClick = { onTrackMore(track) }
         )
-    }
-}
-
-@Composable
-private fun ArtistTopSongsCarousel(
-    tracks: List<MediaTrack>,
-    playerController: PlayerController?,
-    isOnline: Boolean,
-    onExpandPlayer: () -> Unit,
-    onTrackMore: (MediaTrack) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val chunks = remember(tracks) { tracks.chunked(5) }
-    val rowState = rememberLazyListState()
-    val context = LocalContext.current
-    LazyRow(
-        state = rowState,
-        flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
-        contentPadding = PaddingValues(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        itemsIndexed(chunks, key = { cIdx, chunk -> "artist_chunk_${chunk.firstOrNull()?.id}_$cIdx" }) { chunkIndex, chunkTracks ->
-            Column(
-                modifier = Modifier.fillParentMaxWidth(if (chunks.size > 1) 0.90f else 1f)
-            ) {
-                chunkTracks.forEachIndexed { inChunkIndex, track ->
-                    val globalIndex = chunkIndex * 5 + inChunkIndex
-                    TrackListItem(
-                        track = track,
-                        onClick = {
-                            if (!isOnline) {
-                                Toast.makeText(context, context.getString(R.string.common_no_connection), Toast.LENGTH_SHORT).show()
-                                return@TrackListItem
-                            }
-                            if (playerController != null) {
-                                playerController.playQueue(tracks, globalIndex, false)
-                                onExpandPlayer()
-                            }
-                        },
-                        onMoreClick = { onTrackMore(track) }
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -317,8 +395,17 @@ fun AlbumDetailScreen(
                 val loaded = detail
                 if (loaded != null) {
                     val header = loaded.header
+                    val albumArtist = header.artist.ifBlank { loaded.tracks.firstOrNull()?.artist ?: "" }
+                    val dataSaver by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
+                    val albumCanvasUrls = if (!dataSaver) {
+                        rememberAlbumCanvasUrls(
+                            albumKey = browseId,
+                            albumTitle = header.title,
+                            artist = albumArtist
+                        )
+                    } else null
                     val subtitle = listOfNotNull(
-                        header.artist.takeIf { it.isNotBlank() },
+                        albumArtist.takeIf { it.isNotBlank() },
                         header.year,
                         header.trackCount?.let { pluralStringResource(R.plurals.songs_count, it, it) }
                     ).joinToString(" • ")
@@ -330,12 +417,13 @@ fun AlbumDetailScreen(
                             BrowseDetailHeader(
                                 title = header.title,
                                 subtitle = subtitle,
-                                artworkUrl = header.thumbnails.firstOrNull(),
+                                artworkUrl = header.thumbnails.lastOrNull(),
                                 circular = false,
                                 tracks = loaded.tracks,
                                 playerController = playerController,
                                 isOnline = isOnline,
-                                onExpandPlayer = onExpandPlayer
+                                onExpandPlayer = onExpandPlayer,
+                                canvasUrls = albumCanvasUrls
                             )
                         }
                         browseDetailTrackList(
@@ -352,89 +440,7 @@ fun AlbumDetailScreen(
     }
 }
 
-@Composable
-private fun ArtistHeroHeader(
-    title: String,
-    subtitle: String,
-    artworkUrl: String?,
-    tracks: List<MediaTrack>,
-    playerController: PlayerController?,
-    isOnline: Boolean,
-    onExpandPlayer: () -> Unit
-) {
-    val context = LocalContext.current
-    val entrance = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        launch { entrance.animateTo(1f, M3MotionTokens.expressiveDefault()) }
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(340.dp)
-            .graphicsLayer { alpha = entrance.value }
-    ) {
-        AsyncImage(
-            model = rememberHiResImageModel(artworkUrl),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
-                            0.35f to Color.Transparent,
-                            0.65f to Color.Transparent,
-                            1.0f to MaterialTheme.colorScheme.background
-                        )
-                    )
-                )
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            FilledTonalButton(
-                onClick = { playDetailAll(context, playerController, tracks, isOnline, onExpandPlayer) },
-                enabled = tracks.isNotEmpty(),
-                shape = CircleShape
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.common_play))
-            }
-        }
-    }
-}
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArtistDetailScreen(
     browseId: String,
@@ -446,19 +452,20 @@ fun ArtistDetailScreen(
     onBack: () -> Unit,
     onAlbumClick: (MusicAlbumItem) -> Unit,
     onTrackMore: (MediaTrack) -> Unit,
-    onInvalid: () -> Unit
+    onInvalid: () -> Unit,
+    onOpenChannel: ((String, String?, String?, String?) -> Unit)? = null
 ) {
-    val innerTube = remember { TSukiInnerTubeClient.getInstance() }
-    var detail by remember(browseId) { mutableStateOf<ArtistDetail?>(null) }
-    var isLoading by remember(browseId) { mutableStateOf(true) }
+    val viewModel: ArtistViewModel = viewModel(key = "artist_$browseId")
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val effectiveOnline = isOnline && !uiState.isOffline
+
     BackHandler(onBack = onBack)
     LaunchedEffect(browseId) {
-        isLoading = true
-        val loaded = withContext(Dispatchers.IO) { innerTube.fetchArtistContent(browseId, visitorData, cookie) }
-        detail = loaded
-        isLoading = false
-        if (loaded == null) onInvalid()
+        viewModel.setArtistId(browseId)
     }
+
     val listState = rememberLazyListState()
     val barThresholdPx = with(LocalDensity.current) { 270.dp.roundToPx() }
     val showBar by remember(barThresholdPx) {
@@ -469,59 +476,178 @@ fun ArtistDetailScreen(
         animationSpec = M3MotionTokens.effectsDefault(),
         label = "artistBar"
     )
-    val barTitle = detail?.name ?: ""
+    val barTitle = uiState.artist?.name.orEmpty()
+
     Box(modifier = Modifier.fillMaxSize()) {
-        when {
-            isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            }
-            detail != null -> {
-                val loaded = detail
-                if (loaded != null) {
+        PullToRefreshBox(
+            isRefreshing = uiState.isRefreshing,
+            onRefresh = { viewModel.refresh() },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val loaded = uiState.artist
+            when {
+                uiState.isLoading && loaded == null -> {
+                    ArtistLoadingSkeleton()
+                }
+                loaded != null -> {
+                    val discographyGroups = remember(loaded.releases) {
+                        buildArtistDiscographyGroups(loaded.releases)
+                    }
+                    val songsHeaderTitle = loaded.topSongsSectionTitle
+                        ?.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.artist_section_songs)
+
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(bottom = 120.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        item(key = "artist_header") {
-                            ArtistHeroHeader(
-                                title = loaded.name,
-                                subtitle = pluralStringResource(
-                                    R.plurals.songs_count,
-                                    loaded.topSongs.size,
-                                    loaded.topSongs.size
-                                ),
-                                artworkUrl = loaded.avatarUrl,
-                                tracks = loaded.topSongs,
-                                playerController = playerController,
-                                isOnline = isOnline,
-                                onExpandPlayer = onExpandPlayer
-                            )
-                        }
-                        item(key = "artist_songs_title") {
-                            TypedSearchSectionTitle(MusicSearchFilter.SONGS.label)
-                        }
-                        item(key = "artist_songs_carousel") {
-                            ArtistTopSongsCarousel(
-                                tracks = loaded.topSongs,
-                                playerController = playerController,
-                                isOnline = isOnline,
-                                onExpandPlayer = onExpandPlayer,
-                                onTrackMore = onTrackMore
-                            )
-                        }
-                        if (loaded.albums.isNotEmpty()) {
-                            item(key = "artist_albums") {
-                                Column {
-                                    TypedSearchSectionTitle(MusicSearchFilter.ALBUMS.label)
-                                    AlbumSearchRow(
-                                        albums = loaded.albums,
-                                        onAlbumClick = onAlbumClick
+                        item(key = "artist_hero") {
+                            ArtistHero(
+                                artist = loaded,
+                                isOnline = effectiveOnline,
+                                scrollOffsetPx = {
+                                    if (listState.firstVisibleItemIndex == 0) {
+                                        listState.firstVisibleItemScrollOffset
+                                    } else {
+                                        Int.MAX_VALUE
+                                    }
+                                },
+                                onPlay = {
+                                    playDetailAll(
+                                        context = context,
+                                        playerController = playerController,
+                                        tracks = loaded.topSongs,
+                                        isOnline = effectiveOnline,
+                                        onExpandPlayer = onExpandPlayer,
+                                        queueTitle = loaded.name
                                     )
+                                },
+                                onShuffle = {
+                                    if (loaded.topSongs.isEmpty()) return@ArtistHero
+                                    if (!effectiveOnline) {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.common_no_connection),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        return@ArtistHero
+                                    }
+                                    val shuffled = loaded.topSongs.shuffled()
+                                    if (playerController != null) {
+                                        playerController.playQueue(shuffled, 0, false, queueTitle = loaded.name)
+                                        onExpandPlayer()
+                                    }
+                                },
+                                onRadio = {
+                                    if (loaded.topSongs.isEmpty()) return@ArtistHero
+                                    if (!effectiveOnline) {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.common_no_connection),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        return@ArtistHero
+                                    }
+                                    scope.launch {
+                                        val radioId = loaded.radioPlaylistId
+                                        val radioTracks = if (!radioId.isNullOrBlank()) {
+                                            viewModel.fetchRadioPlaylistTracks(radioId)
+                                        } else {
+                                            emptyList()
+                                        }
+                                        if (playerController != null) {
+                                            if (radioTracks.isNotEmpty()) {
+                                                playerController.playQueue(
+                                                    tracks = radioTracks,
+                                                    startIndex = 0,
+                                                    playAsVideo = false,
+                                                    isRadio = true,
+                                                    queueTitle = loaded.name
+                                                )
+                                            } else {
+                                                playerController.playWithRadio(loaded.topSongs.first(), false)
+                                            }
+                                            onExpandPlayer()
+                                        }
+                                    }
+                                },
+                                onOpenChannel = {
+                                    val cid = loaded.channelId ?: return@ArtistHero
+                                    if (onOpenChannel != null) {
+                                        onOpenChannel(cid, loaded.name, loaded.subscriberText, loaded.avatarUrl)
+                                    } else {
+                                        runCatching {
+                                            val intent = Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://music.youtube.com/channel/$cid")
+                                            )
+                                            context.startActivity(intent)
+                                        }
+                                    }
                                 }
+                            )
+                        }
+                        if (loaded.topSongs.isNotEmpty()) {
+                            item(key = "artist_songs_header") {
+                                ArtistSectionHeader(
+                                    title = songsHeaderTitle,
+                                    itemCount = loaded.topSongs.size
+                                )
+                            }
+                            itemsIndexed(
+                                items = loaded.topSongs,
+                                key = { index, track -> "artist_song_${track.videoId ?: track.id}_$index" }
+                            ) { index, track ->
+                                TrackListItem(
+                                    track = track,
+                                    onClick = {
+                                        if (!effectiveOnline) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.common_no_connection),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            return@TrackListItem
+                                        }
+                                        if (playerController != null) {
+                                            playerController.playQueue(
+                                                tracks = loaded.topSongs,
+                                                startIndex = index,
+                                                playAsVideo = false,
+                                                queueTitle = loaded.name
+                                            )
+                                            onExpandPlayer()
+                                        }
+                                    },
+                                    onMoreClick = { onTrackMore(track) }
+                                )
+                            }
+                        }
+                        discographyGroups.forEach { group ->
+                            item(key = group.key) {
+                                ArtistDiscographySection(
+                                    group = group,
+                                    onAlbumClick = onAlbumClick
+                                )
                             }
                         }
                     }
+                }
+                uiState.error == ArtistError.EMPTY -> {
+                    ArtistEmptyState(onRetry = { viewModel.retry() })
+                }
+                !effectiveOnline && uiState.error == ArtistError.NETWORK -> {
+                    ArtistOfflineState(onRetry = { viewModel.retry() })
+                }
+                uiState.isOffline && uiState.error == null -> {
+                    ArtistOfflineState(onRetry = { viewModel.retry() })
+                }
+                uiState.error != null -> {
+                    ArtistErrorState(onRetry = { viewModel.retry() })
+                }
+                else -> {
+                    ArtistEmptyState(onRetry = { viewModel.retry() })
                 }
             }
         }
@@ -531,11 +657,11 @@ fun ArtistDetailScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .statusBarsPadding()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .statusBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
