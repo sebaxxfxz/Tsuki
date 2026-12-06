@@ -234,39 +234,31 @@ fun OnboardingScreen(
                                 )
                             }
                         }
-                        DropdownMenu(
-                            expanded = showLanguageMenu,
-                            onDismissRequest = { showLanguageMenu = false }
-                        ) {
+                        if (showLanguageMenu) {
                             val options = listOf(
                                 "" to stringResource(R.string.lang_app_system),
                                 AppLocale.SPANISH to stringResource(R.string.lang_app_spanish),
                                 AppLocale.ENGLISH to stringResource(R.string.lang_app_english)
                             )
-                            options.forEach { (tag, label) ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = label,
-                                            fontWeight = if (appLocale == tag) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (appLocale == tag) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                        )
-                                    },
-                                    onClick = {
-                                        showLanguageMenu = false
-                                        if (tag != appLocale) {
-                                            appLocale = tag
-                                            scope.launch {
-                                                prefs.setAppLocale(tag)
-                                                (context as? android.app.Activity)?.let { AppLocale.applyAndRecreate(it, tag) }
+                            com.example.tsuki.ui.components.TsukiSelectSheet(
+                                title = stringResource(R.string.lang_app_title),
+                                options = options.map { (tag, label) ->
+                                    com.example.tsuki.ui.components.TsukiSelectOption(
+                                        label = label,
+                                        selected = appLocale == tag,
+                                        onClick = {
+                                            if (tag != appLocale) {
+                                                appLocale = tag
+                                                scope.launch {
+                                                    prefs.setAppLocale(tag)
+                                                    (context as? android.app.Activity)?.let { AppLocale.applyAndRecreate(it, tag) }
+                                                }
                                             }
                                         }
-                                    },
-                                    leadingIcon = if (appLocale == tag) {
-                                        { Icon(MIcons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
-                                    } else null
-                                )
-                            }
+                                    )
+                                },
+                                onDismiss = { showLanguageMenu = false }
+                            )
                         }
                     }
                 },
@@ -689,7 +681,7 @@ private fun ChannelsStep(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AsyncImage(
-                        model       = result.thumbnailUrl,
+                        model       = com.example.tsuki.ui.components.rememberAvatarImageModel(result.thumbnailUrl),
                         contentDescription = null,
                         modifier    = Modifier.size(44.dp).clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceVariant),

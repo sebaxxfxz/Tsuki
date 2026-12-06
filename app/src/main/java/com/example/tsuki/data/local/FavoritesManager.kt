@@ -17,10 +17,15 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class FavoritesDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
-            CREATE TABLE $TABLE_FAVORITES (
+            CREATE TABLE IF NOT EXISTS $TABLE_FAVORITES (
                 video_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
                 artist TEXT NOT NULL,
@@ -46,7 +51,6 @@ class FavoritesDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
             false
         }
         if (!migrated) {
-            db.execSQL("DROP TABLE IF EXISTS $TABLE_FAVORITES")
             onCreate(db)
         }
     }
@@ -127,6 +131,9 @@ class FavoritesManager private constructor(context: Context) {
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
+            }
+            if (clearExisting) {
+                checkpointAndVacuum()
             }
             _favoritesVersion.value = System.currentTimeMillis()
         } catch (e: Exception) {
@@ -242,6 +249,14 @@ class FavoritesManager private constructor(context: Context) {
             e.printStackTrace()
         }
         list
+    }
+
+    suspend fun checkpointAndVacuum() = withContext(Dispatchers.IO) {
+        runCatching {
+            val db = dbHelper.writableDatabase
+            db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() }
+            db.execSQL("VACUUM")
+        }
     }
 
     companion object {

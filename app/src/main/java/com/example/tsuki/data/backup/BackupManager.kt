@@ -1,123 +1,174 @@
 package com.example.tsuki.data.backup
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.LocalPlaylistManager
-import com.example.tsuki.data.local.RecognitionEntry
+import com.example.tsuki.data.local.LyricsDatabase
 import com.example.tsuki.data.local.RecognitionHistoryManager
+import com.example.tsuki.data.local.SearchHistoryStore
+import com.example.tsuki.data.local.TSukiChannelSubscription
+import com.example.tsuki.data.local.TSukiSubscriptionRepository
 import com.example.tsuki.data.local.TrackTagsManager
-import com.example.tsuki.data.local.WatchHistoryEntry
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.domain.model.MediaTrack
-import com.example.tsuki.domain.model.MediaType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
-
-enum class MergeMode { MERGE }
-
-data class ImportSummary(
-    val playlistsImported: Int,
-    val tracksImported: Int,
-    val favoritesImported: Int,
-    val watchHistoryImported: Int,
-    val recognitionsImported: Int,
-    val tagsImported: Int = 0
-)
+import java.io.File
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 object BackupManager {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private const val MAX_ZIP_ENTRIES = 64
+    private const val MAX_ZIP_BYTES = 512L * 1024L * 1024L
 
-    suspend fun exportAll(context: Context, uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+    fun filterBundle(
+        bundle: BackupBundle,
+        options: BackupExportOptions
+    ): BackupBundle = bundle.copy(
+        playlists = if (options.playlists) bundle.playlists else emptyList(),
+        favorites = if (options.favorites) bundle.favorites else emptyList(),
+        watchHistory = if (options.history) bundle.watchHistory else emptyList(),
+        playEvents = if (options.history) bundle.playEvents else emptyList(),
+        lyrics = if (options.lyrics) bundle.lyrics else emptyList(),
+        trackTags = if (options.tags) bundle.trackTags else emptyList(),
+        recognitions = if (options.recognitions) bundle.recognitions else emptyList(),
+        searchHistory = if (options.searchHistory) bundle.searchHistory else emptyList(),
+        subscriptions = if (options.subscriptions) bundle.subscriptions else emptyList(),
+        settings = if (options.settings || options.credentials) bundle.settings else null
+    )
+
+    fun writeTsukiZip(bundle: BackupBundle, outputStream: OutputStream) {
+        val jsonText = UniversalBackupCodec.encodeTsukiJson(bundle)
+        ZipOutputStream(outputStream.buffered()).use { zos ->
+            zos.putNextEntry(ZipEntry("tsuki_backup.json"))
+            zos.write(jsonText.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+    }
+
+    suspend fun exportAll(
+        context: Context,
+        uri: Uri,
+        format: BackupExportFormat = BackupExportFormat.TSUKI_JSON,
+        options: BackupExportOptions = BackupExportOptions()
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val playlistManager = LocalPlaylistManager.getInstance(context)
-            val favoritesManager = FavoritesManager.getInstance(context)
-            val watchManager = WatchHistoryManager.getInstance(context)
-            val recognitionManager = RecognitionHistoryManager.getInstance(context)
-            val tagsManager = TrackTagsManager.getInstance(context)
-
-            val playlists = playlistManager.getAllPlaylists()
-            val favorites = favoritesManager.getFavoriteTracks()
-            val history = watchManager.getAllHistory()
-            val recognitions = recognitionManager.getAllEntries()
-            val trackTags = tagsManager.getAllTags()
-
-            val root = buildJsonObject {
-                put("version", 1)
-                put("exportedAt", System.currentTimeMillis())
-                put("playlists", buildJsonArray {
-                    playlists.forEach { playlist ->
-                        add(buildJsonObject {
-                            put("name", playlist.name)
-                            put("tracks", buildJsonArray {
-                                playlist.tracks.forEach { add(trackJson(it)) }
-                            })
-                        })
+            val bundle = collectBundle(context, options)
+            when (format) {
+                BackupExportFormat.TSUKI_JSON -> {
+                    val text = UniversalBackupCodec.encodeTsukiJson(bundle)
+                    val output = context.contentResolver.openOutputStream(uri, "wt")
+                        ?: error("No se pudo abrir el archivo de destino")
+                    output.use { stream ->
+                        stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                            writer.write(text)
+                            writer.flush()
+                        }
                     }
-                })
-                put("favorites", buildJsonArray {
-                    favorites.forEach { add(trackJson(it)) }
-                })
-                put("watchHistory", buildJsonArray {
-                    history.forEach { entry ->
-                        add(buildJsonObject {
-                            put("videoId", entry.videoId)
-                            put("title", entry.title)
-                            put("artist", entry.artist)
-                            put("thumbnailUrl", entry.artworkUrl ?: "")
-                            put("isVideo", entry.isVideoItem)
-                            put("playCount", entry.playCount)
-                            put("lastPlayedAt", entry.lastPlayedTimestamp)
-                            put("watchDurationMs", entry.watchDurationMs)
-                        })
+                }
+                BackupExportFormat.TSUKI_UNIVERSAL_ZIP -> {
+                    val output = context.contentResolver.openOutputStream(uri, "wt")
+                        ?: error("No se pudo abrir el archivo de destino")
+                    output.use { rawOut ->
+                        writeTsukiZip(bundle, rawOut)
                     }
-                })
-                put("recognitionHistory", buildJsonArray {
-                    recognitions.forEach { entry ->
-                        add(buildJsonObject {
-                            put("title", entry.title)
-                            put("artist", entry.artist)
-                            put("album", entry.album ?: "")
-                            put("coverUrl", entry.coverUrl ?: "")
-                            put("shazamUrl", entry.shazamUrl ?: "")
-                            put("createdAt", entry.createdAt)
-                        })
-                    }
-                })
-                put("trackTags", buildJsonArray {
-                    trackTags.forEach { entry ->
-                        add(buildJsonObject {
-                            put("videoId", entry.videoId)
-                            put("title", entry.title)
-                            put("artist", entry.artist)
-                            put("mood", entry.mood)
-                            put("updatedAt", entry.updated)
-                        })
-                    }
-                })
-            }
-
-            val output = context.contentResolver.openOutputStream(uri, "wt")
-                ?: error("No se pudo abrir el archivo de destino")
-            output.use { stream ->
-                stream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                    writer.write(json.encodeToString(JsonElement.serializer(), root))
-                    writer.flush()
                 }
             }
         }
+    }
+
+    private suspend fun collectBundle(
+        context: Context,
+        options: BackupExportOptions = BackupExportOptions()
+    ): BackupBundle {
+        val playlists = if (options.playlists) {
+            LocalPlaylistManager.getInstance(context).getAllPlaylists().map { BackupPlaylist(it.name, it.tracks) }
+        } else {
+            emptyList()
+        }
+        val favorites = if (options.favorites) {
+            FavoritesManager.getInstance(context).getFavoriteTracks()
+        } else {
+            emptyList()
+        }
+        val history = if (options.history) {
+            WatchHistoryManager.getInstance(context).getAllHistory()
+        } else {
+            emptyList()
+        }
+        val playEvents = if (options.history) {
+            WatchHistoryManager.getInstance(context).getAllPlayEvents()
+        } else {
+            emptyList()
+        }
+        val lyrics = if (options.lyrics) {
+            runCatching {
+                LyricsDatabase.getInstance(context).getAllCachedLyrics().map { rec ->
+                    BackupLyricsEntry(
+                        videoId = rec.videoId,
+                        title = rec.title,
+                        artist = rec.artist,
+                        lyricsRaw = rec.lyricsRaw,
+                        source = rec.source,
+                        offsetMs = rec.offsetMs
+                    )
+                }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val trackTags = if (options.tags) {
+            TrackTagsManager.getInstance(context).getAllTags()
+        } else {
+            emptyList()
+        }
+        val recognitions = if (options.recognitions) {
+            RecognitionHistoryManager.getInstance(context).getAllEntries()
+        } else {
+            emptyList()
+        }
+        val searchHistory = if (options.searchHistory) {
+            runCatching { SearchHistoryStore(context).history.first() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val subscriptions = if (options.subscriptions) {
+            runCatching { TSukiSubscriptionRepository.getInstance(context).getAllSubscriptions().first() }
+                .getOrDefault(emptyList())
+                .map { BackupSubscription(it.channelId, it.channelName, it.channelThumbnail) }
+        } else {
+            emptyList()
+        }
+        val settings = if (options.settings || options.credentials) {
+            DataStoreBackupHelper.exportSettings(
+                context = context,
+                includeSensitive = options.credentials,
+                includeGeneralSettings = options.settings
+            )
+        } else {
+            null
+        }
+
+        return BackupBundle(
+            sourceFormat = BackupSourceFormat.TSUKI_ZIP,
+            exportedAt = System.currentTimeMillis(),
+            playlists = playlists,
+            favorites = favorites,
+            watchHistory = history,
+            playEvents = playEvents,
+            recognitions = recognitions,
+            trackTags = trackTags,
+            lyrics = lyrics,
+            searchHistory = searchHistory,
+            subscriptions = subscriptions,
+            settings = settings
+        )
     }
 
     suspend fun importAll(
@@ -126,172 +177,292 @@ object BackupManager {
         mode: MergeMode = MergeMode.MERGE
     ): Result<ImportSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val text = context.contentResolver.openInputStream(uri)?.use { input ->
-                input.bufferedReader(Charsets.UTF_8).readText()
-            } ?: error("No se pudo abrir el archivo de origen")
-            val root = runCatching { json.parseToJsonElement(text) }.getOrNull()
-                ?.let { it as? JsonObject }
-                ?: error("El archivo no contiene un backup válido")
-
-            val playlistManager = LocalPlaylistManager.getInstance(context)
-            val favoritesManager = FavoritesManager.getInstance(context)
-            val watchManager = WatchHistoryManager.getInstance(context)
-            val recognitionManager = RecognitionHistoryManager.getInstance(context)
-            val tagsManager = TrackTagsManager.getInstance(context)
-
-            var playlistsImported = 0
-            var tracksImported = 0
-            val existingNames = playlistManager.getPlaylistSummaries().map { it.name }.toMutableSet()
-            root.jsonArray("playlists").forEach { element ->
-                val obj = element as? JsonObject ?: return@forEach
-                val baseName = obj.optString("name")?.takeIf { it.isNotBlank() } ?: return@forEach
-                val tracks = obj.jsonArray("tracks").mapNotNull { trackJson(it as? JsonObject) }
-                var candidate = baseName
-                var suffix = 1
-                while (candidate in existingNames) {
-                    candidate = "$baseName (importada${if (suffix > 1) " $suffix" else ""})"
-                    suffix++
+            val tmpDir = File(context.cacheDir, "backup_import_${System.currentTimeMillis()}").apply { mkdirs() }
+            try {
+                val inputFile = File(tmpDir, "incoming.bin")
+                val inputStream = context.contentResolver.openInputStream(uri)
+                    ?: error("No se pudo abrir el archivo de origen")
+                inputStream.use { inp ->
+                    inputFile.outputStream().use { out -> inp.copyTo(out) }
                 }
-                playlistManager.createPlaylist(candidate, tracks)
-                existingNames.add(candidate)
-                playlistsImported++
-                tracksImported += tracks.size
-            }
 
-            var favoritesImported = 0
-            val favoritesToAdd = mutableListOf<MediaTrack>()
-            root.jsonArray("favorites").forEach { element ->
-                val track = trackJson(element as? JsonObject) ?: return@forEach
-                val key = track.videoId ?: track.id
-                if (!favoritesManager.isFavorite(key)) {
-                    favoritesToAdd.add(track)
+                val header = ByteArray(16)
+                val headerRead = inputFile.inputStream().use { it.read(header) }
+                val headSlice = if (headerRead > 0) header.copyOf(headerRead) else ByteArray(0)
+
+                val bundle = when {
+                    UniversalBackupCodec.isZipMagic(headSlice) -> parseZipBackup(tmpDir, inputFile)
+                    UniversalBackupCodec.isSqliteMagic(headSlice) -> parseSqliteFile(inputFile, emptySet())
+                    else -> {
+                        val text = inputFile.readText(Charsets.UTF_8)
+                        UniversalBackupCodec.parseJson(text) ?: error("El archivo no contiene un backup válido")
+                    }
                 }
-            }
-            if (favoritesToAdd.isNotEmpty()) {
-                favoritesManager.addFavorites(favoritesToAdd)
-                favoritesImported = favoritesToAdd.size
-            }
 
-            var watchImported = 0
-            root.jsonArray("watchHistory").forEach { element ->
-                val obj = element as? JsonObject ?: return@forEach
-                val videoId = obj.optString("videoId")?.takeIf { it.isNotBlank() } ?: return@forEach
-                val entry = WatchHistoryEntry(
-                    videoId = videoId,
-                    title = obj.optString("title") ?: "Desconocido",
-                    artist = obj.optString("artist") ?: "Desconocido",
-                    artworkUrl = obj.optString("thumbnailUrl")?.takeIf { it.isNotBlank() },
-                    isVideoItem = obj.optBoolean("isVideo"),
-                    playCount = (obj.optLong("playCount") ?: 1L).toInt().coerceAtLeast(1),
-                    lastPlayedTimestamp = obj.optLong("lastPlayedAt") ?: System.currentTimeMillis(),
-                    watchDurationMs = obj.optLong("watchDurationMs") ?: 0L
-                )
-                watchManager.insertEntry(entry)
-                watchImported++
-            }
+                val summary = applyBundle(context, bundle)
+                val totalImported = summary.playlistsImported +
+                    summary.tracksImported +
+                    summary.favoritesImported +
+                    summary.watchHistoryImported +
+                    summary.playEventsImported +
+                    summary.recognitionsImported +
+                    summary.tagsImported +
+                    summary.lyricsImported +
+                    summary.subscriptionsImported +
+                    summary.searchHistoryImported +
+                    if (summary.settingsImported) 1 else 0
 
-            var recognitionsImported = 0
-            val seenRecognitions = recognitionManager.getAllEntries()
-                .map { recognitionKey(it.title, it.artist) }
-                .toMutableSet()
-            root.jsonArray("recognitionHistory").forEach { element ->
-                val obj = element as? JsonObject ?: return@forEach
-                val title = obj.optString("title")?.takeIf { it.isNotBlank() } ?: return@forEach
-                val artist = obj.optString("artist") ?: ""
-                val key = recognitionKey(title, artist)
-                if (key in seenRecognitions) return@forEach
-                recognitionManager.add(
-                    RecognitionEntry(
-                        title = title,
-                        artist = artist,
-                        album = obj.optString("album")?.takeIf { it.isNotBlank() },
-                        coverUrl = obj.optString("coverUrl")?.takeIf { it.isNotBlank() },
-                        shazamUrl = obj.optString("shazamUrl")?.takeIf { it.isNotBlank() },
-                        createdAt = obj.optLong("createdAt") ?: System.currentTimeMillis()
-                    )
-                )
-                seenRecognitions.add(key)
-                recognitionsImported++
-            }
+                val isEmptyBundle = bundle.playlists.isEmpty() &&
+                    bundle.favorites.isEmpty() &&
+                    bundle.watchHistory.isEmpty() &&
+                    bundle.playEvents.isEmpty() &&
+                    bundle.lyrics.isEmpty() &&
+                    bundle.trackTags.isEmpty() &&
+                    bundle.recognitions.isEmpty() &&
+                    bundle.searchHistory.isEmpty() &&
+                    bundle.subscriptions.isEmpty() &&
+                    bundle.settings == null
 
-            var tagsImported = 0
-            val existingTags = tagsManager.getAllTags().associate { it.videoId to it.mood }
-            root.jsonArray("trackTags").forEach { element ->
-                val obj = element as? JsonObject ?: return@forEach
-                val videoId = obj.optString("videoId")?.takeIf { it.isNotBlank() } ?: return@forEach
-                val mood = obj.optString("mood")?.takeIf { it.isNotBlank() } ?: return@forEach
-                if (existingTags[videoId] == mood) return@forEach
-                tagsManager.setMood(
-                    videoId = videoId,
-                    title = obj.optString("title") ?: "",
-                    artist = obj.optString("artist") ?: "",
-                    mood = mood
-                )
-                tagsImported++
+                if (totalImported == 0 && isEmptyBundle) {
+                    error("El backup no contenía datos reconocibles")
+                }
+                summary
+            } finally {
+                tmpDir.deleteRecursively()
             }
-
-            if (playlistsImported == 0 && tracksImported == 0 && favoritesImported == 0 &&
-                watchImported == 0 && recognitionsImported == 0 && tagsImported == 0
-            ) {
-                error("El backup no contenía datos reconocibles")
-            }
-
-            ImportSummary(
-                playlistsImported = playlistsImported,
-                tracksImported = tracksImported,
-                favoritesImported = favoritesImported,
-                watchHistoryImported = watchImported,
-                recognitionsImported = recognitionsImported,
-                tagsImported = tagsImported
-            )
         }
     }
 
-    private fun trackJson(track: MediaTrack): JsonObject = buildJsonObject {
-        put("videoId", track.videoId ?: track.id)
-        put("title", track.title)
-        put("artist", track.artist)
-        put("thumbnailUrl", track.artworkUrl ?: "")
-        put("durationMs", track.durationMs)
+    private fun parseZipBackup(tmpDir: File, zipFile: File): BackupBundle {
+        val extractDir = File(tmpDir, "unzipped").apply { mkdirs() }
+        val entryNames = LinkedHashSet<String>()
+        var totalBytes = 0L
+        var entryCount = 0
+
+        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                entryCount++
+                if (entryCount > MAX_ZIP_ENTRIES) error("El archivo ZIP excede el límite de entradas")
+                val name = entry.name
+                if (!UniversalBackupCodec.validateZipEntryPath(name)) {
+                    error("Entrada ZIP inválida: $name")
+                }
+                if (!entry.isDirectory) {
+                    val baseName = name.substringAfterLast('/').substringAfterLast('\\')
+                    if (baseName.isNotBlank()) {
+                        entryNames.add(baseName)
+                        val target = File(extractDir, baseName)
+                        val buf = ByteArray(16 * 1024)
+                        target.outputStream().use { out ->
+                            while (true) {
+                                val read = zis.read(buf)
+                                if (read <= 0) break
+                                totalBytes += read
+                                if (totalBytes > MAX_ZIP_BYTES) error("El archivo ZIP excede el tamaño máximo permitido")
+                                out.write(buf, 0, read)
+                            }
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        val tsukiJson = File(extractDir, "tsuki_backup.json")
+        if (tsukiJson.exists()) {
+            UniversalBackupCodec.parseJson(tsukiJson.readText(Charsets.UTF_8))?.let { parsed ->
+                return parsed.copy(sourceFormat = BackupSourceFormat.TSUKI_ZIP)
+            }
+        }
+
+        val files = extractDir.listFiles()?.toList().orEmpty()
+        val sqliteCandidate = files.firstOrNull { it.name.equals("song.db", ignoreCase = true) }
+            ?: files.firstOrNull { it.name.equals("Music Database", ignoreCase = true) }
+            ?: files.firstOrNull { it.name.lowercase().endsWith(".db") }
+            ?: files.firstOrNull { f ->
+                val h = ByteArray(16)
+                val n = runCatching { f.inputStream().use { it.read(h) } }.getOrDefault(0)
+                n >= 16 && UniversalBackupCodec.isSqliteMagic(h)
+            }
+
+        if (sqliteCandidate != null) {
+            return parseSqliteFile(sqliteCandidate, entryNames)
+        }
+
+        val jsonCandidate = files.firstOrNull { it.name.lowercase().endsWith(".json") && !it.name.equals("backup.json", ignoreCase = true) }
+        if (jsonCandidate != null) {
+            UniversalBackupCodec.parseJson(jsonCandidate.readText(Charsets.UTF_8))?.let { return it }
+        }
+
+        error("No se encontró una base de datos ni JSON compatible dentro del archivo")
     }
 
-    private fun trackJson(obj: JsonObject?): MediaTrack? {
-        if (obj == null) return null
-        val videoId = obj.optString("videoId") ?: obj.optString("id") ?: return null
-        if (videoId.isBlank()) return null
-        val isVideo = obj.optBoolean("isVideo")
-        return MediaTrack(
-            id = videoId,
-            title = obj.optString("title") ?: "Desconocido",
-            artist = obj.optString("artist") ?: "Desconocido",
-            artworkUrl = (obj.optString("thumbnailUrl") ?: obj.optString("artworkUrl"))?.takeIf { it.isNotBlank() },
-            durationMs = obj.optLong("durationMs") ?: 0L,
-            isVideoItem = isVideo,
-            mediaType = if (isVideo) MediaType.STREAM_VIDEO else MediaType.STREAM_AUDIO
+    private fun parseSqliteFile(dbFile: File, zipEntryNames: Set<String>): BackupBundle {
+        val db = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        return try {
+            ForeignSqliteBackupParser.parse(AndroidSqliteTableReader(db), zipEntryNames)
+        } finally {
+            runCatching { db.close() }
+        }
+    }
+
+    private suspend fun applyBundle(context: Context, bundle: BackupBundle): ImportSummary {
+        val playlistManager = LocalPlaylistManager.getInstance(context)
+        val favoritesManager = FavoritesManager.getInstance(context)
+        val watchManager = WatchHistoryManager.getInstance(context)
+        val recognitionManager = RecognitionHistoryManager.getInstance(context)
+        val tagsManager = TrackTagsManager.getInstance(context)
+        val lyricsDb = LyricsDatabase.getInstance(context)
+        val searchStore = SearchHistoryStore(context)
+        val subRepo = TSukiSubscriptionRepository.getInstance(context)
+
+        var playlistsImported = 0
+        var tracksImported = 0
+        val existingPlaylists = playlistManager.getAllPlaylists()
+        val existingNames = existingPlaylists.map { it.name }.toMutableSet()
+        val existingSignatures = existingPlaylists.associate { pl ->
+            pl.name.lowercase() to pl.tracks.map { it.videoId ?: it.id }
+        }
+
+        for (pl in bundle.playlists) {
+            val cleanName = pl.name.trim()
+            if (cleanName.isBlank()) continue
+            val incomingIds = pl.tracks.map { it.videoId ?: it.id }
+            val existingIds = existingSignatures[cleanName.lowercase()]
+            if (existingIds != null && existingIds == incomingIds) {
+                continue
+            }
+            var candidate = cleanName
+            var suffix = 1
+            while (candidate in existingNames) {
+                candidate = "$cleanName (importada${if (suffix > 1) " $suffix" else ""})"
+                suffix++
+            }
+            playlistManager.createPlaylist(candidate, pl.tracks)
+            existingNames.add(candidate)
+            playlistsImported++
+            tracksImported += pl.tracks.size
+        }
+
+        var favoritesImported = 0
+        val favoritesToAdd = mutableListOf<MediaTrack>()
+        for (track in bundle.favorites) {
+            val key = track.videoId ?: track.id
+            if (key.isNotBlank() && !favoritesManager.isFavorite(key)) {
+                favoritesToAdd.add(track)
+            }
+        }
+        if (favoritesToAdd.isNotEmpty()) {
+            favoritesManager.addFavorites(favoritesToAdd)
+            favoritesImported = favoritesToAdd.size
+        }
+
+        var watchImported = 0
+        for (entry in bundle.watchHistory) {
+            watchManager.insertEntry(entry)
+            watchImported++
+        }
+
+        var playEventsImported = 0
+        for (ev in bundle.playEvents.take(5000)) {
+            if (ev.playTimeMs > 0L) {
+                val inserted = watchManager.importPlayEventIfAbsent(
+                    videoId = ev.videoId,
+                    title = ev.title,
+                    artist = ev.artist,
+                    artworkUrl = ev.artworkUrl,
+                    playTimeMs = ev.playTimeMs,
+                    timestamp = ev.timestamp
+                )
+                if (inserted) playEventsImported++
+            }
+        }
+
+        var recognitionsImported = 0
+        val seenRecognitions = recognitionManager.getAllEntries()
+            .map { recognitionKey(it.title, it.artist) }
+            .toMutableSet()
+        for (entry in bundle.recognitions) {
+            val key = recognitionKey(entry.title, entry.artist)
+            if (key in seenRecognitions) continue
+            recognitionManager.add(entry)
+            seenRecognitions.add(key)
+            recognitionsImported++
+        }
+
+        var tagsImported = 0
+        val existingTags = tagsManager.getAllTags().associate { it.videoId to it.mood }
+        for (entry in bundle.trackTags) {
+            if (existingTags[entry.videoId] == entry.mood) continue
+            tagsManager.setMood(entry.videoId, entry.title, entry.artist, entry.mood)
+            tagsImported++
+        }
+
+        var lyricsImported = 0
+        for (l in bundle.lyrics) {
+            if (lyricsDb.getLyrics(l.videoId) == null) {
+                lyricsDb.saveLyrics(l.videoId, l.title, l.artist, l.lyricsRaw, l.source)
+                lyricsImported++
+            }
+            if (l.offsetMs != 0 && lyricsDb.getSyncOffset(l.videoId) == 0L) {
+                lyricsDb.saveSyncOffset(l.videoId, l.offsetMs.toLong())
+            }
+        }
+
+        var searchHistoryImported = 0
+        val existingQueries = runCatching { searchStore.history.first().toSet() }.getOrDefault(emptySet())
+        for (q in bundle.searchHistory.reversed()) {
+            if (q !in existingQueries) {
+                searchStore.add(q)
+                searchHistoryImported++
+            }
+        }
+
+        var subscriptionsImported = 0
+        if (bundle.subscriptions.isNotEmpty()) {
+            val existingSubs = subRepo.getAllIds()
+            val newSubs = bundle.subscriptions
+                .filter { it.channelId !in existingSubs }
+                .map { TSukiChannelSubscription(it.channelId, it.channelName, it.channelThumbnail.orEmpty()) }
+            if (newSubs.isNotEmpty()) {
+                subRepo.subscribeAll(newSubs)
+                subscriptionsImported = newSubs.size
+            }
+        }
+
+        var settingsImported = false
+        bundle.settings?.let { settingsObj ->
+            DataStoreBackupHelper.restoreSettings(context, settingsObj, includeSensitive = true)
+            settingsImported = true
+        }
+
+        return ImportSummary(
+            playlistsImported = playlistsImported,
+            tracksImported = tracksImported,
+            favoritesImported = favoritesImported,
+            watchHistoryImported = watchImported,
+            recognitionsImported = recognitionsImported,
+            tagsImported = tagsImported,
+            settingsImported = settingsImported,
+            sourceFormat = bundle.sourceFormat,
+            playEventsImported = playEventsImported,
+            lyricsImported = lyricsImported,
+            subscriptionsImported = subscriptionsImported,
+            searchHistoryImported = searchHistoryImported
         )
-    }
-
-    private fun JsonObject.jsonArray(key: String): JsonArray =
-        (this[key] as? JsonArray) ?: JsonArray(emptyList())
-
-    private fun JsonObject.optString(key: String): String? {
-        val primitive = this[key] as? JsonPrimitive ?: return null
-        if (primitive is JsonNull) return null
-        return primitive.content
-    }
-
-    private fun JsonObject.optLong(key: String): Long? {
-        val primitive = this[key] as? JsonPrimitive ?: return null
-        if (primitive is JsonNull) return null
-        return primitive.longOrNull
-    }
-
-    private fun JsonObject.optBoolean(key: String): Boolean {
-        val primitive = this[key] as? JsonPrimitive ?: return false
-        if (primitive is JsonNull) return false
-        return primitive.booleanOrNull ?: false
     }
 
     private fun recognitionKey(title: String, artist: String): String =
         "${title.trim()}|${artist.trim()}".lowercase()
+
+    fun restoreDatabaseSafely(
+        context: Context,
+        incomingDbFile: File,
+        targetDatabaseName: String,
+        maxSupportedVersion: Int? = null
+    ) {
+        PendingDatabaseRestore.restoreDatabase(context, incomingDbFile, targetDatabaseName, maxSupportedVersion)
+    }
 }

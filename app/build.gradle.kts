@@ -20,16 +20,26 @@ android {
         applicationId = "com.example.tsuki"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "3.0.0"
+        versionCode = 8
+        versionName = "4.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField(
-            "String",
-            "TOGETHER_BEARER_TOKEN",
-            "\"${localProps.getProperty("TOGETHER_BEARER_TOKEN") ?: System.getenv("TOGETHER_BEARER_TOKEN") ?: ""}\""
-        )
+        val discordAppId = (
+            localProps.getProperty("DISCORD_APPLICATION_ID")
+                ?: System.getenv("DISCORD_APPLICATION_ID")
+                ?: "1518210534070292541"
+            ).trim().ifBlank { "1518210534070292541" }
+        buildConfigField("String", "DISCORD_APPLICATION_ID", "\"$discordAppId\"")
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
     }
 
     signingConfigs {

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,10 +48,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -64,6 +69,7 @@ import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.playback.PlayerController
+import com.example.tsuki.playback.filterQueueEntries
 import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -78,12 +84,149 @@ fun ReorderableQueueList(
     playerController: PlayerController,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
-    isPlaying: Boolean = true
+    isPlaying: Boolean = true,
+    searchQuery: String = "",
+    translucentStyle: Boolean = false,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    verticalFade: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val lazyListState = rememberLazyListState()
+    val lazyListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (queueIndex - 1).coerceAtLeast(0)
+    )
+    val fadeModifier = if (verticalFade) {
+        Modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.05f to Color.Black,
+                        0.90f to Color.Black,
+                        1.0f to Color.Transparent
+                    ),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+    } else {
+        Modifier
+    }
+
+    val rowShape = remember { RoundedCornerShape(18.dp) }
+    val thumbShape = remember { RoundedCornerShape(12.dp) }
+
+    if (searchQuery.isNotBlank()) {
+        val filtered = remember(queue, searchQuery) { filterQueueEntries(queue, searchQuery) }
+        if (filtered.isEmpty()) {
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(160.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.player_queue_search_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            return
+        }
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 8.dp),
+            modifier = modifier
+                .fillMaxSize()
+                .then(fadeModifier)
+        ) {
+            itemsIndexed(filtered, key = { _, entry -> "qsearch_${entry.originalIndex}_${entry.track.id}" }) { _, entry ->
+                val isCurrent = entry.originalIndex == queueIndex
+                val item = entry.track
+                val containerColor = when {
+                    translucentStyle && isCurrent -> accentColor.copy(alpha = 0.22f)
+                    translucentStyle -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
+                    isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainer
+                }
+                val titleColor = if (translucentStyle || !isCurrent) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                }
+                val artistColor = if (translucentStyle || !isCurrent) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(rowShape)
+                        .background(containerColor)
+                        .then(
+                            if (translucentStyle && isCurrent) {
+                                Modifier.border(1.dp, accentColor.copy(alpha = 0.45f), rowShape)
+                            } else Modifier
+                        )
+                        .clickable { playerController.playQueueInternal(entry.originalIndex, 0L) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(thumbShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (item.artworkUrl != null) {
+                            AsyncImage(
+                                model = com.example.tsuki.ui.components.rememberListImageModel(item.artworkUrl),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = item.artist,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = artistColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isCurrent) {
+                        com.example.tsuki.ui.components.M3EqualizerLiveWave(
+                            isPlaying = isPlaying,
+                            color = titleColor,
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
 
 
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
@@ -106,14 +249,13 @@ fun ReorderableQueueList(
             }
         }
 
-    val rowShape = remember { RoundedCornerShape(18.dp) }
-    val thumbShape = remember { RoundedCornerShape(12.dp) }
-
         LazyColumn(
             state = lazyListState,
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(vertical = 2.dp),
-            modifier = modifier.fillMaxSize()
+            contentPadding = PaddingValues(vertical = 8.dp),
+            modifier = modifier
+                .fillMaxSize()
+                .then(fadeModifier)
         ) {
         itemsIndexed(queue, key = { index, _ -> itemKeys.getOrElse(index) { "${queue[index].id}_$index" } }, contentType = { _, _ -> "queue_row" }) { index, item ->
             val itemKey = itemKeys.getOrElse(index) { "${item.id}_$index" }
@@ -122,10 +264,23 @@ fun ReorderableQueueList(
                 val currentIndex by androidx.compose.runtime.rememberUpdatedState(index)
                 val containerColor =
                     when {
+                        translucentStyle && isCurrent -> accentColor.copy(alpha = 0.22f)
+                        translucentStyle && isDragging -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+                        translucentStyle -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
                         isCurrent -> MaterialTheme.colorScheme.primaryContainer
                         isDragging -> MaterialTheme.colorScheme.surfaceContainerHighest
                         else -> MaterialTheme.colorScheme.surfaceContainer
                     }
+                val rowTitleColor = if (translucentStyle || !isCurrent) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                }
+                val rowArtistColor = if (translucentStyle || !isCurrent) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                }
                 val dismissState = key(itemKey) { rememberSwipeToDismissBoxState() }
                 LaunchedEffect(dismissState.currentValue) {
                     if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart || dismissState.currentValue == SwipeToDismissBoxValue.StartToEnd) {
@@ -158,11 +313,12 @@ fun ReorderableQueueList(
                     enableDismissFromStartToEnd = false,
                     enableDismissFromEndToStart = true,
                     backgroundContent = {
-                        val revealDelete = dismissState.targetValue != SwipeToDismissBoxValue.Settled ||
+                        val revealDelete = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                            dismissState.targetValue != SwipeToDismissBoxValue.Settled ||
                             dismissState.currentValue != SwipeToDismissBoxValue.Settled
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .fillMaxSize()
                                 .clip(rowShape)
                                 .background(
                                     if (revealDelete) MaterialTheme.colorScheme.errorContainer
@@ -170,12 +326,14 @@ fun ReorderableQueueList(
                                 ),
                             contentAlignment = Alignment.CenterEnd
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = stringResource(R.string.common_delete),
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(horizontal = 24.dp)
-                            )
+                            if (revealDelete) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = stringResource(R.string.common_delete),
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 24.dp)
+                                )
+                            }
                         }
                     },
                     modifier = Modifier.animateItem()
@@ -189,6 +347,11 @@ fun ReorderableQueueList(
                                 clip = true
                             }
                             .background(containerColor)
+                            .then(
+                                if (translucentStyle && isCurrent) {
+                                    Modifier.border(1.dp, accentColor.copy(alpha = 0.45f), rowShape)
+                                } else Modifier
+                            )
                             .clickable { playerController.playQueueInternal(currentIndex, 0L) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -203,7 +366,7 @@ fun ReorderableQueueList(
                         ) {
                             if (item.artworkUrl != null) {
                                 AsyncImage(
-                                    model = item.artworkUrl,
+                                    model = com.example.tsuki.ui.components.rememberListImageModel(item.artworkUrl),
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -221,22 +384,14 @@ fun ReorderableQueueList(
                                 text = item.title,
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isCurrent) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
+                                color = rowTitleColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = item.artist,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (isCurrent) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                color = rowArtistColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -244,7 +399,7 @@ fun ReorderableQueueList(
                         if (isCurrent) {
                             com.example.tsuki.ui.components.M3EqualizerLiveWave(
                                 isPlaying = isPlaying,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = rowTitleColor,
                                 modifier = Modifier.padding(end = 4.dp)
                             )
                         }

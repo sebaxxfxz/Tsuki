@@ -13,22 +13,27 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -36,12 +41,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +60,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.R
 import com.example.tsuki.data.local.FavoritesManager
@@ -68,6 +71,7 @@ import com.example.tsuki.playback.PlayerController
 import com.example.tsuki.shazam.MusicRecognizer
 import com.example.tsuki.shazam.RecognitionOutcome
 import com.example.tsuki.ui.components.AddToPlaylistSheet
+import com.example.tsuki.ui.components.HomeRadialBackdrop
 import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.PermissionRationaleSheet
 import com.example.tsuki.ui.components.TagSongSheet
@@ -84,6 +88,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -104,8 +109,10 @@ fun RecognitionScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var phase by remember { mutableStateOf(RecognitionPhase.IDLE) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var level by remember { mutableFloatStateOf(0f) }
+    val progressFlow = remember { MutableStateFlow(0f) }
+    val levelFlow = remember { MutableStateFlow(0f) }
+    val progressState = progressFlow.collectAsStateWithLifecycle()
+    val levelState = levelFlow.collectAsStateWithLifecycle()
     var round by remember { mutableIntStateOf(1) }
     var outcome by remember { mutableStateOf<RecognitionOutcome?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -133,17 +140,22 @@ fun RecognitionScreen(
         errorText = null
         if (!extended) outcome = null
         phase = RecognitionPhase.LISTENING
-        progress = 0f
+        progressFlow.value = 0f
+        levelFlow.value = 0f
         listenJob = scope.launch {
             val res = MusicRecognizer.recognizeFromMic(
                 maxDurationMs = if (extended) 12000L else 8000L,
                 attempts = if (extended) 1 else 2,
                 onProgress = { p ->
-                    progress = p / 100f
-                    if (p >= 97 && phase == RecognitionPhase.LISTENING) phase = RecognitionPhase.PROCESSING
+                    progressFlow.value = p / 100f
+                    if (p >= 97) {
+                        scope.launch {
+                            if (phase == RecognitionPhase.LISTENING) phase = RecognitionPhase.PROCESSING
+                        }
+                    }
                 },
-                onLevel = { v -> level = v },
-                onAttempt = { n -> round = n }
+                onLevel = { v -> levelFlow.value = v },
+                onAttempt = { n -> scope.launch { round = n } }
             )
             res.fold(
                 onSuccess = { r ->
@@ -180,6 +192,8 @@ fun RecognitionScreen(
     fun cancel() {
         listenJob?.cancel()
         listenJob = null
+        levelFlow.value = 0f
+        progressFlow.value = 0f
         phase = RecognitionPhase.IDLE
     }
 
@@ -234,7 +248,7 @@ fun RecognitionScreen(
         var lowSince = 0L
         while (true) {
             delay(200)
-            if (level < LevelLowThreshold) {
+            if (levelFlow.value < LevelLowThreshold) {
                 if (lowSince == 0L) lowSince = System.currentTimeMillis()
                 else if (System.currentTimeMillis() - lowSince >= LowAudioHoldMs) showLowAudio = true
             } else {
@@ -270,13 +284,17 @@ fun RecognitionScreen(
         animationSpec = M3MotionTokens.effectsSlow(),
         label = "resultTint"
     )
-    val topBarColor by animateColorAsState(
-        targetValue = if (phase == RecognitionPhase.RESULT) Color.Transparent else MaterialTheme.colorScheme.background,
-        animationSpec = tween(320),
-        label = "topBarColor"
-    )
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        AnimatedVisibility(
+            visible = phase != RecognitionPhase.RESULT,
+            enter = fadeIn(tween(320)),
+            exit = fadeOut(tween(200)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            HomeRadialBackdrop()
+        }
+
         AnimatedVisibility(
             visible = phase == RecognitionPhase.RESULT,
             enter = fadeIn(tween(420)),
@@ -305,25 +323,43 @@ fun RecognitionScreen(
             modifier = modifier.fillMaxSize(),
             containerColor = Color.Transparent,
             topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            stringResource(R.string.rec_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    FilledTonalIconButton(
+                        onClick = onBack,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = topBarColor,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground
-                    )
-                )
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = stringResource(R.string.rec_kicker).uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 0.9.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = stringResource(R.string.rec_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
             },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
         ) { innerPadding ->
@@ -331,7 +367,7 @@ fun RecognitionScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(bottom = 32.dp),
+                contentPadding = PaddingValues(bottom = 128.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 item(key = "hero") {
@@ -346,8 +382,8 @@ fun RecognitionScreen(
                         ) {
                             RecognitionHero(
                                 phase = phase,
-                                level = level,
-                                progress = progress,
+                                levelState = levelState,
+                                progressState = progressState,
                                 round = round,
                                 showLowAudio = showLowAudio,
                                 onClick = { heroTap() }

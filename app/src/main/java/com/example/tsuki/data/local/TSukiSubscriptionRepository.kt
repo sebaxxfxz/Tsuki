@@ -91,6 +91,22 @@ class TSukiSubscriptionRepository private constructor(private val context: Conte
         return if (order.isEmpty()) emptySet() else order.split(",").toSet()
     }
 
+    suspend fun toggleSubscription(channel: TSukiChannelSubscription, subscribe: Boolean): Boolean {
+        if (subscribe) subscribe(channel) else unsubscribe(channel.channelId)
+        com.example.tsuki.data.subscriptions.TSukiSubscriptionFeedRepository.invalidateCache()
+        val account = com.example.tsuki.auth.YouTubeAuthManager.getInstance(context).getActiveAccount()
+        if (account != null && com.example.tsuki.auth.hasValidAuthCookie(account.cookie)) {
+            return com.example.tsuki.network.TSukiInnerTubeClient.getInstance().setChannelSubscribed(
+                channelId = channel.channelId,
+                subscribe = subscribe,
+                cookie = account.cookie,
+                visitorData = account.visitorData,
+                dataSyncId = account.dataSyncId
+            )
+        }
+        return true
+    }
+
     suspend fun getSubscriptionOnce(id: String): TSukiChannelSubscription? {
         val data = context.tsukiSubsDataStore.data.map { it[channelKey(id)] }.first()
         return data?.let { deserialize(it) }

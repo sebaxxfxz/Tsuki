@@ -3,7 +3,7 @@ package com.example.tsuki.shazam
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Base64
+import android.util.Base64
 import java.util.zip.CRC32
 import kotlin.math.PI
 import kotlin.math.cos
@@ -134,7 +134,7 @@ class ShazamSignatureGenerator(private val maxTimeSeconds: Double = 3.1, private
     private enum class Band(val v: Int) { B250_520(0), B520_1450(1), B1450_3500(2), B3500_5500(3) }
     private data class Peak(val fftNum: Int, val mag: Int, val bin: Int)
     private data class Payload(val hz: Int, val samples: Int, val map: Map<Band, List<Peak>>) {
-        fun toUri(): String = "data:audio/vnd.shazam.sig;base64," + Base64.getEncoder().encodeToString(toBytes())
+        fun toUri(): String = "data:audio/vnd.shazam.sig;base64," + Base64.encodeToString(toBytes(), Base64.NO_WRAP)
         private fun toBytes(): ByteArray {
             val out = ByteArrayOutputStream()
             for ((b, peaks) in map.entries.sortedBy { it.key.v }) {

@@ -1,18 +1,32 @@
 package com.example.tsuki.ui.components
 
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -26,14 +40,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -41,53 +57,87 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import coil3.BitmapImage
+import coil3.DrawableImage
 import com.example.tsuki.R
-import com.example.tsuki.domain.model.MediaTrack
-import kotlinx.coroutines.coroutineScope
+import com.example.tsuki.ui.player.LocalPlayerArtworkHandoff
+import com.example.tsuki.ui.player.MiniPlayerStyle
+import com.example.tsuki.ui.player.SilkArtworkState
+import com.example.tsuki.ui.player.SilkArtworkTransition
+import com.example.tsuki.ui.player.rememberSilkArtworkState
+import com.example.tsuki.ui.theme.PlayerColors
+import com.example.tsuki.ui.theme.ensureContrastAgainst
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+private enum class MiniPlayerDragHint {
+    NONE,
+    NEXT,
+    PREVIOUS,
+    MINIMIZE,
+    DISMISS
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MiniPlayer(
-    track: MediaTrack?,
-    isPlaying: Boolean,
-    isBuffering: Boolean,
-    isVideoMode: Boolean,
-    onPlayPauseClick: () -> Unit,
-    onVideoToggleClick: () -> Unit,
-    onNextClick: () -> Unit,
-    onPreviousClick: () -> Unit,
-    onClick: () -> Unit,
-    onDismiss: () -> Unit = {},
+    state: MiniPlayerUiState,
+    actions: MiniPlayerActions,
+    progressProvider: () -> Float,
+    liveColors: PlayerColors,
     modifier: Modifier = Modifier,
-    currentPosition: Long = 0L,
-    duration: Long = 0L,
-    progressProvider: (() -> Float)? = null,
-    showVideoToggle: Boolean = true
+    silkArtworkState: SilkArtworkState = rememberSilkArtworkState(state.track?.artworkUrl)
 ) {
     AnimatedVisibility(
-        visible = track != null,
+        visible = state.track != null,
         enter = slideInVertically(
             animationSpec = M3MotionTokens.spatialDefault()
         ) { it },
@@ -96,256 +146,504 @@ fun MiniPlayer(
         ) { it },
         modifier = modifier
     ) {
+        val track = state.track
         if (track != null) {
             val expandDescription = stringResource(R.string.mini_player_expand)
-            val interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-            val isPressed by interactionSource.collectIsPressedAsState()
-            val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+            var isPressed by remember { mutableStateOf(false) }
+            val haptic = LocalHapticFeedback.current
             fun triggerHaptic() {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
-            val scale by androidx.compose.animation.core.animateFloatAsState(
+            val scale by animateFloatAsState(
                 targetValue = if (isPressed) 0.98f else 1f,
                 animationSpec = M3MotionTokens.CardPressSpring,
                 label = "MiniPlayerScale"
             )
-            val animOffsetX = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(0f) }
-            val animOffsetY = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(0f) }
-            val animAlpha = androidx.compose.runtime.remember { androidx.compose.animation.core.Animatable(1f) }
-            val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+            var isDragging by remember { mutableStateOf(false) }
+            var rawOffsetX by remember { mutableFloatStateOf(0f) }
+            var rawOffsetY by remember { mutableFloatStateOf(0f) }
+            var rawAlpha by remember { mutableFloatStateOf(1f) }
+            val settleOffsetX = remember { Animatable(0f) }
+            val settleOffsetY = remember { Animatable(0f) }
+            val settleAlpha = remember { Animatable(1f) }
+            val coroutineScope = rememberCoroutineScope()
+            val settleJobHolder = remember { arrayOfNulls<Job>(1) }
+            val latestActions by rememberUpdatedState(actions)
 
-            fun resetDrag() {
-                coroutineScope.launch {
-                    animOffsetX.animateTo(0f, M3MotionTokens.CardPressSpring)
-                }
-                coroutineScope.launch {
-                    animOffsetY.animateTo(0f, M3MotionTokens.CardPressSpring)
-                }
-                coroutineScope.launch {
-                    animAlpha.animateTo(1f, M3MotionTokens.CardPressSpring)
+            fun currentOffsetX(): Float = if (isDragging) rawOffsetX else settleOffsetX.value
+            fun currentOffsetY(): Float = if (isDragging) rawOffsetY else settleOffsetY.value
+            fun currentAlpha(): Float = if (isDragging) rawAlpha else settleAlpha.value
+
+            LaunchedEffect(track.id) {
+                settleJobHolder[0]?.cancel()
+                isDragging = false
+                rawOffsetX = 0f
+                rawOffsetY = 0f
+                rawAlpha = 1f
+                settleOffsetX.snapTo(0f)
+                settleOffsetY.snapTo(0f)
+                settleAlpha.snapTo(1f)
+            }
+            DisposableEffect(Unit) {
+                onDispose {
+                    settleJobHolder[0]?.cancel()
+                    isDragging = false
+                    rawOffsetX = 0f
+                    rawOffsetY = 0f
+                    rawAlpha = 1f
                 }
             }
 
-            androidx.compose.material3.Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 6.dp,
+            fun settleDrag() {
+                val startX = rawOffsetX
+                val startY = rawOffsetY
+                val startAlpha = rawAlpha
+                settleJobHolder[0]?.cancel()
+                settleJobHolder[0] = coroutineScope.launch {
+                    settleOffsetX.snapTo(startX)
+                    settleOffsetY.snapTo(startY)
+                    settleAlpha.snapTo(startAlpha)
+                    isDragging = false
+                    rawOffsetX = 0f
+                    rawOffsetY = 0f
+                    rawAlpha = 1f
+                    launch { settleOffsetX.animateTo(0f, M3MotionTokens.MiniPlayerSwipeSpring) }
+                    launch { settleOffsetY.animateTo(0f, M3MotionTokens.MiniPlayerSwipeSpring) }
+                    launch { settleAlpha.animateTo(1f, M3MotionTokens.MiniPlayerSwipeSpring) }
+                }
+            }
+
+            val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val targetSurfaceColor = when (state.style) {
+                MiniPlayerStyle.ARTWORK_TINT -> lerp(
+                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                    liveColors.dominant,
+                    if (isDark) 0.44f else 0.18f
+                )
+                MiniPlayerStyle.COMPACT_DOCK -> MaterialTheme.colorScheme.surfaceContainerHighest
+                MiniPlayerStyle.FLOATING_PILL -> MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val animatedSurfaceColor by animateColorAsState(
+                targetValue = targetSurfaceColor,
+                animationSpec = M3MotionTokens.effectsSlow(),
+                label = "miniSurfaceColor"
+            )
+            val targetAccent = if (state.style == MiniPlayerStyle.ARTWORK_TINT) {
+                ensureContrastAgainst(liveColors.accent, targetSurfaceColor, minRatio = 3.0f)
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            val animatedAccent by animateColorAsState(
+                targetValue = targetAccent,
+                animationSpec = M3MotionTokens.effectsSlow(),
+                label = "miniAccentColor"
+            )
+            val isCompactDock = state.style == MiniPlayerStyle.COMPACT_DOCK
+            val containerShape = RoundedCornerShape(if (isCompactDock) 18.dp else 26.dp)
+            val containerHeight = if (isCompactDock) 64.dp else 68.dp
+            val containerBorder = if (state.style == MiniPlayerStyle.ARTWORK_TINT) {
+                BorderStroke(1.dp, animatedAccent.copy(alpha = 0.25f))
+            } else null
+
+            val density = LocalDensity.current
+            val dismissWithMinimizePx = with(density) { 135.dp.toPx() }
+            val dragHint by remember(dismissWithMinimizePx) {
+                derivedStateOf {
+                    val ox = currentOffsetX()
+                    val oy = currentOffsetY()
+                    when {
+                        ox < -12f -> MiniPlayerDragHint.NEXT
+                        ox > 12f -> MiniPlayerDragHint.PREVIOUS
+                        oy > 16f -> if (latestActions.onMinimize == null || oy > dismissWithMinimizePx) {
+                            MiniPlayerDragHint.DISMISS
+                        } else {
+                            MiniPlayerDragHint.MINIMIZE
+                        }
+                        else -> MiniPlayerDragHint.NONE
+                    }
+                }
+            }
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = animOffsetX.value
-                        translationY = animOffsetY.value
-                        alpha = animAlpha.value
-                    }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = expandDescription
-                    }
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { onClick() }
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        var totalX = 0f
-                        var totalY = 0f
-                        var isHorizontal: Boolean? = null
-                        detectDragGestures(
-                            onDragStart = {
-                                totalX = 0f
-                                totalY = 0f
-                                isHorizontal = null
-                            },
-                            onDragEnd = {
-                                if (isHorizontal == true) {
-                                    when {
-                                        totalX < -70.dp.toPx() -> { resetDrag(); triggerHaptic(); onNextClick() }
-                                        totalX > 70.dp.toPx() -> { resetDrag(); triggerHaptic(); onPreviousClick() }
-                                        else -> resetDrag()
-                                    }
-                                } else if (isHorizontal == false) {
-                                    when {
-                                        totalY < -60.dp.toPx() -> { resetDrag(); triggerHaptic(); onClick() }
-                                        totalY > 80.dp.toPx() -> { resetDrag(); triggerHaptic(); onDismiss() }
-                                        else -> resetDrag()
-                                    }
-                                } else {
-                                    resetDrag()
-                                }
-                                totalX = 0f
-                                totalY = 0f
-                                isHorizontal = null
-                            },
-                            onDragCancel = {
-                                resetDrag()
-                                totalX = 0f
-                                totalY = 0f
-                                isHorizontal = null
-                            },
-                            onDrag = { change, dragAmount ->
-                                totalX += dragAmount.x
-                                totalY += dragAmount.y
-                                if (isHorizontal == null) {
-                                    val absX = kotlin.math.abs(totalX)
-                                    val absY = kotlin.math.abs(totalY)
-                                    if (absX > 16f || absY > 16f) {
-                                        isHorizontal = absX > absY
-                                    }
-                                }
-                                change.consume()
-                                if (isHorizontal == true) {
-                                    coroutineScope.launch { animOffsetX.snapTo(totalX * 0.55f) }
-                                    coroutineScope.launch { animAlpha.snapTo((1f - (kotlin.math.abs(totalX) / 400.dp.toPx()).coerceIn(0f, 0.7f))) }
-                                } else if (isHorizontal == false) {
-                                    if (totalY < 0f) {
-                                        coroutineScope.launch { animOffsetY.snapTo(totalY * 0.4f) }
-                                    } else {
-                                        coroutineScope.launch { animOffsetY.snapTo(totalY) }
-                                    }
-                                    coroutineScope.launch { animAlpha.snapTo((1f - (totalY / 320.dp.toPx()).coerceIn(0f, 0.85f))) }
-                                }
-                            }
-                        )
-                    }
+                    .height(containerHeight)
             ) {
-                Row(
+                when (dragHint) {
+                    MiniPlayerDragHint.NEXT -> {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 18.dp)
+                                .size(26.dp)
+                                .graphicsLayer {
+                                    alpha = ((-currentOffsetX()) / 80f).coerceIn(0.2f, 1f)
+                                }
+                        )
+                    }
+                    MiniPlayerDragHint.PREVIOUS -> {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 18.dp)
+                                .size(26.dp)
+                                .graphicsLayer {
+                                    alpha = (currentOffsetX() / 80f).coerceIn(0.2f, 1f)
+                                }
+                        )
+                    }
+                    MiniPlayerDragHint.DISMISS -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 6.dp)
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    alpha = (currentOffsetY() / 100f).coerceIn(0.2f, 1f)
+                                }
+                        )
+                    }
+                    MiniPlayerDragHint.MINIMIZE -> {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 6.dp)
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    alpha = (currentOffsetY() / 80f).coerceIn(0.2f, 1f)
+                                }
+                        )
+                    }
+                    MiniPlayerDragHint.NONE -> Unit
+                }
+
+                Surface(
+                    shape = containerShape,
+                    color = animatedSurfaceColor,
+                    border = containerBorder,
+                    shadowElevation = 6.dp,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 8.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = currentOffsetX()
+                            translationY = currentOffsetY()
+                            alpha = currentAlpha()
+                        }
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = expandDescription
+                            onClick(label = expandDescription) {
+                                latestActions.onExpand()
+                                true
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    isPressed = true
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        isPressed = false
+                                    }
+                                },
+                                onTap = { latestActions.onExpand() }
+                            )
+                        }
+                        .pointerInput(Unit) {
+                            var totalX = 0f
+                            var totalY = 0f
+                            var isHorizontal: Boolean? = null
+                            detectDragGestures(
+                                onDragStart = {
+                                    settleJobHolder[0]?.cancel()
+                                    isPressed = false
+                                    isDragging = true
+                                    totalX = 0f
+                                    totalY = 0f
+                                    rawOffsetX = 0f
+                                    rawOffsetY = 0f
+                                    rawAlpha = 1f
+                                    isHorizontal = null
+                                },
+                                onDragEnd = {
+                                    val currentActions = latestActions
+                                    val outcome = resolveMiniPlayerDrag(
+                                        isHorizontal = isHorizontal,
+                                        totalX = totalX,
+                                        totalY = totalY,
+                                        canMinimize = currentActions.onMinimize != null,
+                                        horizontalThresholdPx = 70.dp.toPx(),
+                                        expandThresholdPx = 60.dp.toPx(),
+                                        minimizeThresholdPx = 48.dp.toPx(),
+                                        dismissWithMinimizeThresholdPx = 135.dp.toPx(),
+                                        dismissWithoutMinimizeThresholdPx = 80.dp.toPx()
+                                    )
+                                    when (outcome) {
+                                        MiniPlayerDragOutcome.NEXT -> {
+                                            settleDrag()
+                                            triggerHaptic()
+                                            currentActions.onNext()
+                                        }
+                                        MiniPlayerDragOutcome.PREVIOUS -> {
+                                            settleDrag()
+                                            triggerHaptic()
+                                            currentActions.onPrevious()
+                                        }
+                                        MiniPlayerDragOutcome.EXPAND -> {
+                                            settleDrag()
+                                            triggerHaptic()
+                                            currentActions.onExpand()
+                                        }
+                                        MiniPlayerDragOutcome.MINIMIZE -> {
+                                            triggerHaptic()
+                                            currentActions.onMinimize?.invoke()
+                                        }
+                                        MiniPlayerDragOutcome.DISMISS -> {
+                                            triggerHaptic()
+                                            currentActions.onDismiss()
+                                        }
+                                        MiniPlayerDragOutcome.NONE -> settleDrag()
+                                    }
+                                    totalX = 0f
+                                    totalY = 0f
+                                    isHorizontal = null
+                                },
+                                onDragCancel = {
+                                    settleDrag()
+                                    totalX = 0f
+                                    totalY = 0f
+                                    isHorizontal = null
+                                },
+                                onDrag = { change, dragAmount ->
+                                    totalX += dragAmount.x
+                                    totalY += dragAmount.y
+                                    if (isHorizontal == null) {
+                                        val absX = abs(totalX)
+                                        val absY = abs(totalY)
+                                        if (absX > 16f || absY > 16f) {
+                                            isHorizontal = absX > absY
+                                        }
+                                    }
+                                    change.consume()
+                                    if (isHorizontal == true) {
+                                        rawOffsetX = totalX * 0.55f
+                                        rawOffsetY = 0f
+                                        rawAlpha = (1f - (abs(totalX) / 400.dp.toPx()).coerceIn(0f, 0.7f))
+                                    } else if (isHorizontal == false) {
+                                        rawOffsetX = 0f
+                                        rawOffsetY = if (totalY < 0f) totalY * 0.4f else totalY
+                                        rawAlpha = (1f - (totalY / 320.dp.toPx()).coerceIn(0f, 0.85f))
+                                    }
+                                }
+                            )
+                        }
                 ) {
-                    val defaultProgress = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+                    val trackBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
 
                     Box(
-                        modifier = Modifier.size(50.dp),
-                        contentAlignment = Alignment.Center
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                if (isCompactDock) {
+                                    val barH = 2.5.dp.toPx()
+                                    val y = size.height - barH
+                                    drawRect(
+                                        color = trackBg,
+                                        topLeft = Offset(0f, y),
+                                        size = Size(size.width, barH)
+                                    )
+                                    val frac = progressProvider().coerceIn(0f, 1f)
+                                    drawRect(
+                                        color = animatedAccent,
+                                        topLeft = Offset(0f, y),
+                                        size = Size(size.width * frac, barH)
+                                    )
+                                }
+                            }
                     ) {
-                        WavyCircularProgressIndicator(
-                            progressProvider = { progressProvider?.invoke() ?: defaultProgress },
-                            isPlaying = isPlaying,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape),
-                            contentAlignment = Alignment.Center
+                                .fillMaxSize()
+                                .padding(start = 8.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(
-                                model = track.artworkUrl,
-                                contentDescription = null,
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.basicMarquee(iterations = 3)
-                        )
-                        Text(
-                            text = track.artist,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showVideoToggle && (isVideoMode || track.isVideoItem == true),
-                        enter = expandHorizontally(animationSpec = M3MotionTokens.spatialDefault()) + fadeIn(),
-                        exit = shrinkHorizontally(animationSpec = M3MotionTokens.spatialDefault()) + fadeOut()
-                    ) {
-                        IconButton(
-                            onClick = onVideoToggleClick,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Movie,
-                                contentDescription = stringResource(R.string.player_switch_video),
-                                modifier = Modifier.size(22.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    val miniPlayPauseRotation by androidx.compose.animation.core.animateFloatAsState(
-                        targetValue = if (isPlaying) 90f else 0f,
-                        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.58f, stiffness = 420f),
-                        label = "miniPlayPauseRotation"
-                    )
-
-                    FilledIconButton(
-                        onClick = onPlayPauseClick,
-                        modifier = Modifier.size(48.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    ) {
-                        if (isBuffering) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.2.dp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        } else {
-                            androidx.compose.animation.AnimatedContent(
-                                targetState = isPlaying,
-                                transitionSpec = {
-                                    (androidx.compose.animation.scaleIn(
-                                        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 480f),
-                                        initialScale = 0.65f
-                                    ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(M3MotionTokens.DurationShort3)))
-                                        .togetherWith(
-                                            androidx.compose.animation.scaleOut(
-                                                animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 650f),
-                                                targetScale = 0.65f
-                                            ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(M3MotionTokens.DurationShort2))
-                                        )
-                                },
-                                label = "MiniPlayPauseAnim"
-                            ) { playing ->
-                                Icon(
-                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (playing) stringResource(R.string.player_pause) else stringResource(R.string.common_play),
+                            if (isCompactDock) {
+                                MiniPlayerArtwork(
+                                    artworkUrl = track.artworkUrl,
+                                    enabled = state.artworkTransitionEnabled,
+                                    silkArtworkState = silkArtworkState,
                                     modifier = Modifier
-                                        .size(22.dp)
-                                        .graphicsLayer {
-                                            rotationZ = if (playing) (miniPlayPauseRotation - 90f) else miniPlayPauseRotation
-                                        }
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.size(50.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    WavyCircularProgressIndicator(
+                                        progressProvider = progressProvider,
+                                        isPlaying = state.isPlaying,
+                                        activeColor = animatedAccent,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    MiniPlayerArtwork(
+                                        artworkUrl = track.artworkUrl,
+                                        enabled = state.artworkTransitionEnabled,
+                                        silkArtworkState = silkArtworkState,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.basicMarquee(iterations = 3)
+                                )
+                                Text(
+                                    text = track.artist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            AnimatedVisibility(
+                                visible = state.showVideoToggle && (state.isVideoMode || track.isVideoItem == true),
+                                enter = expandHorizontally(animationSpec = M3MotionTokens.spatialDefault()) + fadeIn(),
+                                exit = shrinkHorizontally(animationSpec = M3MotionTokens.spatialDefault()) + fadeOut()
+                            ) {
+                                IconButton(
+                                    onClick = actions.onVideoToggle,
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Movie,
+                                        contentDescription = stringResource(R.string.player_switch_video),
+                                        modifier = Modifier.size(22.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (isCompactDock) {
+                                IconButton(
+                                    onClick = actions.onPrevious,
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipPrevious,
+                                        contentDescription = stringResource(R.string.player_previous),
+                                        modifier = Modifier.size(22.dp),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+
+                            val miniPlayPauseRotation by animateFloatAsState(
+                                targetValue = if (state.isPlaying) 90f else 0f,
+                                animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
+                                label = "miniPlayPauseRotation"
+                            )
+
+                            val playContainer = if (state.style == MiniPlayerStyle.ARTWORK_TINT) {
+                                animatedAccent
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            }
+                            val playContent = if (state.style == MiniPlayerStyle.ARTWORK_TINT) {
+                                if (animatedAccent.luminance() > 0.45f) Color.Black else Color.White
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+
+                            FilledIconButton(
+                                onClick = actions.onPlayPause,
+                                modifier = Modifier.size(46.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = playContainer,
+                                    contentColor = playContent
+                                )
+                            ) {
+                                if (state.isBuffering) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.2.dp,
+                                        color = playContent
+                                    )
+                                } else {
+                                    AnimatedContent(
+                                        targetState = state.isPlaying,
+                                        transitionSpec = {
+                                            (scaleIn(
+                                                animationSpec = spring(dampingRatio = 0.55f, stiffness = 480f),
+                                                initialScale = 0.65f
+                                            ) + fadeIn(tween(M3MotionTokens.DurationShort3)))
+                                                .togetherWith(
+                                                    scaleOut(
+                                                        animationSpec = spring(dampingRatio = 0.75f, stiffness = 650f),
+                                                        targetScale = 0.65f
+                                                    ) + fadeOut(tween(M3MotionTokens.DurationShort2))
+                                                )
+                                        },
+                                        label = "MiniPlayPauseAnim"
+                                    ) { playing ->
+                                        Icon(
+                                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (playing) stringResource(R.string.player_pause) else stringResource(R.string.common_play),
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .graphicsLayer {
+                                                    rotationZ = if (playing) (miniPlayPauseRotation - 90f) else miniPlayPauseRotation
+                                                }
+                                        )
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = actions.onNext,
+                                modifier = Modifier.size(if (isCompactDock) 44.dp else 46.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SkipNext,
+                                    contentDescription = stringResource(R.string.common_next),
+                                    modifier = Modifier.size(24.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
-                    }
-
-                    IconButton(
-                        onClick = onNextClick,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = stringResource(R.string.common_next),
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
                     }
                 }
             }
@@ -354,79 +652,115 @@ fun MiniPlayer(
 }
 
 @Composable
+private fun MiniPlayerArtwork(
+    artworkUrl: String?,
+    enabled: Boolean,
+    silkArtworkState: SilkArtworkState,
+    modifier: Modifier = Modifier
+) {
+    val handoff = LocalPlayerArtworkHandoff.current
+    Box(
+        modifier = modifier.onGloballyPositioned { coords ->
+            handoff?.publishBounds(coords.boundsInWindow())
+        },
+        contentAlignment = Alignment.Center
+    ) {
+        SilkArtworkTransition(
+            artworkUrl = artworkUrl,
+            enabled = enabled,
+            compact = true,
+            state = silkArtworkState,
+            onSuccess = { resultState ->
+                val img = resultState.result.image
+                val bmp = when (img) {
+                    is BitmapImage -> img.bitmap.asImageBitmap()
+                    is DrawableImage -> (img.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+                    else -> null
+                }
+                if (bmp != null) {
+                    handoff?.publish(artworkUrl, bmp)
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
 private fun WavyCircularProgressIndicator(
     progressProvider: () -> Float,
     isPlaying: Boolean,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
-    val density = androidx.compose.ui.platform.LocalDensity.current
-
-    val phase: Float = if (isPlaying) {
-        val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "MiniWavePhase")
-        val animPhase by infiniteTransition.animateFloat(
+    val density = LocalDensity.current
+    val staticPhase = remember { mutableFloatStateOf(0f) }
+    val phaseState: State<Float> = if (isPlaying) {
+        val infiniteTransition = rememberInfiniteTransition(label = "MiniWavePhase")
+        infiniteTransition.animateFloat(
             initialValue = 0f,
-            targetValue = (2 * Math.PI).toFloat(),
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                animation = androidx.compose.animation.core.tween(durationMillis = 1400, easing = androidx.compose.animation.core.LinearEasing),
-                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
             ),
             label = "MiniWaveAngle"
         )
-        animPhase
-    } else 0f
+    } else {
+        staticPhase
+    }
 
-    val amplitude by androidx.compose.animation.core.animateFloatAsState(
+    val amplitudeState = animateFloatAsState(
         targetValue = if (isPlaying) with(density) { 2.dp.toPx() } else with(density) { 0.7.dp.toPx() },
-        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 300f),
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 300f),
         label = "MiniWaveAmplitude"
     )
 
-    val activeColor = MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val wavePath = remember { Path() }
+    val strokeWidthPx = remember(density) { with(density) { 2.8.dp.toPx() } }
+    val trackStroke = remember(strokeWidthPx) {
+        Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+    }
+    val waveStroke = remember(strokeWidthPx) {
+        Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
 
-    androidx.compose.foundation.Canvas(modifier = modifier) {
+    Canvas(modifier = modifier) {
         val effectiveProgress = progressProvider().coerceIn(0f, 1f)
-        val strokeWidth = 2.8.dp.toPx()
-        val ringRadius = (size.minDimension - strokeWidth) / 2f
-        val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
-        val startAngle = -Math.PI.toFloat() / 2f
-        val sweep = effectiveProgress * 2f * Math.PI.toFloat()
+        val phase = phaseState.value
+        val amplitude = amplitudeState.value
+        val ringRadius = (size.minDimension - strokeWidthPx) / 2f
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val startAngle = -PI.toFloat() / 2f
+        val sweep = effectiveProgress * 2f * PI.toFloat()
         val waveCount = 22f
 
         drawCircle(
             color = trackColor.copy(alpha = 0.55f),
             radius = ringRadius,
             center = center,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = strokeWidth,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round
-            )
+            style = trackStroke
         )
 
         if (sweep > 0.05f) {
-            val wavePath = androidx.compose.ui.graphics.Path()
-            val steps = 90
+            wavePath.reset()
+            val steps = 72
             var i = 0
             while (i <= steps) {
                 val t = i.toFloat() / steps
                 val angle = startAngle + sweep * t
-                val offset = amplitude * kotlin.math.sin(waveCount * (angle - startAngle) - phase)
+                val offset = amplitude * sin(waveCount * (angle - startAngle) - phase)
                 val r = ringRadius + offset
-                val point = androidx.compose.ui.geometry.Offset(
-                    x = center.x + r * kotlin.math.cos(angle),
-                    y = center.y + r * kotlin.math.sin(angle)
-                )
-                if (i == 0) wavePath.moveTo(point.x, point.y) else wavePath.lineTo(point.x, point.y)
+                val x = center.x + r * cos(angle)
+                val y = center.y + r * sin(angle)
+                if (i == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
                 i++
             }
             drawPath(
                 path = wavePath,
                 color = activeColor,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = strokeWidth,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                    join = androidx.compose.ui.graphics.StrokeJoin.Round
-                )
+                style = waveStroke
             )
         }
     }

@@ -31,3 +31,5 @@ keystore.properties
 local.properties
 gradle-wrapper.jar
 TSuki Brain/
+
+app/release/

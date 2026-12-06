@@ -23,22 +23,25 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Subscriptions
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PersonRemove
-import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -93,6 +96,8 @@ import kotlinx.coroutines.withContext
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
 
 private enum class SubSort(val labelRes: Int) {
     RECENT(R.string.subs_sort_recent),
@@ -118,9 +123,17 @@ fun SubscriptionsScreen(
     val blockedChannels by homePrefs.blockedChannels.collectAsStateWithLifecycle(initialValue = emptySet())
     val blockedVideos by homePrefs.blockedVideos.collectAsStateWithLifecycle(initialValue = emptySet())
     val notifyEnabled by homePrefs.subNotifyEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val authManager = remember { com.example.tsuki.auth.YouTubeAuthManager.getInstance(context) }
+    val activeAccount by authManager.activeAccount.collectAsStateWithLifecycle()
+    val currentAccount = activeAccount
+    val isSignedIn = currentAccount != null && com.example.tsuki.auth.hasValidAuthCookie(currentAccount.cookie)
     var videos by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
+    var nextContinuation by remember { mutableStateOf<String?>(null) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var isSyncingChannels by remember { mutableStateOf(false) }
+    var openChannelResult by remember { mutableStateOf<com.example.tsuki.network.YouTubeExtractor.ChannelResult?>(null) }
     var filter by remember { mutableStateOf("Todos") }
     var showOnlyNew by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(SubSort.RECENT) }
@@ -130,6 +143,33 @@ fun SubscriptionsScreen(
     var sessionNewIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var lastMarkedKey by remember { mutableStateOf<Set<String>?>(null) }
     var loadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    BackHandler(enabled = openChannelResult != null) {
+        openChannelResult = null
+    }
+
+    fun openChannelFromTrack(track: MediaTrack) {
+        val cid = track.channelId?.takeIf { it.isNotBlank() } ?: return
+        openChannelResult = com.example.tsuki.network.YouTubeExtractor.ChannelResult(
+            channelId = cid,
+            name = track.artist,
+            avatarUrl = track.channelThumbnailUrl ?: "",
+            subscriberText = "",
+            videoCountText = "",
+            description = ""
+        )
+    }
+
+    fun openChannelFromSub(sub: TSukiChannelSubscription) {
+        openChannelResult = com.example.tsuki.network.YouTubeExtractor.ChannelResult(
+            channelId = sub.channelId,
+            name = sub.channelName,
+            avatarUrl = sub.channelThumbnail,
+            subscriberText = "",
+            videoCountText = "",
+            description = ""
+        )
+    }
 
     val displaySubs = remember(subs, favChannels, blockedChannels) {
         val list = if (subs.isNotEmpty()) subs
@@ -150,27 +190,67 @@ fun SubscriptionsScreen(
     fun matchesChannel(track: MediaTrack, sub: TSukiChannelSubscription): Boolean =
         track.channelId == sub.channelId || track.artist.equals(sub.channelName, ignoreCase = true)
 
-    fun load() {
+    fun load(forceRefresh: Boolean = false) {
         loadJob?.cancel()
-        isLoading = true
+        if (!isRefreshing) isLoading = true
         loadJob = scope.launch {
-            val res = withContext(Dispatchers.IO) { try { feedRepo.getRecentVideos() } catch (_: Exception) { emptyList() } }
-            val fallback = if (res.isEmpty() && favChannels.isNotEmpty()) {
+            val page = withContext(Dispatchers.IO) {
+                try { feedRepo.loadFeedPage(continuation = null, forceRefresh = forceRefresh) }
+                catch (_: Exception) { com.example.tsuki.data.subscriptions.SubscriptionFeedPage(emptyList()) }
+            }
+            val fallback = if (page.tracks.isEmpty() && !page.isFromAccount && favChannels.isNotEmpty()) {
                 try {
-                    val ids = favChannels.take(12).map { it.substringBefore("|") }
+                    val isSaver = com.example.tsuki.network.AudioQualityPolicy.isActive()
+                    val maxFavChannels = com.example.tsuki.network.DataSaverNetworkPolicy.effectiveRssChannelLimit(isSaver, 12, 4)
+                    val maxFavItems = com.example.tsuki.network.DataSaverNetworkPolicy.effectiveRssItemsPerChannel(isSaver, 4, 2)
+                    val ids = favChannels.take(maxFavChannels).map { it.substringBefore("|") }
                     withContext(Dispatchers.IO) {
+                        val sharedRss = com.example.tsuki.network.ChannelRssClient()
+                        val sem = if (isSaver) kotlinx.coroutines.sync.Semaphore(2) else null
                         val deferred = ids.map { id ->
                             async {
-                                try { com.example.tsuki.network.ChannelRssClient().fetchChannelVideos(id).take(4) } catch (_: Exception) { emptyList() }
+                                val runFetch: suspend () -> List<MediaTrack> = {
+                                    try {
+                                        kotlinx.coroutines.withTimeoutOrNull(8000L) {
+                                            sharedRss.fetchChannelVideos(id).take(maxFavItems)
+                                        } ?: emptyList()
+                                    } catch (_: Exception) { emptyList() }
+                                }
+                                if (sem != null) {
+                                    sem.acquire()
+                                    try { runFetch() } finally { sem.release() }
+                                } else {
+                                    runFetch()
+                                }
                             }
                         }
                         deferred.awaitAll().flatten().take(20)
                     }
                 } catch (_: Exception) { emptyList() }
-            } else res
+            } else page.tracks
             videos = fallback
+            nextContinuation = page.continuation
             isLoading = false
             isRefreshing = false
+        }
+    }
+
+    fun loadMore() {
+        val token = nextContinuation ?: return
+        if (isLoadingMore) return
+        isLoadingMore = true
+        scope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) { feedRepo.loadFeedPage(continuation = token) }
+                if (page.tracks.isNotEmpty()) {
+                    val existing = videos.map { it.id }.toSet()
+                    videos = videos + page.tracks.filterNot { it.id in existing }
+                }
+                nextContinuation = page.continuation
+            } catch (_: Exception) {
+            } finally {
+                isLoadingMore = false
+            }
         }
     }
 
@@ -234,10 +314,13 @@ fun SubscriptionsScreen(
         uri?.let { scope.launch { val r = backupRepo.importNewPipe(it); exportMsg = if (r.isSuccess) context.getString(R.string.subs_imported, r.getOrNull()) else context.getString(R.string.common_error); android.widget.Toast.makeText(context, exportMsg ?: "", android.widget.Toast.LENGTH_SHORT).show(); if (r.isSuccess) load() } }
     }
 
-    LaunchedEffect(displaySubs.size) {
-        if (displaySubs.isNotEmpty()) load()
+    LaunchedEffect(currentAccount?.id, displaySubs.size) {
+        if (isSignedIn || displaySubs.isNotEmpty()) {
+            load(forceRefresh = false)
+        }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -257,6 +340,28 @@ fun SubscriptionsScreen(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isSignedIn) {
+                        IconButton(
+                            enabled = !isSyncingChannels,
+                            onClick = {
+                                isSyncingChannels = true
+                                scope.launch {
+                                    val synced = withContext(Dispatchers.IO) {
+                                        try { feedRepo.syncAccountChannels() } catch (_: Exception) { emptyList() }
+                                    }
+                                    isSyncingChannels = false
+                                    Toast.makeText(
+                                        context,
+                                        "Suscripciones sincronizadas (${synced.size})",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    load(forceRefresh = true)
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Sync, contentDescription = "Sincronizar")
+                        }
+                    }
                     IconButton(onClick = { toggleNotify() }) {
                         Icon(
                             if (notifyEnabled) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
@@ -299,7 +404,7 @@ fun SubscriptionsScreen(
                     ) {
                         Box(contentAlignment = Alignment.BottomEnd) {
                             AsyncImage(
-                                model = sub.channelThumbnail,
+                                model = com.example.tsuki.ui.components.rememberAvatarImageModel(sub.channelThumbnail),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -371,27 +476,20 @@ fun SubscriptionsScreen(
                 Spacer(Modifier.weight(1f))
                 Box {
                     IconButton(onClick = { showSortMenu = true }) {
-                        Icon(Icons.Rounded.Sort, contentDescription = stringResource(R.string.common_sort))
+                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.common_sort))
                     }
-                    DropdownMenu(
-                        expanded = showSortMenu,
-                        onDismissRequest = { showSortMenu = false },
-                        shape = RoundedCornerShape(24.dp),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        tonalElevation = 3.dp
-                    ) {
-                        SubSort.entries.forEach { mode ->
-                            DropdownMenuItem(
-                                text = { Text(stringResource(mode.labelRes)) },
-                                leadingIcon = {
-                                    if (sortMode == mode) Icon(Icons.Rounded.Check, contentDescription = null)
-                                },
-                                onClick = {
-                                    sortMode = mode
-                                    showSortMenu = false
-                                }
-                            )
-                        }
+                    if (showSortMenu) {
+                        com.example.tsuki.ui.components.TsukiSelectSheet(
+                            title = stringResource(R.string.common_sort),
+                            options = SubSort.entries.map { mode ->
+                                com.example.tsuki.ui.components.TsukiSelectOption(
+                                    label = stringResource(mode.labelRes),
+                                    selected = sortMode == mode,
+                                    onClick = { sortMode = mode }
+                                )
+                            },
+                            onDismiss = { showSortMenu = false }
+                        )
                     }
                 }
             }
@@ -401,12 +499,17 @@ fun SubscriptionsScreen(
             isRefreshing = isRefreshing,
             onRefresh = {
                 isRefreshing = true
-                load()
+                load(forceRefresh = true)
             },
             modifier = Modifier.fillMaxSize()
         ) {
             when {
-                displaySubs.isEmpty() -> {
+                isLoading && videos.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                displaySubs.isEmpty() && videos.isEmpty() -> {
                     Column(
                         modifier = Modifier.fillMaxSize().padding(32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -495,12 +598,18 @@ fun SubscriptionsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    if (sub != null) openChannelFromSub(sub)
+                                                    else groupVideos.firstOrNull()?.let { openChannelFromTrack(it) }
+                                                }
+                                                .padding(horizontal = 16.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             AsyncImage(
-                                                model = sub?.channelThumbnail,
+                                                model = com.example.tsuki.ui.components.rememberAvatarImageModel(sub?.channelThumbnail),
                                                 contentDescription = null,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
@@ -531,13 +640,29 @@ fun SubscriptionsScreen(
                                         onClick = {
                                             playerController?.playQueue(filtered, playIndex.coerceAtLeast(0), playAsVideo = true)
                                             onExpandPlayer()
-                                        }
+                                        },
+                                        onChannelClick = { openChannelFromTrack(track) }
                                     )
                                 }
                             }
                         }
                     } else {
+                        val listState = rememberLazyListState()
+                        val shouldLoadMore by remember {
+                            derivedStateOf {
+                                if (selectedChannelId != null || nextContinuation == null) false
+                                else {
+                                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                    val total = listState.layoutInfo.totalItemsCount
+                                    total > 0 && lastVisible >= total - 3
+                                }
+                            }
+                        }
+                        LaunchedEffect(shouldLoadMore) {
+                            if (shouldLoadMore) loadMore()
+                        }
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 120.dp, top = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -551,8 +676,19 @@ fun SubscriptionsScreen(
                                     onClick = {
                                         playerController?.playQueue(filtered, index, playAsVideo = true)
                                         onExpandPlayer()
-                                    }
+                                    },
+                                    onChannelClick = { openChannelFromTrack(track) }
                                 )
+                            }
+                            if (isLoadingMore) {
+                                item(key = "subs_loading_more") {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -579,7 +715,7 @@ fun SubscriptionsScreen(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
                     ) {
                         AsyncImage(
-                            model = channel.channelThumbnail,
+                            model = com.example.tsuki.ui.components.rememberAvatarImageModel(channel.channelThumbnail),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
@@ -600,6 +736,14 @@ fun SubscriptionsScreen(
                         }
                     }
                     SubSheetRow(
+                        icon = Icons.Rounded.AccountCircle,
+                        label = "Ver canal",
+                        onClick = {
+                            sheetChannel = null
+                            openChannelFromSub(channel)
+                        }
+                    )
+                    SubSheetRow(
                         icon = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                         label = if (isFav) stringResource(R.string.subs_unfav) else stringResource(R.string.subs_fav),
                         onClick = {
@@ -616,7 +760,7 @@ fun SubscriptionsScreen(
                         }
                     )
                     SubSheetRow(
-                        icon = if (isMuted) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                         label = if (isMuted) stringResource(R.string.subs_unmute) else stringResource(R.string.subs_mute),
                         onClick = {
                             sheetChannel = null
@@ -633,7 +777,7 @@ fun SubscriptionsScreen(
                         onClick = {
                             sheetChannel = null
                             if (selectedChannelId == channel.channelId) selectedChannelId = null
-                            scope.launch(Dispatchers.IO) { subRepo.unsubscribe(channel.channelId) }
+                            scope.launch(Dispatchers.IO) { subRepo.toggleSubscription(channel, subscribe = false) }
                             Toast.makeText(context, context.getString(R.string.subs_unfollowed, channel.channelName), Toast.LENGTH_SHORT).show()
                         }
                     )
@@ -653,6 +797,26 @@ fun SubscriptionsScreen(
                 onDismiss = { showNotifyRationale = false }
             )
         }
+    }
+
+    openChannelResult?.let { channel ->
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            ChannelScreen(
+                channelId = channel.channelId,
+                channelName = channel.name,
+                subscriberText = channel.subscriberText,
+                avatarUrl = channel.avatarUrl,
+                playerController = playerController,
+                onPlayVideo = { video, queue ->
+                    if (playerController != null) {
+                        playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), playAsVideo = true)
+                        onExpandPlayer()
+                    }
+                },
+                onBack = { openChannelResult = null }
+            )
+        }
+    }
     }
 }
 

@@ -398,9 +398,9 @@ fun PlaylistDetailScreen(
                 val safeStart = if (startIndex == 0 && list.size > 1) list.indices.random() else startIndex.coerceIn(0, list.lastIndex)
                 val head = list[safeStart]
                 val rest = list.toMutableList().apply { removeAt(safeStart) }.shuffled()
-                playerController.playQueue(listOf(head) + rest, 0, false)
+                playerController.playQueue(listOf(head) + rest, 0, false, queueTitle = playlist.title)
             } else {
-                playerController.playQueue(list, startIndex.coerceIn(0, list.lastIndex), false)
+                playerController.playQueue(list, startIndex.coerceIn(0, list.lastIndex), false, queueTitle = playlist.title)
             }
             onExpandPlayer()
         } else {
@@ -551,7 +551,9 @@ fun PlaylistDetailScreen(
                             ) {
                                 Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.common_shuffle), modifier = Modifier.size(22.dp))
                             }
-                                    val allDownloaded = tracks.isNotEmpty() && tracks.all { downloadEngine.isDownloaded(it.videoId ?: it.id) }
+                                    val allDownloaded = remember(tracks, isBatchDownloading) {
+                                        tracks.isNotEmpty() && tracks.all { downloadEngine.isDownloaded(it.videoId ?: it.id) }
+                                    }
                                     FilledTonalIconButton(
                                         onClick = {
                                             if (allDownloaded) {
@@ -745,7 +747,7 @@ fun PlaylistDetailScreen(
                     }
                 }
                 if (!isLoading && !loadFailed && tracks.size >= 5) {
-                    stickyHeader(key = "filter") {
+                    item(key = "filter") {
                         Surface(
                             color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
                             modifier = Modifier.fillMaxWidth()
@@ -791,25 +793,18 @@ fun PlaylistDetailScreen(
                                     ) {
                                         Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.common_sort))
                                     }
-                                    DropdownMenu(
-                                        expanded = showSortMenu,
-                                        onDismissRequest = { showSortMenu = false },
-                                        shape = RoundedCornerShape(24.dp),
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        tonalElevation = 3.dp
-                                    ) {
-                                        PlaylistSort.entries.forEach { mode ->
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(mode.labelRes)) },
-                                                leadingIcon = {
-                                                    if (sortMode == mode) Icon(Icons.Rounded.Check, contentDescription = null)
-                                                },
-                                                onClick = {
-                                                    sortMode = mode
-                                                    showSortMenu = false
-                                                }
-                                            )
-                                        }
+                                    if (showSortMenu) {
+                                        com.example.tsuki.ui.components.TsukiSelectSheet(
+                                            title = stringResource(R.string.common_sort),
+                                            options = PlaylistSort.entries.map { mode ->
+                                                com.example.tsuki.ui.components.TsukiSelectOption(
+                                                    label = stringResource(mode.labelRes),
+                                                    selected = sortMode == mode,
+                                                    onClick = { sortMode = mode }
+                                                )
+                                            },
+                                            onDismiss = { showSortMenu = false }
+                                        )
                                     }
                                 }
                             }
@@ -1077,11 +1072,11 @@ fun PlaylistDetailScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .statusBarsPadding()
         ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1306,95 +1301,73 @@ fun PlaylistDetailScreen(
 
         val trackToDelete = pendingDeleteTrack
         if (trackToDelete != null) {
-            AlertDialog(
-                onDismissRequest = { pendingDeleteTrack = null },
-                title = { Text(stringResource(R.string.pld_remove_title)) },
-                text = { Text(stringResource(R.string.pld_remove_confirm, trackToDelete.title)) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            pendingDeleteTrack = null
-                            val lid = localId
-                            if (lid != null) {
-                                scope.launch {
-                                    val key = trackToDelete.videoId ?: trackToDelete.id
-                                    val pos = tracks.indexOfFirst { (it.videoId ?: it.id) == key }
-                                    if (pos >= 0) {
-                                        localManager.removeTrack(lid, pos)
-                                        tracks = tracks.toMutableList().apply { removeAt(pos) }
-                                        android.widget.Toast.makeText(context, context.getString(R.string.pld_track_removed), android.widget.Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+            com.example.tsuki.ui.components.TsukiConfirmSheet(
+                title = stringResource(R.string.pld_remove_title),
+                message = stringResource(R.string.pld_remove_confirm, trackToDelete.title),
+                confirmLabel = stringResource(R.string.common_delete),
+                cancelLabel = stringResource(R.string.common_cancel),
+                destructive = true,
+                onDismiss = { pendingDeleteTrack = null },
+                onConfirm = {
+                    pendingDeleteTrack = null
+                    val lid = localId
+                    if (lid != null) {
+                        scope.launch {
+                            val key = trackToDelete.videoId ?: trackToDelete.id
+                            val pos = tracks.indexOfFirst { (it.videoId ?: it.id) == key }
+                            if (pos >= 0) {
+                                localManager.removeTrack(lid, pos)
+                                tracks = tracks.toMutableList().apply { removeAt(pos) }
+                                android.widget.Toast.makeText(context, context.getString(R.string.pld_track_removed), android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
-                    ) { Text(stringResource(R.string.common_delete)) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pendingDeleteTrack = null }) { Text(stringResource(R.string.common_cancel)) }
+                    }
                 }
             )
         }
 
         if (showRename) {
-            AlertDialog(
-                onDismissRequest = { showRename = false },
-                title = { Text(stringResource(R.string.pld_rename_title)) },
-                text = {
-                    TextField(
-                        value = renameText,
-                        onValueChange = { renameText = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = TextFieldDefaults.colors(
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            val lid = localId
-                            val name = renameText.trim()
-                            if (lid != null && name.isNotBlank()) {
-                                scope.launch {
-                                    localManager.renamePlaylist(lid, name)
-                                    displayTitle = name
-                                }
-                            }
-                            showRename = false
+            com.example.tsuki.ui.components.TsukiInputSheet(
+                title = stringResource(R.string.pld_rename_title),
+                value = renameText,
+                onValueChange = { renameText = it },
+                label = stringResource(R.string.lib_playlist_name),
+                confirmLabel = stringResource(R.string.common_save),
+                cancelLabel = stringResource(R.string.common_cancel),
+                confirmEnabled = renameText.isNotBlank(),
+                onDismiss = { showRename = false },
+                onConfirm = {
+                    val lid = localId
+                    val name = renameText.trim()
+                    if (lid != null && name.isNotBlank()) {
+                        scope.launch {
+                            localManager.renamePlaylist(lid, name)
+                            displayTitle = name
                         }
-                    ) { Text(stringResource(R.string.common_save)) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showRename = false }) { Text(stringResource(R.string.common_cancel)) }
+                    }
+                    showRename = false
                 }
             )
         }
 
         if (showDeleteConfirm) {
-            AlertDialog(
-                onDismissRequest = { showDeleteConfirm = false },
-                title = { Text(stringResource(R.string.lib_delete_playlist)) },
-                text = { Text(stringResource(R.string.pld_delete_confirm, displayTitle)) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            val lid = localId
-                            showDeleteConfirm = false
-                            if (lid != null) {
-                                scope.launch {
-                                    localManager.deletePlaylist(lid)
-                                    android.widget.Toast.makeText(context, context.getString(R.string.pld_deleted), android.widget.Toast.LENGTH_SHORT).show()
-                                    onBack()
-                                }
-                            }
+            com.example.tsuki.ui.components.TsukiConfirmSheet(
+                title = stringResource(R.string.lib_delete_playlist),
+                message = stringResource(R.string.pld_delete_confirm, displayTitle),
+                confirmLabel = stringResource(R.string.common_delete),
+                cancelLabel = stringResource(R.string.common_cancel),
+                destructive = true,
+                onDismiss = { showDeleteConfirm = false },
+                onConfirm = {
+                    val lid = localId
+                    showDeleteConfirm = false
+                    if (lid != null) {
+                        scope.launch {
+                            localManager.deletePlaylist(lid)
+                            android.widget.Toast.makeText(context, context.getString(R.string.pld_deleted), android.widget.Toast.LENGTH_SHORT).show()
+                            onBack()
                         }
-                    ) { Text(stringResource(R.string.common_delete)) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
+                    }
                 }
             )
         }

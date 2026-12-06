@@ -22,6 +22,7 @@ class LyricsPreloadManager(context: Context) {
 
     fun preloadNext(tracks: List<MediaTrack>, count: Int = 2, preferredProvider: String? = null) {
         preloadJob?.cancel()
+        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) return
         if (tracks.isEmpty()) return
 
         preloadJob = scope.launch {

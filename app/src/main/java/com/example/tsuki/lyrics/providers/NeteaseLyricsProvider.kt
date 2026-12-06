@@ -20,7 +20,7 @@ object NeteaseLyricsProvider : LyricsProvider {
 
     override val name: String = "NetEase"
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()

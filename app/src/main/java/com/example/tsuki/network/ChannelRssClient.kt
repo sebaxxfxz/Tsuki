@@ -44,7 +44,7 @@ data class ChannelRssEntry(
 
 class ChannelRssClient {
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()

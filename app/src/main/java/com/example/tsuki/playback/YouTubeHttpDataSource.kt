@@ -67,8 +67,8 @@ class YouTubeHttpDataSource private constructor(
         private fun sharedClient(): OkHttpClient {
             cachedClient?.let { return it }
             return synchronized(clientLock) {
-                cachedClient ?: OkHttpClient.Builder()
-                    .connectionPool(okhttp3.ConnectionPool(32, 5, TimeUnit.MINUTES))
+                cachedClient ?: com.example.tsuki.network.SharedHttpClient.newBuilder()
+                    .connectionPool(okhttp3.ConnectionPool(8, 2, TimeUnit.MINUTES))
                     .fastFallback(true)
                     .connectTimeout(8, TimeUnit.SECONDS)
                     .readTimeout(20, TimeUnit.SECONDS)

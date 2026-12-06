@@ -20,6 +20,7 @@ import com.example.tsuki.lyrics.providers.YouLyPlusLyricsProvider
 import com.example.tsuki.lyrics.providers.YouTubeLyricsProvider
 import com.example.tsuki.lyrics.providers.YouTubeSubtitleLyricsProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,15 +28,24 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 class LyricsHelper private constructor(private val context: Context) {
 
     private val db = LyricsDatabase.getInstance(context)
     private val cache = LruCache<String, String>(24)
+    private val negativeCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val inFlight = mutableMapOf<String, CompletableDeferred<String>>()
+    private val inFlightLock = Any()
+    private val providerPermits = Semaphore(MAX_CONCURRENT_PROVIDERS)
     private val upgradeAttempts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val upgradeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -79,49 +89,120 @@ class LyricsHelper private constructor(private val context: Context) {
         val cacheKey = cacheKeyFor(videoId, artist, title, preferredProvider)
 
         if (!forceRefresh) {
-            cache.get(cacheKey)?.let { cached ->
-                if (cached == LyricsUtils.LYRICS_NOT_FOUND) return@withContext cached
-                if (LyricsUtils.hasMeaningfulLyricsContent(cached)) {
-                    if (LyricsUtils.hasWordSyncedLyrics(cached)) return@withContext cached
-                    scheduleWordSyncedUpgrade(videoId, title, artist, durationSeconds, preferredProvider)
-                    return@withContext cached
+            val cached = cache.get(cacheKey)
+            if (cached != null && LyricsUtils.hasMeaningfulLyricsContent(cached)) {
+                if (LyricsUtils.hasWordSyncedLyrics(cached)) return@withContext cached
+                scheduleWordSyncedUpgrade(videoId, title, artist, durationSeconds, preferredProvider)
+                return@withContext cached
+            }
+            val negativeTime = negativeCache[cacheKey]
+            if (negativeTime != null) {
+                if (System.currentTimeMillis() - negativeTime < NEGATIVE_CACHE_TTL_MS) {
+                    return@withContext LyricsUtils.LYRICS_NOT_FOUND
+                } else {
+                    negativeCache.remove(cacheKey)
+                }
+            }
+        } else {
+            negativeCache.remove(cacheKey)
+        }
+
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val candidate = CompletableDeferred<String>()
+            val shared: CompletableDeferred<String>
+            synchronized(inFlightLock) {
+                if (!forceRefresh) {
+                    cache.get(cacheKey)?.let { return@withContext it }
+                }
+                shared = inFlight.getOrPut(cacheKey) { candidate }
+            }
+
+            if (shared !== candidate) {
+                try {
+                    return@withContext shared.await()
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
+            }
+
+            try {
+                val fetched = fetchInternal(videoId, title, artist, durationSeconds, forceRefresh, preferredProvider, cacheKey)
+                if (LyricsUtils.hasMeaningfulLyricsContent(fetched)) {
+                    synchronized(inFlightLock) {
+                        cache.put(cacheKey, fetched)
+                    }
+                    negativeCache.remove(cacheKey)
+                } else {
+                    negativeCache[cacheKey] = System.currentTimeMillis()
+                }
+                shared.complete(fetched)
+                return@withContext fetched
+            } catch (e: Throwable) {
+                shared.completeExceptionally(e)
+                throw e
+            } finally {
+                synchronized(inFlightLock) {
+                    if (inFlight[cacheKey] === shared) {
+                        inFlight.remove(cacheKey)
+                    }
                 }
             }
         }
+        error("unreachable")
+    }
 
+    private suspend fun fetchInternal(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationSeconds: Int,
+        forceRefresh: Boolean,
+        preferredProvider: String?,
+        cacheKey: String
+    ): String {
         if (!forceRefresh) {
             val cachedDb = db.getCachedLyrics(videoId)
             if (cachedDb != null && LyricsUtils.hasMeaningfulLyricsContent(cachedDb.raw)) {
-                val isPreferredMatch = preferredProvider.isNullOrBlank() ||
+                val isUserEdited = cachedDb.source.equals("USER", ignoreCase = true)
+                val isPreferredMatch = isUserEdited ||
+                    preferredProvider.isNullOrBlank() ||
                     preferredProvider.equals("Auto", ignoreCase = true) ||
                     cachedDb.source.equals(preferredProvider, ignoreCase = true)
                 if (isPreferredMatch) {
-                    cache.put(cacheKey, cachedDb.raw)
-                    if (!LyricsUtils.hasWordSyncedLyrics(cachedDb.raw)) {
+                    if (!isUserEdited && !LyricsUtils.hasWordSyncedLyrics(cachedDb.raw)) {
                         scheduleWordSyncedUpgrade(videoId, title, artist, durationSeconds, preferredProvider)
                     }
-                    return@withContext cachedDb.raw
+                    return cachedDb.raw
                 }
+                scheduleWordSyncedUpgrade(videoId, title, artist, durationSeconds, preferredProvider)
+                return cachedDb.raw
             }
         }
 
         val providers = providerChain(preferredProvider)
         val result = fetchBest(videoId, title, artist, durationSeconds, providers)
-        if (result != null) {
-            cache.put(cacheKey, result.lyrics)
+        if (result != null && LyricsUtils.hasMeaningfulLyricsContent(result.lyrics)) {
             db.saveLyrics(videoId, title, artist, result.lyrics, providers.getOrNull(result.index)?.name ?: "Cached")
-            return@withContext result.lyrics
+            return result.lyrics
         }
 
         android.util.Log.w("LyricsHelper", "All providers exhausted, no lyrics found")
-        cache.put(cacheKey, LyricsUtils.LYRICS_NOT_FOUND)
-        LyricsUtils.LYRICS_NOT_FOUND
+        return LyricsUtils.LYRICS_NOT_FOUND
     }
 
     private data class FetchResult(val index: Int, val lyrics: String)
 
     private fun cacheKeyFor(videoId: String, artist: String, title: String, preferredProvider: String?): String =
         "${videoId}_${LyricsSanitizer.cleanArtist(artist)}_${LyricsSanitizer.cleanTitle(title)}_${preferredProvider ?: "auto"}".replace(" ", "")
+
+    private fun lyricsQuality(lyrics: String): Int = when {
+        LyricsUtils.hasWordSyncedLyrics(lyrics) -> QUALITY_WORD_SYNCED
+        LyricsUtils.isLineSyncedLyrics(lyrics) -> QUALITY_LINE_SYNCED
+        LyricsUtils.hasMeaningfulLyricsContent(lyrics) -> QUALITY_PLAIN
+        else -> 0
+    }
 
     private suspend fun fetchBest(
         videoId: String,
@@ -130,13 +211,37 @@ class LyricsHelper private constructor(private val context: Context) {
         durationSeconds: Int,
         providers: List<LyricsProvider>
     ): FetchResult? = coroutineScope {
+        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) {
+            val capped = providers.take(DATA_SAVER_MAX_PROVIDERS)
+            for ((index, provider) in capped.withIndex()) {
+                val result = try {
+                    withTimeoutOrNull(DATA_SAVER_PROVIDER_TIMEOUT_MS) {
+                        provider.getLyrics(videoId, title, artist, durationSeconds)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("LyricsHelper", "Provider ${provider.name} threw exception", e)
+                    null
+                }
+                val lyrics = result?.getOrNull()?.takeIf { LyricsUtils.hasMeaningfulLyricsContent(it) }
+                if (lyrics != null) {
+                    return@coroutineScope FetchResult(index, lyrics)
+                }
+            }
+            return@coroutineScope null
+        }
         val results = Channel<FetchResult>(Channel.UNLIMITED)
         val finished = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
         val jobs: List<Job> = providers.mapIndexed { index, provider ->
             launch {
                 try {
                     val result = try {
-                        withTimeout(4_000) { provider.getLyrics(videoId, title, artist, durationSeconds) }
+                        providerPermits.withPermit {
+                            withTimeout(PROVIDER_TIMEOUT_MS) {
+                                provider.getLyrics(videoId, title, artist, durationSeconds)
+                            }
+                        }
                     } catch (e: TimeoutCancellationException) {
                         android.util.Log.w("LyricsHelper", "Provider ${provider.name} timed out")
                         null
@@ -158,29 +263,33 @@ class LyricsHelper private constructor(private val context: Context) {
             results.close()
         }
 
-        var wordSynced: FetchResult? = null
-        val candidates = HashMap<Int, String>()
+        var best: FetchResult? = null
+        var bestQuality = 0
+        var deadline = System.currentTimeMillis() + TOTAL_TIMEOUT_MS
+
         try {
-            for (result in results) {
-                if (LyricsUtils.hasWordSyncedLyrics(result.lyrics)) {
-                    wordSynced = result
+            while (true) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                val result = withTimeoutOrNull(remaining) { results.receiveCatching().getOrNull() } ?: break
+                val quality = lyricsQuality(result.lyrics)
+                if (quality > 0) {
+                    if (quality > bestQuality || (quality == bestQuality && (best == null || result.index < best.index))) {
+                        best = result
+                        bestQuality = quality
+                    }
+                    val grace = if (bestQuality == QUALITY_WORD_SYNCED) PRIORITY_GRACE_MS else QUALITY_GRACE_MS
+                    deadline = minOf(deadline, System.currentTimeMillis() + grace)
+                }
+                if (bestQuality == QUALITY_WORD_SYNCED && best != null && (0 until best.index).all { it in finished }) {
                     break
                 }
-                candidates[result.index] = result.lyrics
-                if (LyricsUtils.isLineSyncedLrc(result.lyrics) &&
-                    (0 until result.index).all { it in finished }) break
             }
         } finally {
             closer.cancel()
             jobs.forEach { it.cancel() }
         }
-        wordSynced ?: pickBest(candidates)
-    }
-
-    private fun pickBest(candidates: Map<Int, String>): FetchResult? {
-        val lineSynced = candidates.entries.filter { LyricsUtils.isLineSyncedLrc(it.value) }.minByOrNull { it.key }
-        val chosen = lineSynced ?: candidates.entries.minByOrNull { it.key }
-        return chosen?.let { FetchResult(it.key, it.value) }
+        best
     }
 
     private fun scheduleWordSyncedUpgrade(
@@ -190,12 +299,17 @@ class LyricsHelper private constructor(private val context: Context) {
         durationSeconds: Int,
         preferredProvider: String?
     ) {
+        if (!com.example.tsuki.network.DataSaverNetworkPolicy.shouldRunWordSyncedUpgrade(
+                com.example.tsuki.network.AudioQualityPolicy.isActive()
+            )
+        ) return
         val key = "${videoId}_${preferredProvider ?: "auto"}"
         if (!upgradeAttempts.add(key)) return
         upgradeScope.launch {
             runCatching {
                 val providers = providerChain(preferredProvider)
                 val result = fetchBest(videoId, title, artist, durationSeconds, providers) ?: return@launch
+                if (!LyricsUtils.hasMeaningfulLyricsContent(result.lyrics)) return@launch
                 if (!LyricsUtils.hasWordSyncedLyrics(result.lyrics)) return@launch
                 cache.put(cacheKeyFor(videoId, artist, title, preferredProvider), result.lyrics)
                 db.saveLyrics(videoId, title, artist, result.lyrics, providers.getOrNull(result.index)?.name ?: "Cached")
@@ -204,6 +318,19 @@ class LyricsHelper private constructor(private val context: Context) {
     }
 
     companion object {
+        private const val MAX_CONCURRENT_PROVIDERS = 6
+        private const val QUALITY_GRACE_MS = 1_500L
+        private const val PRIORITY_GRACE_MS = 350L
+        private const val PROVIDER_TIMEOUT_MS = 8_000L
+        private const val DATA_SAVER_PROVIDER_TIMEOUT_MS = 4_000L
+        private const val DATA_SAVER_MAX_PROVIDERS = 4
+        private const val TOTAL_TIMEOUT_MS = 12_000L
+        private const val NEGATIVE_CACHE_TTL_MS = 30_000L
+
+        private const val QUALITY_PLAIN = 1
+        private const val QUALITY_LINE_SYNCED = 2
+        private const val QUALITY_WORD_SYNCED = 3
+
         @Volatile private var instance: LyricsHelper? = null
 
         fun getInstance(context: Context): LyricsHelper =

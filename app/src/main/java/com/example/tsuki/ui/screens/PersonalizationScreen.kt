@@ -285,27 +285,18 @@ fun PersonalizationScreen(
         }
 
         if (showResetDialog) {
-            AlertDialog(
-                onDismissRequest = { showResetDialog = false },
-                title = { Text(stringResource(R.string.pers_reset_title)) },
-                text = { Text(stringResource(R.string.pers_reset_text)) },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                TSukiNeuroEngine.resetBrain(context)
-                                resetSuccess = true
-                                showResetDialog = false
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                    ) {
-                        Text(stringResource(R.string.pers_reset_go))
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showResetDialog = false }) {
-                        Text(stringResource(R.string.common_cancel))
+            com.example.tsuki.ui.components.TsukiConfirmSheet(
+                title = stringResource(R.string.pers_reset_title),
+                message = stringResource(R.string.pers_reset_text),
+                confirmLabel = stringResource(R.string.pers_reset_go),
+                cancelLabel = stringResource(R.string.common_cancel),
+                destructive = true,
+                onDismiss = { showResetDialog = false },
+                onConfirm = {
+                    scope.launch {
+                        TSukiNeuroEngine.resetBrain(context)
+                        resetSuccess = true
+                        showResetDialog = false
                     }
                 }
             )

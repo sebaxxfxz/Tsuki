@@ -32,6 +32,7 @@ private const val TAG = "TSukiFeedRepository"
 class TSukiFeedRepository(private val context: Context) {
 
     private val innerTubeClient = TSukiInnerTubeClient.getInstance()
+    private val authManager = com.example.tsuki.auth.YouTubeAuthManager.getInstance(context)
     private val channelRssClient = ChannelRssClient()
     private val ytExtractor = YouTubeExtractor()
     private val prefs = HomePreferences(context)
@@ -42,6 +43,8 @@ class TSukiFeedRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile var lastForYouContinuation: String? = null
+    @Volatile var lastFeedChips: List<com.example.tsuki.network.YouTubeFeedChip> = emptyList()
+    @Volatile var lastFeedWasPersonalized: Boolean = false
 
     private val discoveryQueriesEs = listOf(
         "música nueva esta semana", "lofi para estudiar", "rock en español", "reggaeton 2026",
@@ -90,10 +93,14 @@ class TSukiFeedRepository(private val context: Context) {
     suspend fun loadMoreForYou(continuation: String): com.example.tsuki.network.ForYouPage? =
         withContext(Dispatchers.IO) {
             try {
-                val auth = com.example.tsuki.auth.YouTubeAuthManager(context)
-                val cookie = auth.cookie.first()
-                if (cookie.isNullOrBlank()) return@withContext null
-                val page = innerTubeClient.fetchForYouVideos(cookie, auth.visitorData.first(), continuation)
+                val account = authManager.getActiveAccount() ?: return@withContext null
+                if (!com.example.tsuki.auth.hasValidAuthCookie(account.cookie)) return@withContext null
+                val page = innerTubeClient.fetchForYouVideos(
+                    cookie = account.cookie,
+                    visitorData = account.visitorData,
+                    continuation = continuation,
+                    dataSyncId = account.dataSyncId
+                )
                 lastForYouContinuation = page.continuation
                 Log.d(TAG, "loadMoreForYou got=${page.tracks.size} more=${page.continuation != null}")
                 page
@@ -103,24 +110,57 @@ class TSukiFeedRepository(private val context: Context) {
             }
         }
 
+    suspend fun loadFeedForChip(chip: com.example.tsuki.network.YouTubeFeedChip): com.example.tsuki.network.ForYouPage? =
+        withContext(Dispatchers.IO) {
+            try {
+                val token = chip.continuationToken ?: return@withContext null
+                val account = authManager.getActiveAccount() ?: return@withContext null
+                if (!com.example.tsuki.auth.hasValidAuthCookie(account.cookie)) return@withContext null
+                val page = innerTubeClient.fetchForYouVideos(
+                    cookie = account.cookie,
+                    visitorData = account.visitorData,
+                    continuation = token,
+                    dataSyncId = account.dataSyncId
+                )
+                lastForYouContinuation = page.continuation
+                page
+            } catch (e: Exception) {
+                Log.w(TAG, "loadFeedForChip failed: ${e.message}")
+                null
+            }
+        }
+
     @Serializable
     private data class CachedFeedEnvelope(
         val hl: String,
         val gl: String,
+        val accountId: String = "",
         val version: Int = 0,
         val savedAt: Long = 0L,
-        val payload: TSukiHomeFeed
+        val payload: TSukiHomeFeed,
+        val chips: List<com.example.tsuki.network.YouTubeFeedChip> = emptyList(),
+        val forYouContinuation: String? = null,
+        val isPersonalized: Boolean = false
     )
 
-    suspend fun getCachedFeed(): TSukiHomeFeed? = withContext(Dispatchers.IO) {
+    suspend fun getCachedFeed(
+        maxAgeMs: Long = if (com.example.tsuki.network.AudioQualityPolicy.isActive()) 24L * 60L * 60_000L else 30 * 60_000L
+    ): TSukiHomeFeed? = withContext(Dispatchers.IO) {
         try {
+            val currentAccountId = authManager.getActiveAccount()?.id ?: ""
             val file = File(context.cacheDir, "tsuki_home_feed_cache.json")
             if (file.exists()) {
                 val envelope = json.decodeFromString<CachedFeedEnvelope>(file.readText())
 
-                if (envelope.version >= 2 && envelope.hl == TSukiContentLocale.hl() && envelope.gl == TSukiContentLocale.gl() &&
-                    System.currentTimeMillis() - envelope.savedAt < 30 * 60_000L
+                if (envelope.version >= 3 &&
+                    envelope.accountId == currentAccountId &&
+                    envelope.hl == TSukiContentLocale.hl() &&
+                    envelope.gl == TSukiContentLocale.gl() &&
+                    System.currentTimeMillis() - envelope.savedAt < maxAgeMs
                 ) {
+                    lastFeedChips = envelope.chips
+                    lastForYouContinuation = envelope.forYouContinuation
+                    lastFeedWasPersonalized = envelope.isPersonalized
                     envelope.payload
                 } else null
             } else null
@@ -130,15 +170,25 @@ class TSukiFeedRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveCachedFeed(feed: TSukiHomeFeed) = withContext(Dispatchers.IO) {
+    suspend fun saveCachedFeed(
+        feed: TSukiHomeFeed,
+        chips: List<com.example.tsuki.network.YouTubeFeedChip> = emptyList(),
+        continuation: String? = null,
+        isPersonalized: Boolean = false
+    ) = withContext(Dispatchers.IO) {
         try {
+            val currentAccountId = authManager.getActiveAccount()?.id ?: ""
             val file = File(context.cacheDir, "tsuki_home_feed_cache.json")
             val envelope = CachedFeedEnvelope(
                 hl = TSukiContentLocale.hl(),
                 gl = TSukiContentLocale.gl(),
-                version = 2,
+                accountId = currentAccountId,
+                version = 3,
                 savedAt = System.currentTimeMillis(),
-                payload = feed
+                payload = feed,
+                chips = chips,
+                forYouContinuation = continuation,
+                isPersonalized = isPersonalized
             )
             file.writeText(json.encodeToString(envelope))
         } catch (e: Exception) {
@@ -147,10 +197,10 @@ class TSukiFeedRepository(private val context: Context) {
     }
 
     private suspend fun importAccountSubscriptions(): List<String> {
-        val auth = com.example.tsuki.auth.YouTubeAuthManager(context)
-        val cookie = auth.cookie.first()
-        if (cookie.isNullOrBlank() || !com.example.tsuki.auth.hasValidAuthCookie(cookie)) return emptyList()
-        val channels = innerTubeClient.fetchAccountSubscriptions(cookie, auth.visitorData.first())
+        val account = authManager.getActiveAccount() ?: return emptyList()
+        val cookie = account.cookie
+        if (cookie.isBlank() || !com.example.tsuki.auth.hasValidAuthCookie(cookie)) return emptyList()
+        val channels = innerTubeClient.fetchAccountSubscriptions(cookie, account.visitorData)
         if (channels.isEmpty()) return emptyList()
         val existing = subRepo.getAllIds().toSet()
         channels.filter { it.channelId !in existing }.forEach { channel ->
@@ -196,9 +246,128 @@ class TSukiFeedRepository(private val context: Context) {
         deferred.awaitAll().flatten().distinctBy { it.id }
     }
 
-    suspend fun loadFeed(): TSukiHomeFeed = withContext(Dispatchers.IO) {
+    suspend fun loadFeed(forceRefresh: Boolean = false): TSukiHomeFeed = withContext(Dispatchers.IO) {
         TSukiNeuroEngine.initialize(context)
+        val isDataSaver = com.example.tsuki.network.AudioQualityPolicy.isActive()
         val cached = getCachedFeed()
+        if (com.example.tsuki.network.DataSaverNetworkPolicy.shouldSkipAutoNetwork(
+                isDataSaver = isDataSaver,
+                isManualRefresh = forceRefresh,
+                hasValidCache = cached != null && cached.sections.isNotEmpty()
+            )
+        ) {
+            return@withContext cached!!
+        }
+        val account = authManager.getActiveAccount()
+        val isSignedIn = account != null && com.example.tsuki.auth.hasValidAuthCookie(account.cookie)
+
+        if (isSignedIn && account != null) {
+            val personalizedFeed = supervisorScope {
+                val accountSubsDeferred: kotlinx.coroutines.Deferred<List<String>>? = if (isDataSaver) {
+                    null
+                } else {
+                    async {
+                        try { importAccountSubscriptions() } catch (_: Exception) { emptyList() }
+                    }
+                }
+                val forYouDeferred = async {
+                    try {
+                        val first = innerTubeClient.fetchForYouVideos(
+                            cookie = account.cookie,
+                            visitorData = account.visitorData,
+                            continuation = null,
+                            dataSyncId = account.dataSyncId
+                        )
+                        val all = first.tracks.toMutableList()
+                        val allShorts = first.shorts.toMutableList()
+                        var cont = first.continuation
+                        if (!isDataSaver && all.isNotEmpty() && cont != null && all.size < 35) {
+                            val seen = all.map { it.id }.toMutableSet()
+                            val seenShorts = allShorts.map { it.id }.toMutableSet()
+                            try {
+                                val next = innerTubeClient.fetchForYouVideos(
+                                    cookie = account.cookie,
+                                    visitorData = account.visitorData,
+                                    continuation = cont,
+                                    dataSyncId = account.dataSyncId
+                                )
+                                all.addAll(next.tracks.filter { seen.add(it.id) })
+                                allShorts.addAll(next.shorts.filter { seenShorts.add(it.id) })
+                                cont = next.continuation
+                            } catch (_: Exception) {}
+                        }
+                        com.example.tsuki.network.ForYouPage(
+                            tracks = all,
+                            continuation = cont,
+                            chips = first.chips,
+                            shorts = allShorts
+                        )
+                    } catch (_: Exception) {
+                        com.example.tsuki.network.ForYouPage(emptyList())
+                    }
+                }
+
+                val forYouPage = forYouDeferred.await()
+                accountSubsDeferred?.await()
+
+                if (forYouPage.tracks.isNotEmpty()) {
+                    val inlineShorts = forYouPage.tracks.filter {
+                        it.isShort || (it.durationSeconds in 1..65) || it.title.contains("#shorts", ignoreCase = true)
+                    }.map { it.copy(isShort = true) }
+                    val combinedShorts = (forYouPage.shorts + inlineShorts).distinctBy { it.id }
+                    val shortIds = combinedShorts.map { it.id }.toSet()
+                    val mainTracks = forYouPage.tracks.filterNot { it.id in shortIds }
+                    val sections = buildList {
+                        if (mainTracks.isNotEmpty()) {
+                            add(TSukiFeedSection("Para ti", mainTracks))
+                        }
+                        if (combinedShorts.isNotEmpty()) {
+                            add(TSukiFeedSection("Shorts y Videos Cortos", combinedShorts))
+                        }
+                    }
+                    lastForYouContinuation = forYouPage.continuation
+                    lastFeedChips = forYouPage.chips
+                    lastFeedWasPersonalized = true
+                    TSukiHomeFeed(sections)
+                } else {
+                    null
+                }
+            }
+
+            if (personalizedFeed != null && personalizedFeed.sections.isNotEmpty()) {
+                try {
+                    saveCachedFeed(
+                        feed = personalizedFeed,
+                        chips = lastFeedChips,
+                        continuation = lastForYouContinuation,
+                        isPersonalized = true
+                    )
+                } catch (_: Exception) {}
+                return@withContext personalizedFeed
+            }
+            if (isDataSaver && cached != null && cached.sections.isNotEmpty()) {
+                return@withContext cached
+            }
+        }
+
+        if (isDataSaver) {
+            val guestFeed = try {
+                innerTubeClient.fetchGuestHomeFeed(account?.visitorData)
+            } catch (_: Exception) {
+                TSukiHomeFeed(emptyList())
+            }
+            if (guestFeed.sections.isNotEmpty()) {
+                lastForYouContinuation = null
+                lastFeedChips = emptyList()
+                lastFeedWasPersonalized = false
+                try {
+                    saveCachedFeed(feed = guestFeed, isPersonalized = false)
+                } catch (_: Exception) {}
+                return@withContext guestFeed
+            }
+            return@withContext cached ?: TSukiHomeFeed(emptyList())
+        }
+
         val brain = TSukiNeuroEngine.getBrainSnapshot()
         val selectedTopics = try { prefs.selectedTopics.first() } catch (_: Exception) { emptySet() }
             .ifEmpty { brain.preferredTopics }
@@ -206,7 +375,6 @@ class TSukiFeedRepository(private val context: Context) {
         val subIds = try { subRepo.getAllIds() } catch (_: Exception) { emptySet() }
         val history = try { historyManager.getRecentHistory(30) } catch (_: Exception) { emptyList() }
         val favIds = favoriteChannels.map { it.substringBefore("|") }.filter { it.isNotBlank() }.toSet()
-        val recoMode = try { com.example.tsuki.data.local.PlayerPreferences(context).recoSource.first() } catch (_: Exception) { com.example.tsuki.data.local.PlayerPreferences.RECO_SOURCE_MIXED }
 
         val isEnglish = com.example.tsuki.util.AppLocale.resolveTag(com.example.tsuki.util.AppLocale.readStored(context)) == com.example.tsuki.util.AppLocale.ENGLISH || TSukiContentLocale.hl().startsWith("en")
         val topicsToQuery = selectedTopics.ifEmpty {
@@ -225,14 +393,8 @@ class TSukiFeedRepository(private val context: Context) {
             val favTracksDeferred = async {
                 try { fetchFavoriteChannelsVideos(favoriteChannels) } catch (_: Exception) { emptyList() }
             }
-            val accountSubsDeferred = async {
-                try { importAccountSubscriptions() } catch (_: Exception) { emptyList() }
-            }
             val subTracksDeferred = async {
-                try {
-                    val accountSubIds = accountSubsDeferred.await()
-                    fetchSubscriptionVideos((subIds + accountSubIds).toSet())
-                } catch (_: Exception) { emptyList() }
+                try { fetchSubscriptionVideos(subIds) } catch (_: Exception) { emptyList() }
             }
             val historyTracksDeferred = async {
                 try {
@@ -246,123 +408,59 @@ class TSukiFeedRepository(private val context: Context) {
             val trendingDeferred = async {
                 try { ytExtractor.getHomeVideos() } catch (_: Exception) { emptyList() }
             }
-            val forYouDeferred = async {
-                try {
-                    val auth = com.example.tsuki.auth.YouTubeAuthManager(context)
-                    val sessionCookie = auth.cookie.first()
-                    if (!sessionCookie.isNullOrBlank() && com.example.tsuki.auth.hasValidAuthCookie(sessionCookie)) {
-                        val first = innerTubeClient.fetchForYouVideos(sessionCookie, auth.visitorData.first())
-                        val all = first.tracks.toMutableList()
-                        var cont = first.continuation
-                        if (all.isNotEmpty() && cont != null) {
-                            val seen = all.map { it.id }.toMutableSet()
-                            var pages = 0
-                            while (pages < 2 && all.size < 80) {
-                                try {
-                                    val next = innerTubeClient.fetchForYouVideos(sessionCookie, auth.visitorData.first(), cont)
-                                    all.addAll(next.tracks.filter { seen.add(it.id) })
-                                    cont = next.continuation ?: break
-                                    pages++
-                                } catch (_: Exception) { break }
-                            }
-                        }
-                        com.example.tsuki.network.ForYouPage(all, cont)
-                    } else com.example.tsuki.network.ForYouPage(emptyList())
-                } catch (_: Exception) { com.example.tsuki.network.ForYouPage(emptyList()) }
-            }
-            val exploreDeferred = async {
-                try {
-                    val auth = com.example.tsuki.auth.YouTubeAuthManager(context)
-                    val ck = auth.cookie.first()
-                    if (ck != null && recoMode != com.example.tsuki.data.local.PlayerPreferences.RECO_SOURCE_YOUTUBE &&
-                        com.example.tsuki.auth.hasValidAuthCookie(ck)
-                    ) {
-                        val seen = mutableSetOf<String>()
-                        val out = mutableListOf<TSukiFeedSection>()
-                        for (kind in listOf("explore", "new_releases")) {
-                            val fetched = innerTubeClient.fetchMusicExploreFeed(ck, auth.visitorData.first(), auth.dataSyncId.first(), kind)
-                            for (section in fetched) {
-                                val fresh = section.tracks.filter { seen.add(it.id) }
-                                if (fresh.isNotEmpty()) out.add(section.copy(tracks = fresh.take(12)))
-                            }
-                        }
-                        out
-                    } else emptyList()
-                } catch (_: Exception) { emptyList() }
-            }
+
             val topicResults = topicDeferredList.awaitAll().toMap()
             val favTracks = favTracksDeferred.await()
             val subTracks = subTracksDeferred.await()
             val historyTracks = historyTracksDeferred.await()
             val trendingTracks = trendingDeferred.await()
-            val forYouPage = forYouDeferred.await()
-            val accountSubIds = accountSubsDeferred.await()
-            val exploreSections = exploreDeferred.await()
-            val forYouTracks = forYouPage.tracks
-            lastForYouContinuation = forYouPage.continuation
+            lastForYouContinuation = null
+            lastFeedChips = emptyList()
+            lastFeedWasPersonalized = false
+
             val combinedSubs = (favTracks + subTracks).distinctBy { it.id }
-            val userSubs = (subIds + favIds + accountSubIds).toSet()
+            val userSubs = (subIds + favIds).toSet()
             val allCandidates = (topicResults.values.flatten() + combinedSubs + historyTracks + trendingTracks).distinctBy { it.id }
             val rankedAll = try { TSukiNeuroEngine.rank(allCandidates, userSubs) } catch (_: Exception) { allCandidates }
             val sections = mutableListOf<TSukiFeedSection>()
 
-            val forYouShorts = forYouTracks.filter {
-                it.isShort || (it.durationSeconds in 1..65) || it.title.contains("#shorts", true)
-            }.map { it.copy(isShort = true) }
-            val forYouShortIds = forYouShorts.map { it.id }.toSet()
-            val forYouMain = forYouTracks.filterNot { it.id in forYouShortIds }
-
-            if (forYouMain.isNotEmpty()) {
-                if (exploreSections.isNotEmpty()) {
-                    val exploreTsuki = recoMode == com.example.tsuki.data.local.PlayerPreferences.RECO_SOURCE_TSUKI
-                    val exploreHead = if (exploreTsuki) exploreSections else exploreSections.take(1)
-                    val exploreTail = if (exploreTsuki) emptyList() else exploreSections.drop(1)
-                    sections.addAll(exploreHead)
-                    sections.add(TSukiFeedSection("Para ti", forYouMain))
-                    if (exploreTail.isNotEmpty()) {
-                        sections.addAll(exploreTail)
-                    }
-                } else {
-                    sections.add(TSukiFeedSection("Para ti", forYouMain))
+            if (rankedAll.isNotEmpty()) {
+                val varied = try { TSukiNeuroEngine.rank(rankedAll.take(45), userSubs) } catch (_: Exception) { rankedAll.take(45) }
+                sections.add(TSukiFeedSection("Para ti", (varied.ifEmpty { rankedAll.take(45) }).shuffled().take(15)))
+            }
+            val shorts = allCandidates.filter {
+                it.isShort || (it.durationSeconds in 1..65) || it.title.contains("#shorts", ignoreCase = true)
+            }.take(12)
+            if (shorts.isNotEmpty()) {
+                sections.add(TSukiFeedSection("Shorts y Videos Cortos", shorts))
+            }
+            if (combinedSubs.isNotEmpty()) {
+                val rankedSub = try { TSukiNeuroEngine.rank(combinedSubs, userSubs) } catch (_: Exception) { combinedSubs }
+                sections.add(TSukiFeedSection("Canales que sigues", rankedSub.take(12)))
+            }
+            topicResults.forEach { (topic, tracks) ->
+                if (tracks.isNotEmpty()) {
+                    val rankedTopic = try { TSukiNeuroEngine.rank(tracks, userSubs) } catch (_: Exception) { tracks }
+                    val localizedTopic = TSukiTopicCatalog.getLocalizedTopic(topic, isEnglish)
+                    sections.add(TSukiFeedSection(localizedTopic, rankedTopic.take(15)))
                 }
-                if (forYouShorts.isNotEmpty()) {
-                    sections.add(TSukiFeedSection("Shorts y Videos Cortos", forYouShorts))
-                }
-                if (combinedSubs.isNotEmpty()) {
-                    sections.add(TSukiFeedSection("Canales que sigues", combinedSubs.take(15)))
-                }
-            } else {
-                if (rankedAll.isNotEmpty()) {
-                    val varied = try { TSukiNeuroEngine.rank(rankedAll.take(45), userSubs) } catch (_: Exception) { rankedAll.take(45) }
-                    sections.add(TSukiFeedSection("Para ti", (varied.ifEmpty { rankedAll.take(45) }).shuffled().take(15)))
-                }
-                val shorts = allCandidates.filter {
-                    it.isShort || (it.durationSeconds in 1..65) || it.title.contains("#shorts", ignoreCase = true)
-                }.take(12)
-                if (shorts.isNotEmpty()) {
-                    sections.add(TSukiFeedSection("Shorts y Videos Cortos", shorts))
-                }
-                if (combinedSubs.isNotEmpty()) {
-                    val rankedSub = try { TSukiNeuroEngine.rank(combinedSubs, userSubs) } catch (_: Exception) { combinedSubs }
-                    sections.add(TSukiFeedSection("Canales que sigues", rankedSub.take(12)))
-                }
-                topicResults.forEach { (topic, tracks) ->
-                    if (tracks.isNotEmpty()) {
-                        val rankedTopic = try { TSukiNeuroEngine.rank(tracks, userSubs) } catch (_: Exception) { tracks }
-                        val localizedTopic = TSukiTopicCatalog.getLocalizedTopic(topic, isEnglish)
-                        sections.add(TSukiFeedSection(localizedTopic, rankedTopic.take(15)))
-                    }
-                }
-                if (trendingTracks.isNotEmpty()) {
-                    val rankedTrending = try { TSukiNeuroEngine.rank(trendingTracks, userSubs) } catch (_: Exception) { trendingTracks }
-                    sections.add(TSukiFeedSection("Tendencias", rankedTrending.take(12)))
-                }
+            }
+            if (trendingTracks.isNotEmpty()) {
+                val rankedTrending = try { TSukiNeuroEngine.rank(trendingTracks, userSubs) } catch (_: Exception) { trendingTracks }
+                sections.add(TSukiFeedSection("Tendencias", rankedTrending.take(12)))
             }
             TSukiHomeFeed(sections)
         }
 
         if (result.sections.isNotEmpty()) {
-            try { saveCachedFeed(result) } catch (_: Exception) {}
+            try {
+                saveCachedFeed(
+                    feed = result,
+                    chips = emptyList(),
+                    continuation = null,
+                    isPersonalized = false
+                )
+            } catch (_: Exception) {}
         }
         if (result.sections.isEmpty() && cached != null && cached.sections.isNotEmpty()) {
             return@withContext cached

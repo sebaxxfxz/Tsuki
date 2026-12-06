@@ -1,5 +1,6 @@
 package com.example.tsuki.playback
 
+import androidx.media3.common.Player
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -12,6 +13,38 @@ const val PREPARE_AHEAD_MS = 8_000L
 const val END_GUARD_MS = 300L
 const val FRAME_MS = 50L
 const val MAX_ALLOWED_DRIFT_MS = 75L
+const val CROSSFADE_HANDOFF_GRACE_MS = 3_000L
+
+fun isRecentCrossfadeHandoff(
+    transitionTrackId: String?,
+    handoffTrackId: String?,
+    handoffAtMs: Long,
+    nowMs: Long,
+    graceMs: Long = CROSSFADE_HANDOFF_GRACE_MS
+): Boolean {
+    if (transitionTrackId.isNullOrBlank() || handoffTrackId.isNullOrBlank()) return false
+    if (transitionTrackId != handoffTrackId) return false
+    if (handoffAtMs <= 0L || nowMs < handoffAtMs) return false
+    return (nowMs - handoffAtMs) <= graceMs
+}
+
+fun shouldResetPositionOnTransition(
+    reason: Int,
+    isRecentCrossfadeHandoff: Boolean
+): Boolean {
+    if (isRecentCrossfadeHandoff) return false
+    return reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+        reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+}
+
+fun shouldPreAppendNextTrack(
+    crossfadeEnabled: Boolean,
+    crossfadeActive: Boolean,
+    gaplessSameAlbum: Boolean
+): Boolean {
+    if (crossfadeActive) return false
+    return !crossfadeEnabled || gaplessSameAlbum
+}
 
 fun needsCorrectiveCrossfadeSeek(
     primaryPositionMs: Long,
@@ -29,15 +62,38 @@ fun hasPlaybackPositionAdvanced(
     currentPositionMs: Long
 ): Boolean = currentPositionMs > positionAfterSeekMs
 
+fun smootherstep(progress: Float): Float {
+    if (!progress.isFinite() || progress <= 0f) return 0f
+    if (progress >= 1f) return 1f
+    return progress * progress * progress * (progress * (progress * 6f - 15f) + 10f)
+}
+
 fun equalPowerGains(progress: Float): EqualPowerGains {
-    val p = when {
-        progress < 0f -> 0f
-        progress > 1f -> 1f
-        else -> progress
-    }
-    val angle = p * 1.5707963267948966
+    val shaped = smootherstep(progress)
+    val angle = shaped * 1.5707963267948966
     return EqualPowerGains(
         outgoing = cos(angle).toFloat(),
         incoming = sin(angle).toFloat()
     )
+}
+
+fun clampSeekTargetMs(positionMs: Long, knownDurationMs: Long?): Long {
+    val nonNegative = positionMs.coerceAtLeast(0L)
+    val dur = knownDurationMs?.takeIf { it > 0L } ?: return nonNegative
+    val tailMarginMs = if (dur > 6_000L) 2_000L else 500L
+    val maxSeek = (dur - tailMarginMs).coerceAtLeast(0L)
+    return nonNegative.coerceIn(0L, maxSeek)
+}
+
+fun computePrematureSeekEndRecoveryMs(
+    msSinceUserSeek: Long,
+    alreadyRecovered: Boolean,
+    knownDurationMs: Long,
+    pendingSeekMs: Long
+): Long? {
+    if (alreadyRecovered) return null
+    if (msSinceUserSeek !in 0L..2_500L) return null
+    if (knownDurationMs <= 8_000L) return null
+    val fallbackTail = (knownDurationMs - 5_000L).coerceAtLeast(0L)
+    return if (pendingSeekMs in 1L..fallbackTail) pendingSeekMs else fallbackTail
 }

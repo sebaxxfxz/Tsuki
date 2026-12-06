@@ -43,4 +43,11 @@ class SearchHistoryPolicyTest {
         assertEquals(10, result.size)
         assertEquals("q5", result.first())
     }
+
+    @Test
+    fun sharedHistoryDeduplicatesBetweenVideoAndMusicSubmissions() {
+        val afterVideo = SearchHistoryPolicy.merge(emptyList(), "Daft Punk")
+        val afterMusic = SearchHistoryPolicy.merge(afterVideo, "daft punk")
+        assertEquals(listOf("daft punk"), afterMusic)
+    }
 }

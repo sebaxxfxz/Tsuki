@@ -35,7 +35,7 @@ fun SettingsGroup(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = 16.dp)
             .animateContentSize(animationSpec = M3MotionTokens.spatialDefault())
     ) {
         Row(
@@ -61,7 +61,7 @@ fun SettingsGroup(
         Card(
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                containerColor = MaterialTheme.colorScheme.surfaceContainer
             ),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             modifier = Modifier.fillMaxWidth()
@@ -85,14 +85,14 @@ fun PreferenceIcon(
 ) {
     Box(
         modifier = modifier
-            .size(38.dp)
+            .size(40.dp)
             .background(
                 color = if (enabled) {
-                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                    MaterialTheme.colorScheme.secondaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
                 },
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(14.dp)
             ),
         contentAlignment = Alignment.Center
     ) {

@@ -13,8 +13,8 @@ import kotlinx.coroutines.withContext
 
 object NextTrackPrecacher {
 
-    private const val MAX_PRECACHE_BYTES = 14L * 1024L * 1024L
-    private const val MIN_USEFUL_BYTES = 512L * 1024L
+    private const val MAX_PRECACHE_BYTES = 512L * 1024L
+    private const val MIN_USEFUL_BYTES = 256L * 1024L
 
     suspend fun precache(
         context: android.content.Context,
@@ -22,19 +22,14 @@ object NextTrackPrecacher {
         extractor: YouTubeExtractor,
         qualityPref: String
     ): Unit = withContext(Dispatchers.IO) {
+        if (com.example.tsuki.network.AudioQualityPolicy.dataSaverActive) return@withContext
         if (track.isLocal) return@withContext
         val videoId = track.videoId ?: track.id
         if (videoId.length != 11) return@withContext
         val cache: Cache = runCatching { PlayerCacheProvider.get(context.applicationContext) }.getOrNull() ?: return@withContext
         val detailed = runCatching { extractor.getStreamUrlsDetailed(videoId) }.getOrNull() ?: return@withContext
-        val audioUrl = detailed.audioUrl ?: return@withContext
-        val option = if (qualityPref.equals("Auto", ignoreCase = true)) {
-            detailed.availableQualities.firstOrNull { it.label.contains("720p") } ?: detailed.availableQualities.firstOrNull()
-        } else {
-            detailed.availableQualities.find { it.label == qualityPref } ?: detailed.availableQualities.firstOrNull()
-        }
-        val qualityLabel = if (qualityPref.equals("Auto", ignoreCase = true)) "Auto" else (option?.label ?: "Auto")
-        val key = "${track.id}_$qualityLabel"
+        val audioUrl = detailed.resolveAudioChoiceForPolicy()?.url ?: detailed.audioUrl ?: return@withContext
+        val key = com.example.tsuki.network.AudioQualityPolicy.audioCacheKey(track.id)
         if (cache.getCachedBytes(key, 0, Long.MAX_VALUE) >= MIN_USEFUL_BYTES) return@withContext
         val upstreamFactory = DefaultDataSource.Factory(
             context.applicationContext,

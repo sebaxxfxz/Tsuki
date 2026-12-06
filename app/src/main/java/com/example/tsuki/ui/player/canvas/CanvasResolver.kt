@@ -6,55 +6,87 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.example.tsuki.lyrics.LyricsSanitizer
+import java.util.Locale
 
-private val canvasMemo = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, String?>?>()
+private val resolutionEngine = CanvasResolutionEngine(
+    appleGateway = AppleMusicCanvas,
+    proxyGateway = ProxyCanvasClient,
+    tidalGateway = TidalCanvasClient,
+    defaultStorefront = {
+        val country = Locale.getDefault().country
+        if (country.length == 2) country.lowercase(Locale.ROOT) else "us"
+    },
+    positiveTtlMs = 7L * 86_400_000L,
+    diskCache = CanvasDiskCache.metadataCache
+)
 
 suspend fun resolveCanvasUrls(
     trackId: String,
     title: String,
+    artist: String,
+    album: String? = null,
+    preferVertical: Boolean = false
+): Pair<String?, String?>? {
+    if (com.example.tsuki.network.AudioQualityPolicy.isActive()) return null
+    val artwork = resolutionEngine.resolveForTrack(trackId, title, artist, album) ?: return null
+    return preparePlaybackUrls(cacheKey = trackId, artwork = artwork, preferVertical = preferVertical)
+}
+
+suspend fun resolveAlbumCanvasUrls(
+    albumKey: String,
+    albumTitle: String,
     artist: String
 ): Pair<String?, String?>? {
-    canvasMemo[trackId]?.let { return it }
+    if (com.example.tsuki.network.AudioQualityPolicy.isActive()) return null
+    val artwork = resolutionEngine.resolveForAlbum(albumKey, albumTitle, artist) ?: return null
+    return preparePlaybackUrls(cacheKey = "album_$albumKey", artwork = artwork, preferVertical = false)
+}
 
-    val cleanArtist = LyricsSanitizer.cleanArtist(artist)
-    val cleanTitle = LyricsSanitizer.cleanTitle(title)
-
-    val remote = AppleMusicCanvas.getBySongArtist(
-        song = cleanTitle.ifBlank { title },
-        artist = cleanArtist.ifBlank { artist }
-    ) ?: AppleMusicCanvas.getBySongArtist(
-        song = AppleMusicCanvas.simplify(title).replaceFirstChar { it.uppercase() },
-        artist = cleanArtist.ifBlank { artist }
-    )
-
-    if (remote == null || !AppleMusicCanvas.matchesSongIdentity(remote, title, artist)) {
-        return null
-    }
-
-    var primary = remote.animated?.trim().takeUnless { it.isNullOrEmpty() }
-    var fallback = remote.animatedVertical?.trim().takeUnless { it.isNullOrEmpty() }
-    if (fallback == primary) fallback = null
-
+private suspend fun preparePlaybackUrls(
+    cacheKey: String,
+    artwork: CanvasArtwork,
+    preferVertical: Boolean
+): Pair<String?, String?>? {
+    var primary = artwork.primaryUrl(preferVertical)
+    val fallback = artwork.fallbackUrl(preferVertical)
     if (primary != null && !primary.contains(".m3u8")) {
-        CanvasDiskCache.ensureDownloaded(trackId, primary)?.let { primary = it.toURI().toString() }
+        CanvasDiskCache.ensureDownloaded(cacheKey, primary)?.let { primary = it.toURI().toString() }
     }
-
-    val result = if (primary != null || fallback != null) Pair(primary, fallback) else null
-    if (result != null) canvasMemo[trackId] = result
-    return result
+    return if (primary != null || fallback != null) Pair(primary, fallback) else null
 }
 
 @Composable
 fun rememberCanvasUrls(
     trackId: String?,
     title: String?,
+    artist: String?,
+    album: String? = null,
+    preferVertical: Boolean = false
+): Pair<String?, String?>? {
+    var urls by remember(trackId, preferVertical) { mutableStateOf<Pair<String?, String?>?>(null) }
+    LaunchedEffect(trackId, title, artist, album, preferVertical) {
+        if (trackId.isNullOrBlank() || title.isNullOrBlank() || artist.isNullOrBlank()) {
+            urls = null
+            return@LaunchedEffect
+        }
+        urls = resolveCanvasUrls(trackId, title, artist, album, preferVertical)
+    }
+    return urls
+}
+
+@Composable
+fun rememberAlbumCanvasUrls(
+    albumKey: String?,
+    albumTitle: String?,
     artist: String?
 ): Pair<String?, String?>? {
-    var urls by remember(trackId) { mutableStateOf<Pair<String?, String?>?>(null) }
-    LaunchedEffect(trackId, title, artist) {
-        if (trackId.isNullOrBlank() || title.isNullOrBlank() || artist.isNullOrBlank()) return@LaunchedEffect
-        urls = resolveCanvasUrls(trackId, title, artist)
+    var urls by remember(albumKey) { mutableStateOf<Pair<String?, String?>?>(null) }
+    LaunchedEffect(albumKey, albumTitle, artist) {
+        if (albumKey.isNullOrBlank() || albumTitle.isNullOrBlank() || artist.isNullOrBlank()) {
+            urls = null
+            return@LaunchedEffect
+        }
+        urls = resolveAlbumCanvasUrls(albumKey, albumTitle, artist)
     }
     return urls
 }

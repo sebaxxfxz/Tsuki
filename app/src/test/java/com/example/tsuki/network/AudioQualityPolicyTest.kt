@@ -14,6 +14,7 @@ class AudioQualityPolicyTest {
     @After
     fun reset() {
         AudioQualityPolicy.effectiveQuality = PlayerPreferences.AUDIO_QUALITY_HIGH
+        AudioQualityPolicy.setDataSaverActive(false)
     }
 
     @Test
@@ -81,5 +82,69 @@ class AudioQualityPolicyTest {
     @Test
     fun `empty stream list returns null`() {
         assertEquals(null, AudioQualityPolicy.selectStream(emptyList<FakeStream>()) { it.bitrate })
+    }
+
+    private data class FakeCodecStream(val bitrate: Int, val isOpus: Boolean)
+
+    @Test
+    fun `kbps bitrates normalize to bps so low does not pick highest stream`() {
+        AudioQualityPolicy.effectiveQuality = PlayerPreferences.AUDIO_QUALITY_LOW
+        val kbpsStreams = listOf(
+            FakeCodecStream(160, isOpus = true),
+            FakeCodecStream(128, isOpus = false),
+            FakeCodecStream(70, isOpus = true),
+            FakeCodecStream(50, isOpus = true),
+            FakeCodecStream(48, isOpus = false)
+        )
+        val picked = AudioQualityPolicy.selectStream(
+            streams = kbpsStreams,
+            bitrateOf = { it.bitrate },
+            isOpus = { it.isOpus }
+        )
+        assertEquals(70, picked?.bitrate)
+        assertEquals(true, picked?.isOpus)
+    }
+
+    @Test
+    fun `data saver forces low even on unmetered network and builds quality cache key`() {
+        assertEquals(
+            PlayerPreferences.AUDIO_QUALITY_LOW,
+            AudioQualityPolicy.computeEffective(PlayerPreferences.AUDIO_QUALITY_HIGH, dataSaver = true, metered = false)
+        )
+        assertEquals("abc12345678_audio_low", AudioQualityPolicy.audioCacheKey("abc12345678", PlayerPreferences.AUDIO_QUALITY_LOW))
+    }
+
+    @Test
+    fun `saver forces low on unmetered and prefers 70k opus under ceiling`() {
+        AudioQualityPolicy.setDataSaverActive(true)
+        AudioQualityPolicy.effectiveQuality = AudioQualityPolicy.computeEffective(
+            userQuality = PlayerPreferences.AUDIO_QUALITY_HIGH,
+            dataSaver = true,
+            metered = false
+        )
+        val candidates = listOf(
+            FakeCodecStream(256_000, isOpus = true),
+            FakeCodecStream(128_000, isOpus = false),
+            FakeCodecStream(70_000, isOpus = true),
+            FakeCodecStream(48_000, isOpus = false)
+        )
+        val picked = AudioQualityPolicy.selectStream(candidates, { it.bitrate }, { it.isOpus })
+        assertEquals(70_000, picked?.bitrate)
+        assertEquals(true, picked?.isOpus)
+        assertEquals(true, AudioQualityPolicy.isActive())
+    }
+
+    @Test
+    fun `low never exceeds ceiling when a stream under it exists`() {
+        AudioQualityPolicy.effectiveQuality = PlayerPreferences.AUDIO_QUALITY_LOW
+        val candidates = listOf(
+            FakeCodecStream(160_000, isOpus = true),
+            FakeCodecStream(96_000, isOpus = true),
+            FakeCodecStream(72_000, isOpus = false),
+            FakeCodecStream(64_000, isOpus = true)
+        )
+        val picked = AudioQualityPolicy.selectStream(candidates, { it.bitrate }, { it.isOpus })
+        assertEquals(64_000, picked?.bitrate)
+        assertEquals(true, (picked?.bitrate ?: Int.MAX_VALUE) <= AudioQualityPolicy.LOW_TARGET_BITRATE)
     }
 }

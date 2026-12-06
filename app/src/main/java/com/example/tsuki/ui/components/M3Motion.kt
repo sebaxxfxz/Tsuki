@@ -58,6 +58,8 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.example.tsuki.R
 
 
@@ -131,29 +133,33 @@ fun M3WavySlider(
     modifier: Modifier = Modifier,
     onValueChangeFinished: (() -> Unit)? = null,
     isPlaying: Boolean = true,
+    isBuffering: Boolean = false,
     activeTrackColor: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
     inactiveTrackColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f),
     thumbColor: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
     waveAmplitude: androidx.compose.ui.unit.Dp = 3.5.dp,
     waveLength: androidx.compose.ui.unit.Dp = 26.dp,
     trackHeight: androidx.compose.ui.unit.Dp = 4.dp,
-    showThumb: Boolean = true
+    showThumb: Boolean = true,
+    valueProvider: (() -> Float)? = null
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val latestOnValueChange by androidx.compose.runtime.rememberUpdatedState(onValueChange)
+    val latestOnValueChangeFinished by androidx.compose.runtime.rememberUpdatedState(onValueChangeFinished)
 
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { androidx.compose.runtime.mutableFloatStateOf(value) }
+    val wavePath = remember { androidx.compose.ui.graphics.Path() }
 
-    val effectiveProgress = if (isDragging) dragProgress else value.coerceIn(0f, 1f)
-
-    val phase: Float = if (isPlaying) {
+    val isWaveActive = (isPlaying || isBuffering) && waveAmplitude > 0.dp
+    val phase: Float = if (isWaveActive) {
         val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "M3WaveAnimation")
         val animPhase by infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = (2 * Math.PI).toFloat(),
             animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                animation = tween(durationMillis = 1400, easing = androidx.compose.animation.core.LinearEasing),
+                animation = tween(durationMillis = if (isBuffering && !isPlaying) 1100 else 1400, easing = androidx.compose.animation.core.LinearEasing),
                 repeatMode = androidx.compose.animation.core.RepeatMode.Restart
             ),
             label = "M3WavePhase"
@@ -161,8 +167,15 @@ fun M3WavySlider(
         animPhase
     } else 0f
 
+    val targetAmp = when {
+        isBuffering && !isPlaying -> with(density) { (waveAmplitude * 0.4f).toPx() }
+        isPlaying && !isDragging -> with(density) { waveAmplitude.toPx() }
+        isPlaying -> with(density) { (waveAmplitude * 0.5f).toPx() }
+        else -> with(density) { (waveAmplitude * 0.3f).toPx() }
+    }
+
     val animatedAmplitude by animateFloatAsState(
-        targetValue = if (isPlaying && !isDragging) with(density) { waveAmplitude.toPx() } else if (isPlaying) with(density) { (waveAmplitude * 0.5f).toPx() } else with(density) { (waveAmplitude * 0.3f).toPx() },
+        targetValue = targetAmp,
         animationSpec = spring(dampingRatio = 0.75f, stiffness = 300f),
         label = "M3WaveAmplitude"
     )
@@ -181,22 +194,23 @@ fun M3WavySlider(
                     val startX = down.position.x
                     var pastSlop = false
                     var isH = false
-                    isDragging = true
-                    dragProgress = (startX / size.width).coerceIn(0f, 1f)
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: break
                         if (!change.pressed) {
-                            isDragging = false
                             if (pastSlop && isH) {
-                                onValueChange(dragProgress)
-                            } else {
+                                latestOnValueChange(dragProgress)
+                                latestOnValueChangeFinished?.invoke()
+                                change.consume()
+                            } else if (!pastSlop && size.width > 0) {
                                 val tapProgress = (change.position.x / size.width).coerceIn(0f, 1f)
-                                onValueChange(tapProgress)
+                                dragProgress = tapProgress
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                latestOnValueChange(tapProgress)
+                                latestOnValueChangeFinished?.invoke()
+                                change.consume()
                             }
-                            onValueChangeFinished?.invoke()
-                            change.consume()
+                            isDragging = false
                             break
                         }
                         val dx = change.position.x - startX
@@ -210,13 +224,17 @@ fun M3WavySlider(
                                     isDragging = false
                                     break
                                 }
+                                isDragging = true
+                                if (size.width > 0) {
+                                    dragProgress = (change.position.x / size.width).coerceIn(0f, 1f)
+                                }
                                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                             }
                         }
-                        if (pastSlop && isH) {
+                        if (pastSlop && isH && size.width > 0) {
                             change.consume()
                             dragProgress = (change.position.x / size.width).coerceIn(0f, 1f)
-                            onValueChange(dragProgress)
+                            latestOnValueChange(dragProgress)
                         }
                     }
                 }
@@ -225,6 +243,7 @@ fun M3WavySlider(
         androidx.compose.foundation.Canvas(modifier = Modifier.matchParentSize().padding(horizontal = 4.dp)) {
             val width = size.width
             val centerY = size.height / 2f
+            val effectiveProgress = if (isDragging) dragProgress else (valueProvider?.invoke() ?: value).coerceIn(0f, 1f)
             val progressX = (effectiveProgress * width).coerceIn(0f, width)
 
             if (progressX < width) {
@@ -238,8 +257,8 @@ fun M3WavySlider(
             }
 
             if (progressX > 0f) {
-                val wavePath = androidx.compose.ui.graphics.Path()
-                val stepPx = 2f
+                wavePath.reset()
+                val stepPx = 4f
                 var x = 0f
                 var isFirst = true
 
@@ -296,6 +315,7 @@ fun M3WavySlider(
 
 
 
+
 @Composable
 fun M3WavyLinearProgressIndicator(
     progress: Float,
@@ -332,6 +352,7 @@ fun M3WavyLinearProgressIndicator(
     val waveLengthPx = with(density) { waveLength.toPx() }
     val strokeWidthPx = with(density) { trackHeight.toPx() }
 
+    val linearWavePath = remember { androidx.compose.ui.graphics.Path() }
     androidx.compose.foundation.Canvas(modifier = modifier.fillMaxWidth().height(trackHeight * 3.5f)) {
         val width = size.width
         val centerY = size.height / 2f
@@ -346,8 +367,8 @@ fun M3WavyLinearProgressIndicator(
         )
 
         if (progressX > 0f) {
-            val wavePath = androidx.compose.ui.graphics.Path()
-            val stepPx = 2f
+            linearWavePath.reset()
+            val stepPx = 4f
             var x = 0f
             var isFirst = true
 
@@ -356,20 +377,20 @@ fun M3WavyLinearProgressIndicator(
                 val y = centerY + animatedAmplitude * kotlin.math.sin(angle)
 
                 if (isFirst) {
-                    wavePath.moveTo(x, y)
+                    linearWavePath.moveTo(x, y)
                     isFirst = false
                 } else {
-                    wavePath.lineTo(x, y)
+                    linearWavePath.lineTo(x, y)
                 }
                 x += stepPx
             }
 
             val endAngle = (2 * Math.PI * (progressX / waveLengthPx) - phase).toFloat()
             val endY = centerY + animatedAmplitude * kotlin.math.sin(endAngle)
-            wavePath.lineTo(progressX, endY)
+            linearWavePath.lineTo(progressX, endY)
 
             drawPath(
-                path = wavePath,
+                path = linearWavePath,
                 color = activeColor,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(
                     width = strokeWidthPx,
@@ -382,6 +403,84 @@ fun M3WavyLinearProgressIndicator(
 }
 
 
+
+
+
+@Composable
+fun TsukiWavyLoadingRing(
+    modifier: Modifier = Modifier,
+    color: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+    waveAmplitude: androidx.compose.ui.unit.Dp = 2.5.dp,
+    strokeWidth: androidx.compose.ui.unit.Dp = 2.5.dp,
+    baseRadius: androidx.compose.ui.unit.Dp = 21.dp,
+    contentDescription: String? = null
+) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "TsukiWavyRingTransition")
+    val phase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * Math.PI).toFloat(),
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(
+                durationMillis = 1400,
+                easing = androidx.compose.animation.core.LinearEasing
+            ),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
+        ),
+        label = "TsukiWavyRingPhase"
+    )
+
+    val amplitudePx = with(density) { waveAmplitude.toPx() }
+    val strokeWidthPx = with(density) { strokeWidth.toPx() }
+    val baseRadiusPx = with(density) { baseRadius.toPx() }
+
+    val semanticsModifier = if (contentDescription != null) {
+        Modifier.semantics { this.contentDescription = contentDescription }
+    } else Modifier
+
+    val ringPath = remember { androidx.compose.ui.graphics.Path() }
+    androidx.compose.foundation.Canvas(
+        modifier = modifier
+            .then(semanticsModifier)
+            .size((baseRadius + waveAmplitude + strokeWidth) * 2f)
+    ) {
+        val centerX = size.width / 2f
+        val centerY = size.height / 2f
+        val maxAvailableRadius = (kotlin.math.min(size.width, size.height) / 2f) - amplitudePx - (strokeWidthPx / 2f)
+        val r0 = if (maxAvailableRadius > 0f) kotlin.math.min(baseRadiusPx, maxAvailableRadius) else baseRadiusPx
+
+        ringPath.reset()
+        val numPoints = 96
+        val wavesCount = 6
+        var isFirst = true
+
+        for (i in 0..numPoints) {
+            val theta = (i.toFloat() / numPoints) * (2 * Math.PI)
+            val waveOffset = amplitudePx * kotlin.math.sin(wavesCount * theta - phase).toFloat()
+            val r = r0 + waveOffset
+            val x = centerX + r * kotlin.math.cos(theta).toFloat()
+            val y = centerY + r * kotlin.math.sin(theta).toFloat()
+
+            if (isFirst) {
+                ringPath.moveTo(x, y)
+                isFirst = false
+            } else {
+                ringPath.lineTo(x, y)
+            }
+        }
+        ringPath.close()
+
+        drawPath(
+            path = ringPath,
+            color = color,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = strokeWidthPx,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                join = androidx.compose.ui.graphics.StrokeJoin.Round
+            )
+        )
+    }
+}
 
 
 object M3MotionTokens {
@@ -825,6 +924,7 @@ fun M3MorphingPlayPauseButton(
     }
 }
 
+
 @Composable
 fun Modifier.m3ExpressiveClickable(
     enabled: Boolean = true,
@@ -917,6 +1017,7 @@ fun M3EqualizerLiveWave(
         }
     }
 }
+
 
 @Composable
 fun Modifier.m3Shimmer(
@@ -1139,4 +1240,5 @@ fun <T> M3PillTabRow(
         }
     }
 }
+
 

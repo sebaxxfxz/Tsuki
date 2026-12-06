@@ -18,7 +18,7 @@ enum class HomeLayoutMode {
     COMPACT
 }
 
-private val Context.homeDataStore by preferencesDataStore(
+internal val Context.homeDataStore by preferencesDataStore(
     name = "home_preferences",
     corruptionHandler = ReplaceFileCorruptionHandler(produceNewData = { emptyPreferences() })
 )
@@ -28,11 +28,9 @@ class HomePreferences(private val context: Context) {
     companion object {
         private val KEY_EXCLUDED_FOLDERS = stringSetPreferencesKey("excluded_folders")
         private val KEY_HOME_LAYOUT_MODE = stringPreferencesKey("home_layout_mode")
-        private val KEY_SELECTED_CATEGORIES = stringPreferencesKey("selected_trending_categories")
         private val KEY_FAVORITE_CHANNELS = stringSetPreferencesKey("favorite_channels")
         private val KEY_BLOCKED_VIDEOS = stringSetPreferencesKey("blocked_videos")
         private val KEY_BLOCKED_CHANNELS = stringSetPreferencesKey("blocked_channels")
-        private val KEY_LIKED_VIDEOS = stringSetPreferencesKey("liked_videos")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         private val KEY_SELECTED_TOPICS = stringSetPreferencesKey("selected_topics")
         private val KEY_SPEED_DIAL_PINS = stringSetPreferencesKey("speed_dial_pins")
@@ -43,11 +41,11 @@ class HomePreferences(private val context: Context) {
         private val KEY_NOTIFIED_SUB_VIDEOS = stringSetPreferencesKey("notified_sub_videos")
         private val KEY_SUB_NOTIFY = booleanPreferencesKey("sub_notify_enabled")
         private val KEY_LAST_WRAPPED_WEEK = longPreferencesKey("last_wrapped_week_start")
+        private val KEY_LAST_WRAPPED_MONTH = longPreferencesKey("last_wrapped_month_start")
         private val KEY_CONTENT_MODE = stringPreferencesKey("content_mode")
         private val KEY_SHORTS_ENABLED = booleanPreferencesKey("shorts_recommendations_enabled")
         const val CONTENT_MODE_ALL = "all"
         const val CONTENT_MODE_MUSIC_ONLY = "music_only"
-        private const val DEFAULT_CATEGORIES = "ALL"
         private const val DEFAULT_CONTENT_LANGUAGE = "es"
         private const val DEFAULT_CONTENT_COUNTRY = "ES"
     }
@@ -64,18 +62,12 @@ class HomePreferences(private val context: Context) {
         context.homeDataStore.edit { it[KEY_HOME_LAYOUT_MODE] = mode.name }
     }
 
-    val selectedCategories: Flow<Set<String>> = context.homeDataStore.data.map { prefs ->
-        val raw = prefs[KEY_SELECTED_CATEGORIES]?.takeIf { it.isNotBlank() } ?: DEFAULT_CATEGORIES
-        raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet().ifEmpty { setOf("ALL") }
-    }
-
     val favoriteChannels: Flow<Set<String>> = context.homeDataStore.data.map { it[KEY_FAVORITE_CHANNELS] ?: emptySet() }
 
     val blockedVideos: Flow<Set<String>> = context.homeDataStore.data.map { it[KEY_BLOCKED_VIDEOS] ?: emptySet() }
 
     val blockedChannels: Flow<Set<String>> = context.homeDataStore.data.map { it[KEY_BLOCKED_CHANNELS] ?: emptySet() }
 
-    val likedVideos: Flow<Set<String>> = context.homeDataStore.data.map { it[KEY_LIKED_VIDEOS] ?: emptySet() }
     val onboardingDone: Flow<Boolean> = context.homeDataStore.data.map { it[KEY_ONBOARDING_DONE] ?: false }
     val selectedTopics: Flow<Set<String>> = context.homeDataStore.data.map { it[KEY_SELECTED_TOPICS] ?: emptySet() }
 
@@ -122,23 +114,6 @@ class HomePreferences(private val context: Context) {
         context.homeDataStore.edit { it[KEY_SHORTS_ENABLED] = enabled }
     }
 
-    suspend fun setSelectedCategories(categories: Set<String>) {
-        context.homeDataStore.edit { it[KEY_SELECTED_CATEGORIES] = categories.joinToString(",") }
-    }
-
-    suspend fun toggleCategory(category: String) {
-        context.homeDataStore.edit { prefs ->
-            val current = prefs[KEY_SELECTED_CATEGORIES]?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toMutableSet() ?: mutableSetOf("ALL")
-            if (category == "ALL") {
-                prefs[KEY_SELECTED_CATEGORIES] = "ALL"
-            } else {
-                current.remove("ALL")
-                if (category in current) current.remove(category) else current.add(category)
-                if (current.isEmpty()) current.add("ALL")
-                prefs[KEY_SELECTED_CATEGORIES] = current.joinToString(",")
-            }
-        }
-    }
 
     suspend fun addFavoriteChannel(entry: String) {
         context.homeDataStore.edit { it[KEY_FAVORITE_CHANNELS] = (it[KEY_FAVORITE_CHANNELS] ?: emptySet()) + entry }
@@ -189,18 +164,25 @@ class HomePreferences(private val context: Context) {
     }
 
     fun pendingWrappedWeek(currentWeekStartMs: Long): Flow<Boolean> =
-        context.homeDataStore.data.map { it[KEY_LAST_WRAPPED_WEEK] != currentWeekStartMs }
+        context.homeDataStore.data.map { (it[KEY_LAST_WRAPPED_WEEK] ?: 0L) < currentWeekStartMs }
 
     suspend fun markWrappedOpened(weekStartMs: Long) {
-        context.homeDataStore.edit { it[KEY_LAST_WRAPPED_WEEK] = weekStartMs }
+        context.homeDataStore.edit { prefs ->
+            val current = prefs[KEY_LAST_WRAPPED_WEEK] ?: 0L
+            if (weekStartMs > current) {
+                prefs[KEY_LAST_WRAPPED_WEEK] = weekStartMs
+            }
+        }
+    }
+
+    fun pendingWrappedMonth(monthStartMs: Long): Flow<Boolean> =
+        context.homeDataStore.data.map { it[KEY_LAST_WRAPPED_MONTH] != monthStartMs }
+
+    suspend fun markWrappedMonthOpened(monthStartMs: Long) {
+        context.homeDataStore.edit { it[KEY_LAST_WRAPPED_MONTH] = monthStartMs }
     }
 
     suspend fun likeVideo(videoId: String) {
-        context.homeDataStore.edit { it[KEY_LIKED_VIDEOS] = (it[KEY_LIKED_VIDEOS] ?: emptySet()) + videoId }
-    }
-
-    suspend fun unlikeVideo(videoId: String) {
-        context.homeDataStore.edit { it[KEY_LIKED_VIDEOS] = (it[KEY_LIKED_VIDEOS] ?: emptySet()) - videoId }
     }
 
     val excludedFolders: kotlinx.coroutines.flow.Flow<Set<String>> = context.homeDataStore.data.map { it[KEY_EXCLUDED_FOLDERS] ?: emptySet() }

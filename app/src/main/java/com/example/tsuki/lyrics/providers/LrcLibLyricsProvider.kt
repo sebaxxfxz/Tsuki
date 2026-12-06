@@ -34,7 +34,7 @@ object LrcLibLyricsProvider : LyricsProvider {
     private const val TAG = "LrcLib"
     private const val USER_AGENT = "TSuki/1.0 (Linux; Android 14; https://github.com/TSuki)"
 
-    private val client = OkHttpClient.Builder()
+    private val client = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
         .build()

@@ -1,12 +1,14 @@
 package com.example.tsuki.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,16 +25,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -43,12 +55,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,21 +78,40 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.data.local.LocalPlaylistManager
+import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.domain.model.MediaType
+import com.example.tsuki.playlistimport.ArchiveTuneBackupParser
 import com.example.tsuki.playlistimport.ImportSongResolver
 import com.example.tsuki.playlistimport.ImportedSong
 import com.example.tsuki.playlistimport.ImportedSongResult
 import com.example.tsuki.playlistimport.PlaylistCsvParser
 import com.example.tsuki.playlistimport.PlaylistM3uParser
 import com.example.tsuki.playlistimport.SpotifyPlaylistParser
+import com.example.tsuki.spotify.SpotifyApiClient
+import com.example.tsuki.spotify.SpotifyAuthManager
+import com.example.tsuki.spotify.SpotifyAuthState
+import com.example.tsuki.spotify.SpotifyDeepLinkBus
+import com.example.tsuki.spotify.SpotifyRemotePlaylist
+import com.example.tsuki.ui.components.SpotifyWebLoginSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private enum class ImportSourceTab {
+    SPOTIFY_ACCOUNT,
+    SPOTIFY_LINK,
+    FILE
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,6 +122,25 @@ fun ImportPlaylistScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val spotifyAuthManager = remember { SpotifyAuthManager(context) }
+    val spotifyAuthState by spotifyAuthManager.authState.collectAsStateWithLifecycle(
+        initialValue = SpotifyAuthState()
+    )
+
+    var activeTab by rememberSaveable { mutableStateOf(ImportSourceTab.SPOTIFY_ACCOUNT) }
+    var showSpotifyLoginSheet by remember { mutableStateOf(false) }
+    var isAuthenticating by remember { mutableStateOf(false) }
+    var spotifyAuthError by remember { mutableStateOf<String?>(null) }
+    var isLoadingPlaylists by remember { mutableStateOf(false) }
+    var spotifyPlaylists by remember { mutableStateOf<List<SpotifyRemotePlaylist>>(emptyList()) }
+    var spotifyLoadError by remember { mutableStateOf<String?>(null) }
+    var isFetchingTracks by remember { mutableStateOf(false) }
+    var fetchTracksText by remember { mutableStateOf("") }
+
+    var linkInput by rememberSaveable { mutableStateOf("") }
+    var isFetchingLink by remember { mutableStateOf(false) }
+    var linkEmbedLimitWarning by remember { mutableStateOf(false) }
+
     var playlistName by rememberSaveable { mutableStateOf("Playlist Importada") }
     var importedSongs by remember { mutableStateOf<List<ImportedSong>>(emptyList()) }
     var songResults by remember { mutableStateOf<List<ImportedSongResult>>(emptyList()) }
@@ -92,6 +148,101 @@ fun ImportPlaylistScreen(
     var resolveProgress by rememberSaveable { mutableFloatStateOf(0f) }
     var progressText by rememberSaveable { mutableStateOf("") }
     var isSaved by rememberSaveable { mutableStateOf(false) }
+    var ytmSaved by remember { mutableStateOf(false) }
+
+    fun applyLoadedSongs(name: String, songs: List<ImportedSong>, embedTruncated: Boolean = false) {
+        playlistName = name.ifBlank { "Playlist Importada" }
+        importedSongs = songs
+        songResults = songs.map { song ->
+            if (!song.videoId.isNullOrBlank() && song.videoId.length == 11) {
+                val track = MediaTrack(
+                    id = song.videoId,
+                    title = song.title,
+                    artist = song.artistsText.ifBlank { "YouTube Music" },
+                    artworkUrl = song.thumbnailUrl ?: "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg",
+                    isLocal = false,
+                    mediaType = MediaType.STREAM_AUDIO,
+                    videoId = song.videoId,
+                    durationMs = song.durationMs?.toLong() ?: 0L,
+                    durationSeconds = song.durationMs?.let { it / 1000 } ?: 0
+                )
+                ImportedSongResult(song, track, ImportedSongResult.Status.MATCHED)
+            } else {
+                ImportedSongResult(song, null, ImportedSongResult.Status.PENDING)
+            }
+        }
+        isSaved = false
+        ytmSaved = false
+        linkEmbedLimitWarning = embedTruncated
+    }
+
+    fun refreshSpotifyPlaylists() {
+        if (!spotifyAuthState.isConnected || isLoadingPlaylists) return
+        isLoadingPlaylists = true
+        spotifyLoadError = null
+        scope.launch {
+            val res = runCatching { SpotifyApiClient.getAllUserPlaylists(spotifyAuthManager) }
+            isLoadingPlaylists = false
+            res.onSuccess { list ->
+                spotifyPlaylists = list
+            }.onFailure { err ->
+                spotifyLoadError = err.message
+            }
+        }
+    }
+
+    fun loadSpotifyLink(rawUrl: String) {
+        val target = rawUrl.trim()
+        if (target.isBlank() || isFetchingLink) return
+        isFetchingLink = true
+        linkEmbedLimitWarning = false
+        scope.launch {
+            val res = runCatching {
+                SpotifyApiClient.fetchByLink(target, spotifyAuthManager) { cur, total ->
+                    fetchTracksText = if (total > 0) "$cur / $total" else "$cur"
+                }
+            }
+            isFetchingLink = false
+            fetchTracksText = ""
+            res.onSuccess { fetched ->
+                if (fetched.parsed.songs.isEmpty()) {
+                    Toast.makeText(context, context.getString(R.string.import_error_no_valid_tracks), Toast.LENGTH_LONG).show()
+                } else {
+                    applyLoadedSongs(
+                        name = fetched.parsed.playlistName,
+                        songs = fetched.parsed.songs,
+                        embedTruncated = fetched.truncatedAtEmbedLimit
+                    )
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.import_success_tracks, fetched.parsed.songs.size),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: context.getString(R.string.import_error_no_valid_tracks), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    LaunchedEffect(spotifyAuthState.isConnected) {
+        if (spotifyAuthState.isConnected && spotifyPlaylists.isEmpty()) {
+            refreshSpotifyPlaylists()
+        } else if (!spotifyAuthState.isConnected) {
+            spotifyPlaylists = emptyList()
+        }
+    }
+
+    val pendingSpotifyUrl by SpotifyDeepLinkBus.pendingSpotifyUrl.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSpotifyUrl) {
+        val url = pendingSpotifyUrl ?: return@LaunchedEffect
+        SpotifyDeepLinkBus.pendingSpotifyUrl.value = null
+        activeTab = ImportSourceTab.SPOTIFY_LINK
+        linkInput = url
+        importedSongs = emptyList()
+        songResults = emptyList()
+        loadSpotifyLink(url)
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -112,16 +263,16 @@ fun ImportPlaylistScreen(
             var content: String? = null
             var zipName: String? = null
             var dbParsed: List<ImportedSong>? = null
-            if (com.example.tsuki.playlistimport.ArchiveTuneBackupParser.isZip(rawBytes)) {
+            if (ArchiveTuneBackupParser.isZip(rawBytes)) {
                 val dbResult = withContext(Dispatchers.IO) {
-                    com.example.tsuki.playlistimport.ArchiveTuneBackupParser.extractArchiveTuneDbPlaylists(context, rawBytes)
+                    ArchiveTuneBackupParser.extractArchiveTuneDbPlaylists(context, rawBytes)
                 }
                 if (dbResult != null && dbResult.songs.isNotEmpty()) {
                     playlistName = dbResult.playlistName
                     dbParsed = dbResult.songs
                     zipName = dbResult.playlistName
                 } else {
-                    content = com.example.tsuki.playlistimport.ArchiveTuneBackupParser.extractTextFromZip(rawBytes)
+                    content = ArchiveTuneBackupParser.extractTextFromZip(rawBytes)
                     zipName = "Importado ZIP"
                     if (content == null) {
                         Toast.makeText(context, context.getString(R.string.import_error_zip_no_playlists), Toast.LENGTH_LONG).show()
@@ -132,26 +283,7 @@ fun ImportPlaylistScreen(
                 content = rawBytes.toString(Charsets.UTF_8)
             }
             if (dbParsed != null) {
-                importedSongs = dbParsed
-                songResults = dbParsed.map { song ->
-    if (!song.videoId.isNullOrBlank() && song.videoId.length == 11) {
-        val track = com.example.tsuki.domain.model.MediaTrack(
-            id = song.videoId,
-            title = song.title,
-            artist = song.artistsText.ifBlank { "YouTube Music" },
-            artworkUrl = song.thumbnailUrl ?: "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg",
-            isLocal = false,
-            mediaType = com.example.tsuki.domain.model.MediaType.STREAM_AUDIO,
-            videoId = song.videoId,
-            durationMs = song.durationMs?.toLong() ?: 0L,
-            durationSeconds = song.durationMs?.let { it / 1000 } ?: 0
-        )
-        ImportedSongResult(song, track, ImportedSongResult.Status.MATCHED)
-    } else {
-        ImportedSongResult(song, null, ImportedSongResult.Status.PENDING)
-    }
-}
-                isSaved = false
+                applyLoadedSongs(playlistName, dbParsed)
                 Toast.makeText(context, context.getString(R.string.import_success_db_tracks, dbParsed.size), Toast.LENGTH_SHORT).show()
                 return@launch
             }
@@ -162,10 +294,11 @@ fun ImportPlaylistScreen(
             }
 
             val trimmed = content.trim().trimStart('\uFEFF')
+            var resolvedName = zipName ?: "Spotify Playlist"
             val parsed = if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-                val spResult = SpotifyPlaylistParser.parse(trimmed, defaultName = zipName ?: "Spotify Playlist")
-                if (spResult.playlistName.isNotBlank()) playlistName = spResult.playlistName
-                if (spResult.songs.isNotEmpty()) spResult.songs else com.example.tsuki.playlistimport.PlaylistCsvParser.parse(trimmed)
+                val spResult = SpotifyPlaylistParser.parse(trimmed, defaultName = resolvedName)
+                if (spResult.playlistName.isNotBlank()) resolvedName = spResult.playlistName
+                if (spResult.songs.isNotEmpty()) spResult.songs else PlaylistCsvParser.parse(trimmed)
             } else if (trimmed.contains("#EXTM3U")) {
                 PlaylistM3uParser.parse(trimmed)
             } else {
@@ -176,26 +309,7 @@ fun ImportPlaylistScreen(
             if (parsed.isEmpty()) {
                 Toast.makeText(context, context.getString(R.string.import_error_no_valid_tracks), Toast.LENGTH_LONG).show()
             } else {
-                importedSongs = parsed
-                songResults = parsed.map { song ->
-    if (!song.videoId.isNullOrBlank() && song.videoId.length == 11) {
-        val track = com.example.tsuki.domain.model.MediaTrack(
-            id = song.videoId,
-            title = song.title,
-            artist = song.artistsText.ifBlank { "YouTube Music" },
-            artworkUrl = song.thumbnailUrl ?: "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg",
-            isLocal = false,
-            mediaType = com.example.tsuki.domain.model.MediaType.STREAM_AUDIO,
-            videoId = song.videoId,
-            durationMs = song.durationMs?.toLong() ?: 0L,
-            durationSeconds = song.durationMs?.let { it / 1000 } ?: 0
-        )
-        ImportedSongResult(song, track, ImportedSongResult.Status.MATCHED)
-    } else {
-        ImportedSongResult(song, null, ImportedSongResult.Status.PENDING)
-    }
-}
-                isSaved = false
+                applyLoadedSongs(resolvedName, parsed)
                 Toast.makeText(context, context.getString(R.string.import_success_tracks, parsed.size), Toast.LENGTH_SHORT).show()
             }
         }
@@ -235,41 +349,512 @@ fun ImportPlaylistScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.import_label_select_file),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+            if (importedSongs.isEmpty()) {
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                ) {
+                    val tabs = listOf(
+                        Triple(ImportSourceTab.SPOTIFY_ACCOUNT, R.string.import_tab_spotify, Icons.Default.MusicNote),
+                        Triple(ImportSourceTab.SPOTIFY_LINK, R.string.import_tab_link, Icons.Default.Link),
+                        Triple(ImportSourceTab.FILE, R.string.import_tab_file, Icons.Default.FileOpen)
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.import_hint_formats),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            filePickerLauncher.launch(
-                                arrayOf("application/json", "text/plain", "text/csv", "application/octet-stream", "*/*")
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                    ) {
-                        Icon(imageVector = Icons.Default.FileOpen, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.import_label_choose_file))
+                    tabs.forEachIndexed { index, (tab, labelRes, icon) ->
+                        SegmentedButton(
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
+                            icon = { Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                        ) {
+                            Text(text = stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
-            }
 
-            if (importedSongs.isNotEmpty()) {
+                when (activeTab) {
+                    ImportSourceTab.SPOTIFY_ACCOUNT -> {
+                        if (!spotifyAuthState.isConnected) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 120.dp)
+                            ) {
+                                Card(
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.import_spotify_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.import_spotify_desc),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(modifier = Modifier.height(14.dp))
+                                        if (!spotifyAuthError.isNullOrBlank()) {
+                                            Card(
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                                                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                                            ) {
+                                                Text(
+                                                    text = spotifyAuthError.orEmpty(),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(12.dp)
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (!isAuthenticating) {
+                                                    spotifyAuthError = null
+                                                    showSpotifyLoginSheet = true
+                                                }
+                                            },
+                                            enabled = !isAuthenticating,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            if (isAuthenticating) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(stringResource(R.string.import_spotify_connecting))
+                                            } else {
+                                                Icon(imageVector = Icons.Default.MusicNote, contentDescription = null)
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(stringResource(R.string.import_spotify_connect))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Card(
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (!spotifyAuthState.avatarUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = com.example.tsuki.ui.components.rememberAvatarImageModel(spotifyAuthState.avatarUrl),
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.size(42.dp).clip(CircleShape)
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(42.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Person,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.import_spotify_connected_as,
+                                                    spotifyAuthState.displayName.ifBlank { spotifyAuthState.userId.ifBlank { "Spotify" } }
+                                                ),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(onClick = { refreshSpotifyPlaylists() }, enabled = !isLoadingPlaylists) {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = stringResource(R.string.import_spotify_refresh)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch { spotifyAuthManager.disconnect() }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                                contentDescription = stringResource(R.string.import_spotify_disconnect)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (isFetchingTracks) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                                    Text(
+                                        text = stringResource(R.string.import_spotify_loading_tracks, fetchTracksText),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(enabled = !isFetchingTracks) {
+                                            isFetchingTracks = true
+                                            fetchTracksText = ""
+                                            scope.launch {
+                                                val res = runCatching {
+                                                    SpotifyApiClient.getLikedSongs(spotifyAuthManager) { cur, total ->
+                                                        fetchTracksText = if (total > 0) "$cur / $total" else "$cur"
+                                                    }
+                                                }
+                                                isFetchingTracks = false
+                                                fetchTracksText = ""
+                                                res.onSuccess { songs ->
+                                                    if (songs.isEmpty()) {
+                                                        Toast.makeText(context, context.getString(R.string.import_error_no_valid_tracks), Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        applyLoadedSongs(context.getString(R.string.import_spotify_liked_title), songs)
+                                                    }
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: "Error", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.primary),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Favorite,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(R.string.import_spotify_liked_title),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.import_spotify_liked_sub),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = stringResource(R.string.import_spotify_playlists_header, spotifyPlaylists.size),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+
+                                if (isLoadingPlaylists) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator()
+                                    }
+                                } else if (spotifyLoadError != null) {
+                                    Text(
+                                        text = spotifyLoadError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    )
+                                } else if (spotifyPlaylists.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.import_spotify_empty_playlists),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(vertical = 12.dp)
+                                    )
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxSize().weight(1f),
+                                        contentPadding = PaddingValues(bottom = 120.dp, top = 4.dp)
+                                    ) {
+                                        itemsIndexed(spotifyPlaylists, key = { index, pl -> "${pl.id}_$index" }) { _, pl ->
+                                            Card(
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 4.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable(enabled = !isFetchingTracks) {
+                                                        isFetchingTracks = true
+                                                        fetchTracksText = ""
+                                                        scope.launch {
+                                                            val res = runCatching {
+                                                                SpotifyApiClient.getPlaylistWithTracks(
+                                                                    authManager = spotifyAuthManager,
+                                                                    playlistId = pl.id
+                                                                ) { cur, total ->
+                                                                    fetchTracksText = if (total > 0) "$cur / $total" else "$cur"
+                                                                }
+                                                            }
+                                                            isFetchingTracks = false
+                                                            fetchTracksText = ""
+                                                            res.onSuccess { parsed ->
+                                                                if (parsed.songs.isEmpty()) {
+                                                                    Toast.makeText(context, context.getString(R.string.import_error_no_valid_tracks), Toast.LENGTH_SHORT).show()
+                                                                } else {
+                                                                    applyLoadedSongs(parsed.playlistName, parsed.songs)
+                                                                }
+                                                            }.onFailure { err ->
+                                                                Toast.makeText(context, err.message ?: "Error", Toast.LENGTH_LONG).show()
+                                                            }
+                                                        }
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (!pl.imageUrl.isNullOrBlank()) {
+                                                        AsyncImage(
+                                                            model = com.example.tsuki.ui.components.rememberListImageModel(pl.imageUrl),
+                                                            contentDescription = null,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))
+                                                        )
+                                                    } else {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(48.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.LibraryMusic,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.width(12.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = pl.name,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = buildString {
+                                                                append(context.getString(R.string.import_spotify_tracks_count, pl.trackCount))
+                                                                if (pl.ownerName.isNotBlank()) {
+                                                                    append(" • ")
+                                                                    append(pl.ownerName)
+                                                                }
+                                                            },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ImportSourceTab.SPOTIFY_LINK -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 120.dp)
+                        ) {
+                            Card(
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.import_link_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.import_link_desc),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    OutlinedTextField(
+                                        value = linkInput,
+                                        onValueChange = { linkInput = it },
+                                        placeholder = { Text(stringResource(R.string.import_link_placeholder)) },
+                                        singleLine = true,
+                                        trailingIcon = {
+                                            if (linkInput.isNotEmpty()) {
+                                                IconButton(onClick = { linkInput = "" }) {
+                                                    Icon(imageVector = Icons.Default.Clear, contentDescription = null)
+                                                }
+                                            } else {
+                                                IconButton(
+                                                    onClick = {
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                        val clipText = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                                        if (clipText.isNotBlank()) {
+                                                            linkInput = clipText.trim()
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(imageVector = Icons.Default.ContentPaste, contentDescription = null)
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Button(
+                                        onClick = { loadSpotifyLink(linkInput) },
+                                        enabled = linkInput.isNotBlank() && !isFetchingLink,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        if (isFetchingLink) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(stringResource(R.string.import_link_loading))
+                                        } else {
+                                            Icon(imageVector = Icons.Default.Link, contentDescription = null)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(stringResource(R.string.import_link_load))
+                                        }
+                                    }
+                                    if (isFetchingLink && fetchTracksText.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.import_spotify_loading_tracks, fetchTracksText),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ImportSourceTab.FILE -> {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    text = stringResource(R.string.import_label_select_file),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = stringResource(R.string.import_hint_formats),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Button(
+                                    onClick = {
+                                        filePickerLauncher.launch(
+                                            arrayOf("application/json", "text/plain", "text/csv", "application/octet-stream", "*/*")
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                ) {
+                                    Icon(imageVector = Icons.Default.FileOpen, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(stringResource(R.string.import_label_choose_file))
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.import_loaded_summary, importedSongs.size),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            if (!isResolving) {
+                                importedSongs = emptyList()
+                                songResults = emptyList()
+                                linkEmbedLimitWarning = false
+                            }
+                        },
+                        enabled = !isResolving
+                    ) {
+                        Text(stringResource(R.string.import_change_source))
+                    }
+                }
+
+                if (linkEmbedLimitWarning) {
+                    Text(
+                        text = stringResource(R.string.import_link_embed_limit_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+
                 OutlinedTextField(
                     value = playlistName,
                     onValueChange = { playlistName = it },
@@ -277,7 +862,6 @@ fun ImportPlaylistScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                 )
-
 
                 val matchedTracks = songResults.mapNotNull { it.resolved }
                 Row(
@@ -345,41 +929,40 @@ fun ImportPlaylistScreen(
                         Text(if (isSaved) stringResource(R.string.import_label_saved) else stringResource(R.string.import_label_save_local, matchedTracks.size))
                     }
                 }
-                
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            if (matchedTracks.isEmpty()) {
-                                Toast.makeText(context, context.getString(R.string.imp_short_sync), Toast.LENGTH_SHORT).show()
-                                return@Button
-                            }
-                            scope.launch {
-                                val manager = com.example.tsuki.data.local.FavoritesManager.getInstance(context)
-                                manager.addFavorites(matchedTracks, clearExisting = false)
-                                isSaved = true
-                                Toast.makeText(context, context.getString(R.string.imp_likes_added, matchedTracks.size), Toast.LENGTH_LONG).show()
-                                try { com.example.tsuki.ui.screens.MusicHomeMemory.invalidate() } catch (_: Exception) {}
-                                try { com.example.tsuki.ui.screens.MusicRefreshBus.trigger() } catch (_: Exception) {}
-                            }
-                        },
-                        enabled = matchedTracks.isNotEmpty() && !isSaved,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(imageVector = Icons.Filled.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (isSaved) stringResource(R.string.imp_added_like) else stringResource(R.string.imp_add_likes, matchedTracks.size))
-                    }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        if (matchedTracks.isEmpty()) {
+                            Toast.makeText(context, context.getString(R.string.imp_short_sync), Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        scope.launch {
+                            val manager = com.example.tsuki.data.local.FavoritesManager.getInstance(context)
+                            manager.addFavorites(matchedTracks, clearExisting = false)
+                            isSaved = true
+                            Toast.makeText(context, context.getString(R.string.imp_likes_added, matchedTracks.size), Toast.LENGTH_LONG).show()
+                            try { MusicHomeMemory.invalidate() } catch (_: Exception) {}
+                            try { MusicRefreshBus.trigger() } catch (_: Exception) {}
+                        }
+                    },
+                    enabled = matchedTracks.isNotEmpty() && !isSaved,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(imageVector = Icons.Filled.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (isSaved) stringResource(R.string.imp_added_like) else stringResource(R.string.imp_add_likes, matchedTracks.size))
+                }
 
                 val authManagerImport = remember { com.example.tsuki.auth.YouTubeAuthManager(context) }
                 val cookieImport by authManagerImport.cookie.collectAsStateWithLifecycle(initialValue = null)
                 val visitorDataImport by authManagerImport.visitorData.collectAsStateWithLifecycle(initialValue = null)
                 val isLoggedInImport = !cookieImport.isNullOrBlank()
                 var isSavingYTM by remember { mutableStateOf(false) }
-                var ytmSaved by remember { mutableStateOf(false) }
                 var ytmProgress by remember { mutableFloatStateOf(0f) }
                 var ytmProgressText by remember { mutableStateOf("") }
                 if (matchedTracks.isNotEmpty()) {
@@ -396,9 +979,9 @@ fun ImportPlaylistScreen(
                             ytmProgress = 0f
                             ytmProgressText = "0 / $matchedCount"
                             val appCtx = context.applicationContext
-                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            scope.launch(Dispatchers.IO) {
                                 val inner = com.example.tsuki.network.TSukiInnerTubeClient.getInstance()
-                                val vids: List<String> = matchedTracks.mapNotNull { track: com.example.tsuki.domain.model.MediaTrack ->
+                                val vids: List<String> = matchedTracks.mapNotNull { track: MediaTrack ->
                                     val vid1: String? = track.videoId
                                     if (vid1 != null && vid1.length == 11) vid1 else {
                                         val vid2: String = track.id
@@ -412,12 +995,12 @@ fun ImportPlaylistScreen(
                                         ytmProgressText = "$cur / $total"
                                     }
                                 } catch (_: Exception) { null }
-                                withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.Main) {
+                                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                                     isSavingYTM = false
                                     if (!pid.isNullOrBlank()) {
                                         ytmSaved = true
-                                        try { com.example.tsuki.ui.screens.MusicHomeMemory.invalidate() } catch (_: Exception) {}
-                                        try { com.example.tsuki.ui.screens.MusicRefreshBus.trigger() } catch (_: Exception) {}
+                                        try { MusicHomeMemory.invalidate() } catch (_: Exception) {}
+                                        try { MusicRefreshBus.trigger() } catch (_: Exception) {}
                                         Toast.makeText(appCtx, context.getString(R.string.import_success_ytm, matchedCount), Toast.LENGTH_LONG).show()
                                     } else {
                                         Toast.makeText(appCtx, context.getString(R.string.import_error_ytm_failed), Toast.LENGTH_LONG).show()
@@ -426,7 +1009,10 @@ fun ImportPlaylistScreen(
                             }
                         },
                         enabled = !isSavingYTM && !ytmSaved,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (isSavingYTM) {
@@ -464,63 +1050,62 @@ fun ImportPlaylistScreen(
                         )
                     }
                 }
-            }
 
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().weight(1f),
-                contentPadding = PaddingValues(bottom = 120.dp, top = 8.dp)
-            ) {
-                itemsIndexed(songResults, key = { index, item -> "${item.original.title}_${item.original.artistsText}_$index" }) { _, item ->
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = when (item.status) {
-                                ImportedSongResult.Status.MATCHED -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                ImportedSongResult.Status.UNRESOLVED -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
-                                ImportedSongResult.Status.PENDING -> MaterialTheme.colorScheme.surfaceContainer
-                            }
-                        ),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().weight(1f),
+                    contentPadding = PaddingValues(bottom = 120.dp, top = 8.dp)
+                ) {
+                    itemsIndexed(songResults, key = { index, item -> "${item.original.title}_${item.original.artistsText}_$index" }) { _, item ->
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = when (item.status) {
+                                    ImportedSongResult.Status.MATCHED -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ImportedSongResult.Status.UNRESOLVED -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+                                    ImportedSongResult.Status.PENDING -> MaterialTheme.colorScheme.surfaceContainer
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = when (item.status) {
-                                    ImportedSongResult.Status.MATCHED -> Icons.Default.CheckCircle
-                                    ImportedSongResult.Status.UNRESOLVED -> Icons.Default.ErrorOutline
-                                    ImportedSongResult.Status.PENDING -> Icons.Default.HourglassTop
-                                },
-                                contentDescription = null,
-                                tint = when (item.status) {
-                                    ImportedSongResult.Status.MATCHED -> MaterialTheme.colorScheme.primary
-                                    ImportedSongResult.Status.UNRESOLVED -> MaterialTheme.colorScheme.error
-                                    ImportedSongResult.Status.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.original.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = when (item.status) {
+                                        ImportedSongResult.Status.MATCHED -> Icons.Default.CheckCircle
+                                        ImportedSongResult.Status.UNRESOLVED -> Icons.Default.ErrorOutline
+                                        ImportedSongResult.Status.PENDING -> Icons.Default.HourglassTop
+                                    },
+                                    contentDescription = null,
+                                    tint = when (item.status) {
+                                        ImportedSongResult.Status.MATCHED -> MaterialTheme.colorScheme.primary
+                                        ImportedSongResult.Status.UNRESOLVED -> MaterialTheme.colorScheme.error
+                                        ImportedSongResult.Status.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(24.dp)
                                 )
-                                Text(
-                                    text = item.original.artistsText.ifBlank { item.original.album ?: "Desconocido" },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (item.resolved != null) {
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "→ ${item.resolved.title} • ${item.resolved.artist}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1
+                                        text = item.original.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
+                                    Text(
+                                        text = item.original.artistsText.ifBlank { item.original.album ?: "Desconocido" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (item.resolved != null) {
+                                        Text(
+                                            text = "→ ${item.resolved.title} • ${item.resolved.artist}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -528,5 +1113,32 @@ fun ImportPlaylistScreen(
                 }
             }
         }
+    }
+
+    if (showSpotifyLoginSheet) {
+        SpotifyWebLoginSheet(
+            onDismiss = { showSpotifyLoginSheet = false },
+            onCookiesCaptured = { spDc, spKey ->
+                showSpotifyLoginSheet = false
+                isAuthenticating = true
+                scope.launch {
+                    val res = spotifyAuthManager.connectWithCookies(spDc = spDc, spKey = spKey)
+                    isAuthenticating = false
+                    res.onSuccess { profile ->
+                        spotifyAuthError = null
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.import_spotify_connected_as, profile.displayName),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        refreshSpotifyPlaylists()
+                    }.onFailure { err ->
+                        val msg = err.message ?: "Error Spotify"
+                        spotifyAuthError = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
     }
 }

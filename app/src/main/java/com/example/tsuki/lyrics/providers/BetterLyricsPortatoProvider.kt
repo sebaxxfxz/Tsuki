@@ -15,7 +15,7 @@ object BetterLyricsPortatoProvider : LyricsProvider {
 
     override val name: String = "BetterLyrics (QQ/Portato)"
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
@@ -44,6 +44,13 @@ object BetterLyricsPortatoProvider : LyricsProvider {
                 response.body?.string()?.takeIf { it.isNotBlank() }
             } ?: return@withContext Result.failure(Exception("BetterLyrics Portato empty"))
             val json = JSONObject(body)
+            val ttml = json.optString("ttml", "").takeIf { it.isNotBlank() }
+            if (ttml != null) {
+                val entries = com.example.tsuki.lyrics.LyricsUtils.parseTtmlLyrics(ttml)
+                if (entries.isNotEmpty()) {
+                    return@withContext Result.success(ttml)
+                }
+            }
             val lrc = json.optString("lrc", "").takeIf { it.isNotBlank() }
                 ?: json.optString("syncedLyrics", "").takeIf { it.isNotBlank() }
                 ?: json.optString("lyrics", "").takeIf { it.isNotBlank() }

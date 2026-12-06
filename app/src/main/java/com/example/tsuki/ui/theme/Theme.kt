@@ -24,6 +24,7 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 val LocalThumbCornerDp = androidx.compose.runtime.staticCompositionLocalOf { 12f }
+val LocalPureBlack = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 private val LightColorScheme = lightColorScheme(
     primary = PrimaryLight,
@@ -36,6 +37,13 @@ fun ColorScheme.pureBlack(apply: Boolean = true): ColorScheme =
     if (apply) copy(
         surface = Color.Black,
         background = Color.Black,
+        surfaceDim = Color.Black,
+        surfaceBright = Color(0xFF1A1A1A),
+        surfaceContainerLowest = Color.Black,
+        surfaceContainerLow = Color.Black,
+        surfaceContainer = Color(0xFF0A0A0A),
+        surfaceContainerHigh = Color(0xFF101010),
+        surfaceContainerHighest = Color(0xFF181818),
         surfaceVariant = Color(0xFF121212)
     ) else this
 
@@ -58,8 +66,9 @@ fun TSukiTheme(
         else -> LightColorScheme
     }
 
-    val finalColorScheme = remember(baseColorScheme, pureBlack, darkTheme) {
-        if (darkTheme && pureBlack) {
+    val isPureBlackActive = darkTheme && pureBlack
+    val finalColorScheme = remember(baseColorScheme, isPureBlackActive) {
+        if (isPureBlackActive) {
             baseColorScheme.pureBlack(true)
         } else {
             baseColorScheme
@@ -69,7 +78,8 @@ fun TSukiTheme(
     val animatedScheme = animateColorScheme(finalColorScheme)
 
     androidx.compose.runtime.CompositionLocalProvider(
-        androidx.compose.material3.LocalContentColor provides animatedScheme.onBackground
+        androidx.compose.material3.LocalContentColor provides animatedScheme.onBackground,
+        LocalPureBlack provides isPureBlackActive
     ) {
         MaterialTheme(
             colorScheme = animatedScheme,
@@ -102,6 +112,13 @@ private fun animateColorScheme(target: ColorScheme): ColorScheme {
         onBackground = anim(target.onBackground),
         surface = anim(target.surface),
         onSurface = anim(target.onSurface),
+        surfaceDim = anim(target.surfaceDim),
+        surfaceBright = anim(target.surfaceBright),
+        surfaceContainerLowest = anim(target.surfaceContainerLowest),
+        surfaceContainerLow = anim(target.surfaceContainerLow),
+        surfaceContainer = anim(target.surfaceContainer),
+        surfaceContainerHigh = anim(target.surfaceContainerHigh),
+        surfaceContainerHighest = anim(target.surfaceContainerHighest),
         surfaceVariant = anim(target.surfaceVariant),
         onSurfaceVariant = anim(target.onSurfaceVariant),
         outline = anim(target.outline)

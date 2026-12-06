@@ -22,6 +22,11 @@ data class RecognitionEntry(
 class RecognitionHistoryDbHelper(context: Context) :
     SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -39,7 +44,6 @@ class RecognitionHistoryDbHelper(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS $TABLE_HISTORY")
         onCreate(db)
     }
 
@@ -72,7 +76,7 @@ class RecognitionHistoryManager private constructor(context: Context) {
             db.insert(RecognitionHistoryDbHelper.TABLE_HISTORY, null, values)
             db.execSQL(
                 "DELETE FROM ${RecognitionHistoryDbHelper.TABLE_HISTORY} WHERE id NOT IN " +
-                    "(SELECT id FROM ${RecognitionHistoryDbHelper.TABLE_HISTORY} ORDER BY created_at DESC LIMIT $MAX_ENTRIES)"
+                    "(SELECT id FROM ${RecognitionHistoryDbHelper.TABLE_HISTORY} WHERE id IS NOT NULL ORDER BY created_at DESC LIMIT $MAX_ENTRIES)"
             )
             db.setTransactionSuccessful()
         } finally {
@@ -94,7 +98,16 @@ class RecognitionHistoryManager private constructor(context: Context) {
     suspend fun clear() = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
         db.delete(RecognitionHistoryDbHelper.TABLE_HISTORY, null, null)
+        checkpointAndVacuum()
         refresh()
+    }
+
+    suspend fun checkpointAndVacuum() = withContext(Dispatchers.IO) {
+        runCatching {
+            val db = dbHelper.writableDatabase
+            db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() }
+            db.execSQL("VACUUM")
+        }
     }
 
     suspend fun getAllEntries(): List<RecognitionEntry> = withContext(Dispatchers.IO) {

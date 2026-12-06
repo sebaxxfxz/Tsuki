@@ -1,3 +1,12 @@
+/*
+ * ArchiveTune (2026)
+ * © Rukamori — github.com/rukamori
+ * GPL-3.0 License | Contributors: see git history
+ * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
+ *
+ * Modificado por TSuki (2026-12-02): portado desde app/src/main/kotlin/moe/rukamori/archivetune/ui/component/BottomSheet.kt
+ */
+
 package com.example.tsuki.ui.player
 
 import androidx.activity.compose.BackHandler
@@ -68,7 +77,11 @@ fun PlayerBottomSheet(
     collapsedContent: @Composable BoxScope.() -> Unit,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val artworkHandoff = remember { PlayerArtworkHandoff() }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalPlayerArtworkHandoff provides artworkHandoff
+    ) {
+        BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val density = LocalDensity.current
         if (state.progress > 0.02f) {
             Box(
@@ -137,6 +150,7 @@ fun PlayerBottomSheet(
                 )
             }
         }
+    }
     }
 }
 

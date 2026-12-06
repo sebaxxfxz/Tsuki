@@ -56,7 +56,7 @@ fun ShareCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AsyncImage(
-                    model = track.artworkUrl,
+                    model = com.example.tsuki.ui.components.rememberListImageModel(track.artworkUrl),
                     contentDescription = null,
                     modifier = Modifier
                         .size(52.dp)

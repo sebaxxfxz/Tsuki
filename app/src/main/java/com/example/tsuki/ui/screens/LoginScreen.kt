@@ -6,8 +6,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -46,13 +45,34 @@ import com.example.tsuki.network.TSukiInnerTubeClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
-private const val LOGIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
+private const val LOGIN_URL = "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=false&continue=https%3A%2F%2Fmusic.youtube.com"
 
 private const val YTCFG_EXTRAS_SCRIPT =
     "(function(){try{var c=window.ytcfg;var g=function(k){try{return c.get(k)||null}catch(e){return null}};" +
-        "return JSON.stringify({visitorData:g('VISITOR_DATA'),dataSyncId:g('DATASYNC_ID')})}catch(e){return '{}'}})();"
+        "return JSON.stringify({visitorData:g('VISITOR_DATA'),dataSyncId:g('DATASYNC_ID')||g('DELEGATED_SESSION_ID')})}catch(e){return '{}'}})();"
+
+internal fun parseEvaluateJavascriptJson(raw: String?): Pair<String?, String?> {
+    if (raw.isNullOrBlank() || raw == "null") return null to null
+    return try {
+        val element = Json.parseToJsonElement(raw)
+        val obj = when {
+            element is JsonPrimitive && element.isString -> Json.parseToJsonElement(element.content) as? JsonObject
+            element is JsonObject -> element
+            else -> null
+        } ?: return null to null
+        val visitorData = obj["visitorData"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+        val dataSyncId = obj["dataSyncId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+        visitorData to dataSyncId
+    } catch (_: Exception) {
+        null to null
+    }
+}
 
 private fun collectMergedCookies(cookieManager: CookieManager, sources: List<String>): String {
     val merged = LinkedHashMap<String, String>()
@@ -87,13 +107,28 @@ fun LoginScreen(
     var pendingVisitorData by remember { mutableStateOf<String?>(null) }
     var pendingDataSyncId by remember { mutableStateOf<String?>(null) }
 
-    fun finalizeSession(view: WebView?, combinedCookies: String) {
+    fun finalizeSession(view: WebView?, combinedCookies: String, manualTrigger: Boolean = false) {
         if (isAuthenticating) return
+        if (!com.example.tsuki.auth.hasValidAuthCookie(combinedCookies)) {
+            if (manualTrigger) {
+                Toast.makeText(context, context.getString(R.string.login_not_ready), Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         isAuthenticating = true
         val persistSession: (String?, String?) -> Unit = { visitorData, dataSyncId ->
             scope.launch {
                 val accountInfo = withContext(Dispatchers.IO) {
-                    innerTubeClient.fetchAccountInfo(combinedCookies)
+                    innerTubeClient.fetchAccountInfo(combinedCookies, visitorData)
+                }
+                if (accountInfo == null) {
+                    withContext(Dispatchers.Main) {
+                        isAuthenticating = false
+                        if (manualTrigger) {
+                            Toast.makeText(context, context.getString(R.string.login_not_ready), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return@launch
                 }
                 authManager.saveSession(
                     cookie = combinedCookies,
@@ -104,7 +139,7 @@ fun LoginScreen(
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         context,
-                        "Conectado como ${accountInfo?.name ?: "Usuario"}",
+                        context.getString(R.string.login_connected_as, accountInfo.name),
                         Toast.LENGTH_SHORT
                     ).show()
                     onLoginSuccess()
@@ -117,13 +152,9 @@ fun LoginScreen(
         }
         view.post {
             view.evaluateJavascript(YTCFG_EXTRAS_SCRIPT) { result ->
-                var visitorData = pendingVisitorData
-                var dataSyncId = pendingDataSyncId
-                try {
-                    val extras = JSONObject(result)
-                    if (!extras.isNull("visitorData")) visitorData = extras.optString("visitorData")
-                    if (!extras.isNull("dataSyncId")) dataSyncId = extras.optString("dataSyncId")
-                } catch (_: Exception) {}
+                val (parsedVisitor, parsedSyncId) = parseEvaluateJavascriptJson(result)
+                val visitorData = parsedVisitor ?: pendingVisitorData
+                val dataSyncId = parsedSyncId ?: pendingDataSyncId
                 persistSession(visitorData, dataSyncId)
             }
         }
@@ -156,18 +187,15 @@ fun LoginScreen(
             actions = {
                 IconButton(onClick = {
                     val cookieManager = CookieManager.getInstance()
+                    cookieManager.flush()
                     val combinedCookies = collectMergedCookies(
                         cookieManager,
                         listOf(
-                            cookieManager.getCookie("https://accounts.google.com") ?: "",
                             cookieManager.getCookie("https://www.youtube.com") ?: "",
-                            cookieManager.getCookie(webViewInstance?.url ?: "") ?: "",
                             cookieManager.getCookie("https://music.youtube.com") ?: ""
                         )
                     )
-                    if (combinedCookies.isNotBlank()) {
-                        finalizeSession(webViewInstance, combinedCookies)
-                    }
+                    finalizeSession(webViewInstance, combinedCookies, manualTrigger = true)
                 }) {
                     Icon(
                         imageVector = Icons.Default.Check,
@@ -217,32 +245,44 @@ fun LoginScreen(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 isLoading = false
+                                val host = try {
+                                    android.net.Uri.parse(url ?: "").host?.lowercase().orEmpty()
+                                } catch (_: Exception) {
+                                    ""
+                                }
+                                if (host != "music.youtube.com") return
+                                cookieManager.flush()
                                 val combinedCookies = collectMergedCookies(
                                     cookieManager,
                                     listOf(
-                                        cookieManager.getCookie("https://accounts.google.com") ?: "",
                                         cookieManager.getCookie("https://www.youtube.com") ?: "",
-                                        cookieManager.getCookie(url ?: "") ?: "",
                                         cookieManager.getCookie("https://music.youtube.com") ?: ""
                                     )
                                 )
 
                                 view?.evaluateJavascript(YTCFG_EXTRAS_SCRIPT) { result ->
-                                    try {
-                                        val extras = JSONObject(result)
-                                        if (!extras.isNull("visitorData")) pendingVisitorData = extras.optString("visitorData")
-                                        if (!extras.isNull("dataSyncId")) pendingDataSyncId = extras.optString("dataSyncId")
-                                    } catch (_: Exception) {}
+                                    val (parsedVisitor, parsedSyncId) = parseEvaluateJavascriptJson(result)
+                                    if (parsedVisitor != null) pendingVisitorData = parsedVisitor
+                                    if (parsedSyncId != null) pendingDataSyncId = parsedSyncId
                                 }
 
-                                if (combinedCookies.contains("SAPISID") || combinedCookies.contains("__Secure-3PAPISID")) {
-                                    finalizeSession(view, combinedCookies)
+                                if (com.example.tsuki.auth.hasValidAuthCookie(combinedCookies) &&
+                                    combinedCookies.contains("LOGIN_INFO=")
+                                ) {
+                                    finalizeSession(view, combinedCookies, manualTrigger = false)
                                 }
                             }
                         }
 
-                        loadUrl(LOGIN_URL)
                         webViewInstance = this
+                        clearCache(true)
+                        clearHistory()
+                        clearFormData()
+                        WebStorage.getInstance().deleteAllData()
+                        cookieManager.removeAllCookies {
+                            cookieManager.flush()
+                            post { loadUrl(LOGIN_URL) }
+                        }
                     }
                 },
                 update = { webViewInstance = it }

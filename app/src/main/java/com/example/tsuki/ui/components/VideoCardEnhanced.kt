@@ -67,6 +67,7 @@ import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.HomePreferences
+import com.example.tsuki.data.local.VideoWatchProgressStore
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.playback.DownloadEngine
@@ -120,9 +121,21 @@ fun DownloadQualityDialog(
     var isDownloading by remember { mutableStateOf(false) }
     var progressPercent by remember { mutableIntStateOf(0) }
 
-    AlertDialog(
+    val dlSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = { if (!isDownloading) onDismiss() },
-        title = {
+        sheetState = dlSheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Download,
@@ -135,145 +148,137 @@ fun DownloadQualityDialog(
                     fontWeight = FontWeight.Bold
                 )
             }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (isDownloading) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LinearProgressIndicator(
+                        progress = { progressPercent / 100f },
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = stringResource(R.string.video_dl_progress, progressPercent),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else {
                 Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = stringResource(R.string.video_format_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
                 )
 
-                if (isDownloading) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        LinearProgressIndicator(
-                            progress = { progressPercent / 100f },
-                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
-                        )
-                        Text(
-                            text = stringResource(R.string.video_dl_progress, progressPercent),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                } else {
-                    Text(
-                        text = stringResource(R.string.video_format_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    Surface(
-                        onClick = {
-                            isDownloading = true
-                            onDownloadStarted(context.getString(R.string.video_dl_audio))
-                            scope.launch {
-                                val res = downloadEngine.downloadTrack(track) { p -> progressPercent = p }
-                                isDownloading = false
-                                if (res != null) {
-                                    Toast.makeText(context, context.getString(R.string.video_audio_ok), Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, context.getString(R.string.video_audio_fail), Toast.LENGTH_SHORT).show()
-                                }
-                                onDismiss()
+                Surface(
+                    onClick = {
+                        isDownloading = true
+                        onDownloadStarted(context.getString(R.string.video_dl_audio))
+                        scope.launch {
+                            val res = downloadEngine.downloadTrack(track) { p -> progressPercent = p }
+                            isDownloading = false
+                            if (res != null) {
+                                Toast.makeText(context, context.getString(R.string.video_audio_ok), Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, context.getString(R.string.video_audio_fail), Toast.LENGTH_SHORT).show()
                             }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Audiotrack, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.video_audio_hq), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                                Text(stringResource(R.string.video_audio_hq_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            onDismiss()
                         }
-                    }
-
-                    Surface(
-                        onClick = {
-                            isDownloading = true
-                            onDownloadStarted(context.getString(R.string.video_dl_1080))
-                            scope.launch {
-                                val res = downloadEngine.downloadVideo(track, quality = "1080p") { p -> progressPercent = p }
-                                isDownloading = false
-                                if (res != null) {
-                                    Toast.makeText(context, context.getString(R.string.video_video_ok), Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, context.getString(R.string.video_video_fail), Toast.LENGTH_SHORT).show()
-                                }
-                                onDismiss()
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Hd, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.video_1080), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                                Text(stringResource(R.string.video_1080_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            isDownloading = true
-                            onDownloadStarted(context.getString(R.string.video_dl_720))
-                            scope.launch {
-                                val res = downloadEngine.downloadVideo(track, quality = "720p") { p -> progressPercent = p }
-                                isDownloading = false
-                                if (res != null) {
-                                    Toast.makeText(context, context.getString(R.string.video_720_ok), Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, context.getString(R.string.video_video_fail), Toast.LENGTH_SHORT).show()
-                                }
-                                onDismiss()
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Movie, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.video_720), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                                Text(stringResource(R.string.video_720_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                        Icon(Icons.Rounded.Audiotrack, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.video_audio_hq), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.video_audio_hq_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            if (!isDownloading) {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.common_cancel))
+
+                Surface(
+                    onClick = {
+                        isDownloading = true
+                        onDownloadStarted(context.getString(R.string.video_dl_1080))
+                        scope.launch {
+                            val res = downloadEngine.downloadVideo(track, quality = "1080p") { p -> progressPercent = p }
+                            isDownloading = false
+                            if (res != null) {
+                                Toast.makeText(context, context.getString(R.string.video_video_ok), Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, context.getString(R.string.video_video_fail), Toast.LENGTH_SHORT).show()
+                            }
+                            onDismiss()
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Hd, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.video_1080), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.video_1080_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        isDownloading = true
+                        onDownloadStarted(context.getString(R.string.video_dl_720))
+                        scope.launch {
+                            val res = downloadEngine.downloadVideo(track, quality = "720p") { p -> progressPercent = p }
+                            isDownloading = false
+                            if (res != null) {
+                                Toast.makeText(context, context.getString(R.string.video_720_ok), Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, context.getString(R.string.video_video_fail), Toast.LENGTH_SHORT).show()
+                            }
+                            onDismiss()
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Movie, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.video_720), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.video_720_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -396,9 +401,11 @@ fun VideoCardEnhanced(
     onAddToQueue: ((MediaTrack) -> Unit)? = null,
     onPlayNext: ((MediaTrack) -> Unit)? = null,
     onPlayRadio: ((MediaTrack) -> Unit)? = null,
+    onResumeClick: ((MediaTrack, Long) -> Unit)? = null,
     watchProgress: Float? = null,
     showQuickAdd: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    highlightQuery: String = ""
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -413,6 +420,13 @@ fun VideoCardEnhanced(
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPercent by remember { mutableFloatStateOf(0f) }
+
+    val targetVideoId = video.videoId?.takeIf { it.isNotBlank() } ?: video.id
+    val progressEntry = rememberWatchProgress(targetVideoId, fallbackId = video.id)
+    val storedProgress = progressEntry?.progressFraction
+    val effectiveProgress = watchProgress ?: storedProgress
+    val isWatched = VideoWatchProgressStore.isWatched(effectiveProgress)
+    val shouldResume = progressEntry != null && VideoWatchProgressStore.shouldResume(progressEntry.positionMs, progressEntry.durationMs)
 
     LaunchedEffect(showMenu) {
         if (showMenu) {
@@ -591,13 +605,19 @@ fun VideoCardEnhanced(
                 }
             }
 
-            val displayProgress = if (isScrubbing) scrubPercent else watchProgress
+            if (isWatched) {
+                WatchedBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                )
+            }
+
+            val displayProgress = if (isScrubbing) scrubPercent else effectiveProgress
             if (displayProgress != null) {
-                SponsorBlockProgressOverlay(
+                VideoProgressBar(
                     progress = displayProgress,
-                    durationSec = video.durationSeconds,
-                    sponsorSegments = emptyList(),
-                    modifier = Modifier.align(Alignment.BottomStart)
+                    modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
         }
@@ -629,7 +649,7 @@ fun VideoCardEnhanced(
                         !video.channelThumbnailUrl.contains("maxresdefault")
                 if (hasChannelAvatar) {
                     AsyncImage(
-                        model = video.channelThumbnailUrl,
+                        model = rememberAvatarImageModel(video.channelThumbnailUrl),
                         contentDescription = video.artist,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -656,8 +676,9 @@ fun VideoCardEnhanced(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text(
+                com.example.tsuki.ui.components.search.HighlightedText(
                     text = video.title,
+                    query = highlightQuery,
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold,
                         lineHeight = 18.sp
@@ -699,90 +720,103 @@ fun VideoCardEnhanced(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (isFavorite) stringResource(R.string.common_favorite) else stringResource(R.string.player_add_fav)) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                contentDescription = null,
-                                tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                isFavorite = favManager.toggleFavorite(video)
-                            }
-                        }
-                    )
-                    if (onPlayRadio != null) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.pld_start_radio)) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Radio, contentDescription = null)
-                            },
-                            onClick = {
-                                showMenu = false
-                                onPlayRadio.invoke(video)
-                                Toast.makeText(context, context.getString(R.string.pld_starting_radio_artist, video.artist), Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.pld_play_next)) },
-                        leadingIcon = {
-                            Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null)
-                        },
-                        onClick = {
-                            showMenu = false
-                            onPlayNext?.invoke(video)
-                            Toast.makeText(context, context.getString(R.string.pld_will_play_next), Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.pld_add_queue)) },
-                        leadingIcon = {
-                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
-                        },
-                        onClick = {
-                            showMenu = false
-                            onAddToQueue?.invoke(video)
-                            Toast.makeText(context, context.getString(R.string.pld_added), Toast.LENGTH_SHORT).show()
-                        }
-                    )
+                if (showMenu) {
                     val downloadEngine = remember { DownloadEngine.getInstance(context) }
                     val isDownloaded = remember(video.id) { downloadEngine.isDownloaded(video.videoId ?: video.id) }
-                    DropdownMenuItem(
-                        text = { Text(if (isDownloaded) stringResource(R.string.video_downloaded_saved) else stringResource(R.string.common_download)) },
-                        leadingIcon = {
-                            Icon(
-                                if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                contentDescription = null,
-                                tint = if (isDownloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    val favLabel = if (isFavorite) stringResource(R.string.common_favorite) else stringResource(R.string.player_add_fav)
+                    val radioLabel = stringResource(R.string.pld_start_radio)
+                    val playNextLabel = stringResource(R.string.pld_play_next)
+                    val addQueueLabel = stringResource(R.string.pld_add_queue)
+                    val dlLabel = if (isDownloaded) stringResource(R.string.video_downloaded_saved) else stringResource(R.string.common_download)
+                    val moreLabel = stringResource(R.string.common_more_options)
+                    val resumeLabel = if (shouldResume && progressEntry != null) {
+                        "Reanudar (${formatDuration((progressEntry.positionMs / 1000).toInt())})"
+                    } else null
+
+                    TsukiActionSheet(
+                        title = video.title,
+                        subtitle = video.artist,
+                        actions = buildList {
+                            add(
+                                TsukiSheetAction(
+                                    label = favLabel,
+                                    icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch { isFavorite = favManager.toggleFavorite(video) }
+                                    }
+                                )
+                            )
+                            if (resumeLabel != null && progressEntry != null) {
+                                add(
+                                    TsukiSheetAction(
+                                        label = resumeLabel,
+                                        icon = Icons.Rounded.AvTimer,
+                                        onClick = {
+                                            if (onResumeClick != null) {
+                                                onResumeClick(video, progressEntry.positionMs)
+                                            } else {
+                                                onClick()
+                                            }
+                                        }
+                                    )
+                                )
+                            }
+                            if (onPlayRadio != null) {
+                                add(
+                                    TsukiSheetAction(
+                                        label = radioLabel,
+                                        icon = Icons.Rounded.Radio,
+                                        onClick = {
+                                            onPlayRadio.invoke(video)
+                                            Toast.makeText(context, context.getString(R.string.pld_starting_radio_artist, video.artist), Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                )
+                            }
+                            add(
+                                TsukiSheetAction(
+                                    label = playNextLabel,
+                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    onClick = {
+                                        onPlayNext?.invoke(video)
+                                        Toast.makeText(context, context.getString(R.string.pld_will_play_next), Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            )
+                            add(
+                                TsukiSheetAction(
+                                    label = addQueueLabel,
+                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    onClick = {
+                                        onAddToQueue?.invoke(video)
+                                        Toast.makeText(context, context.getString(R.string.pld_added), Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            )
+                            add(
+                                TsukiSheetAction(
+                                    label = dlLabel,
+                                    icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                    onClick = {
+                                        if (isDownloaded) {
+                                            downloadEngine.deleteDownloadedTrack(video.videoId ?: video.id)
+                                            Toast.makeText(context, context.getString(R.string.pld_track_removed_dl), Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            showDownloadDialog = true
+                                        }
+                                    }
+                                )
+                            )
+                            add(
+                                TsukiSheetAction(
+                                    label = moreLabel,
+                                    icon = Icons.Rounded.MoreVert,
+                                    onClick = { showQuickActions = true }
+                                )
                             )
                         },
-                        onClick = {
-                            showMenu = false
-                            if (isDownloaded) {
-                                downloadEngine.deleteDownloadedTrack(video.videoId ?: video.id)
-                                Toast.makeText(context, context.getString(R.string.pld_track_removed_dl), Toast.LENGTH_SHORT).show()
-                            } else {
-                                showDownloadDialog = true
-                            }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.common_more_options)) },
-                        leadingIcon = { Icon(Icons.Rounded.MoreVert, contentDescription = null) },
-                        onClick = {
-                            showMenu = false
-                            showQuickActions = true
-                        }
+                        onDismiss = { showMenu = false }
                     )
                 }
             }
@@ -823,6 +857,9 @@ fun VideoCardCompact(
 ) {
     val context = LocalContext.current
     var showQuickActions by remember { mutableStateOf(false) }
+    val targetVideoId = video.videoId?.takeIf { it.isNotBlank() } ?: video.id
+    val watchProgress = rememberWatchProgressFraction(targetVideoId, fallbackId = video.id)
+    val isWatched = VideoWatchProgressStore.isWatched(watchProgress)
 
     Row(
         modifier = modifier
@@ -864,6 +901,19 @@ fun VideoCardCompact(
                         fontSize = 10.sp
                     )
                 }
+            }
+            if (isWatched) {
+                WatchedBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                )
+            }
+            if (watchProgress != null) {
+                VideoProgressBar(
+                    progress = watchProgress,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
 
@@ -917,6 +967,9 @@ fun CompactVideoCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val targetVideoId = video.videoId?.takeIf { it.isNotBlank() } ?: video.id
+    val watchProgress = rememberWatchProgressFraction(targetVideoId, fallbackId = video.id)
+    val isWatched = VideoWatchProgressStore.isWatched(watchProgress)
     Column(
         modifier = modifier
             .width(240.dp)
@@ -966,6 +1019,19 @@ fun CompactVideoCard(
                     }
                 )
             }
+            if (isWatched) {
+                WatchedBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                )
+            }
+            if (watchProgress != null) {
+                VideoProgressBar(
+                    progress = watchProgress,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
@@ -998,6 +1064,9 @@ fun VideoCardGrid(
     onChannelClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val targetVideoId = video.videoId?.takeIf { it.isNotBlank() } ?: video.id
+    val watchProgress = rememberWatchProgressFraction(targetVideoId, fallbackId = video.id)
+    val isWatched = VideoWatchProgressStore.isWatched(watchProgress)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -1048,6 +1117,19 @@ fun VideoCardGrid(
                     )
                 }
             }
+            if (isWatched) {
+                WatchedBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                )
+            }
+            if (watchProgress != null) {
+                VideoProgressBar(
+                    progress = watchProgress,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -1097,7 +1179,7 @@ fun VideoQuickActionsSheetTSuki(
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 AsyncImage(
-                    model = video.artworkUrl,
+                    model = rememberListImageModel(video.artworkUrl),
                     contentDescription = null,
                     modifier = Modifier
                         .size(64.dp)
@@ -1140,10 +1222,13 @@ fun VideoQuickActionsSheetTSuki(
                 }
             }
 
+            val progressStore = remember { VideoWatchProgressStore.getInstance(context) }
+            val targetVideoId = video.videoId?.takeIf { it.isNotBlank() } ?: video.id
             Surface(
                 onClick = {
                     scope.launch {
                         historyManager.recordPlayback(video, watchDurationMs = video.durationMs)
+                        progressStore.saveProgress(targetVideoId, if (video.durationMs > 0L) video.durationMs else 1000L, video.durationMs)
                     }
                     onDismiss()
                 },

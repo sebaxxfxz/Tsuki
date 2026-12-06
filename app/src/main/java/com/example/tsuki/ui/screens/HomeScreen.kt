@@ -2,13 +2,16 @@ package com.example.tsuki.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -51,8 +54,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -63,6 +69,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,6 +103,7 @@ import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.TSukiContentLocale
 import com.example.tsuki.network.YouTubeExtractor
 import com.example.tsuki.ui.components.M3MotionTokens
+import com.example.tsuki.ui.components.TsukiEditorialHeader
 import com.example.tsuki.ui.components.OfflineBanner
 import com.example.tsuki.ui.components.ResumeWatchingCard
 import com.example.tsuki.ui.components.ShimmerVideoCardFullWidth
@@ -107,6 +115,7 @@ import com.example.tsuki.ui.components.VideoCardGrid
 import com.example.tsuki.ui.components.VideoCardShort
 import com.example.tsuki.ui.viewmodels.TSukiHomeViewModel
 import com.example.tsuki.util.ConnectivityObserver
+import com.example.tsuki.network.SearchResultPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -131,6 +140,14 @@ private fun HomeSectionHeader(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(18.dp)
+                .clip(RoundedCornerShape(1.5.dp))
+                .background(MaterialTheme.colorScheme.primary)
+        )
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (subtitle != null) {
                 Text(
@@ -143,29 +160,13 @@ private fun HomeSectionHeader(
                     maxLines = 1
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (count != null && count > 0) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Text(
-                            text = count.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         if (actionLabel != null && onAction != null) {
             TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
@@ -218,34 +219,34 @@ fun HomeScreen(
     val homeContentMode by homePreferences.contentMode.collectAsStateWithLifecycle(initialValue = HomePreferences.CONTENT_MODE_ALL)
     val homeMusicOnly = homeContentMode == HomePreferences.CONTENT_MODE_MUSIC_ONLY
 
-    val authManager = remember { YouTubeAuthManager(context) }
+    val authManager = remember { YouTubeAuthManager.getInstance(context) }
+    val accounts by authManager.accounts.collectAsStateWithLifecycle()
+    val activeAccount by authManager.activeAccount.collectAsStateWithLifecycle()
     val isLoggedIn by authManager.isLoggedIn.collectAsStateWithLifecycle(initialValue = false)
     val accountInfo by authManager.accountInfo.collectAsStateWithLifecycle(initialValue = null)
+    val cookie by authManager.cookie.collectAsStateWithLifecycle(initialValue = null)
+    val visitorData by authManager.visitorData.collectAsStateWithLifecycle(initialValue = null)
+    val dataSyncId by authManager.dataSyncId.collectAsStateWithLifecycle(initialValue = null)
+    val innerTubeClient = remember { com.example.tsuki.network.TSukiInnerTubeClient.getInstance() }
     var showAccountDialog by remember { mutableStateOf(false) }
 
-    var isSearchActive by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var searchChannels by remember { mutableStateOf<List<YouTubeExtractor.ChannelResult>>(emptyList()) }
-    var isSearching by remember { mutableStateOf(false) }
-    var searchJob by remember { mutableStateOf<Job?>(null) }
+    val videoSearchViewModel: com.example.tsuki.ui.viewmodels.VideoSearchViewModel = viewModel()
+    val searchState by videoSearchViewModel.uiState.collectAsStateWithLifecycle()
     var openChannelResult by remember {
         mutableStateOf<YouTubeExtractor.ChannelResult?>(null)
     }
-    val searchFocusRequester = remember { FocusRequester() }
+    var openPlaylist by remember {
+        mutableStateOf<com.example.tsuki.network.TSukiPlaylist?>(null)
+    }
 
-    BackHandler(enabled = openChannelResult != null) {
+    BackHandler(enabled = openPlaylist != null) {
+        openPlaylist = null
+    }
+    BackHandler(enabled = openChannelResult != null && openPlaylist == null) {
         openChannelResult = null
     }
-    BackHandler(enabled = isSearchActive) {
-        isSearchActive = false
-    }
-
-    LaunchedEffect(isSearchActive) {
-        if (isSearchActive) {
-            delay(120)
-            try { searchFocusRequester.requestFocus() } catch (_: Exception) {}
-        }
+    BackHandler(enabled = searchState.isActive && openChannelResult == null && openPlaylist == null) {
+        videoSearchViewModel.onClose()
     }
 
     LaunchedEffect(uiState.sections) {
@@ -253,168 +254,90 @@ fun HomeScreen(
         if (firstTracks.isNotEmpty()) playerController?.prefetchTracks(firstTracks)
     }
 
-    LaunchedEffect(searchResults) {
-        if (searchResults.isNotEmpty()) playerController?.prefetchTracks(searchResults.take(2))
+    LaunchedEffect(searchState.items) {
+        val firstSearchVideos = searchState.videos.map { it.track }.take(2)
+        if (firstSearchVideos.isNotEmpty()) playerController?.prefetchTracks(firstSearchVideos)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 1.dp,
-            shadowElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
-                AnimatedContent(
-                    targetState = isSearchActive,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "HomeTopBarSwitch"
-                ) { searching ->
-                    if (searching) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            IconButton(onClick = {
-                                isSearchActive = false
-                                searchQuery = ""
-                                searchResults = emptyList()
-                                searchChannels = emptyList()
-                                focusManager.clearFocus()
-                            }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.home_close_search))
-                            }
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { q ->
-                                    searchQuery = q
-                                    searchJob?.cancel()
-                                    if (q.isBlank()) {
-                                        searchResults = emptyList()
-                                        searchChannels = emptyList()
-                                        isSearching = false
-                                    } else {
-                                        searchJob = scope.launch {
-                                            delay(340)
-                                            isSearching = true
-                                            try {
-                                                coroutineScope {
-                                                    val videosDeferred = async(Dispatchers.IO) {
-                                                        runCatching { extractor.searchVideos(q) }.getOrDefault(emptyList())
-                                                    }
-                                                    val channelsDeferred = async(Dispatchers.IO) {
-                                                        runCatching { extractor.searchChannels(q) }.getOrDefault(emptyList())
-                                                    }
-                                                    val videos = videosDeferred.await()
-                                                    val channels = channelsDeferred.await()
-                                                    if (searchQuery == q) {
-                                                        searchResults = videos
-                                                        searchChannels = channels
-                                                    }
-                                                }
-                                            } catch (_: Exception) {
-                                                if (searchQuery == q) {
-                                                    searchResults = emptyList()
-                                                    searchChannels = emptyList()
-                                                }
-                                            } finally {
-                                                if (searchQuery == q) {
-                                                    isSearching = false
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                                placeholder = { Text(stringResource(R.string.home_search_placeholder), style = MaterialTheme.typography.bodyMedium) },
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                trailingIcon = {
-                                    when {
-                                        isSearching -> Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                                            androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                        }
-                                        searchQuery.isNotEmpty() -> IconButton(onClick = { searchQuery = ""; searchResults = emptyList(); searchChannels = emptyList() }) {
-                                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_clear))
-                                        }
-                                    }
-                                },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = {
-                                    focusManager.clearFocus()
-                                    if (searchQuery.isNotBlank()) {
-                                        val q = searchQuery
-                                        searchJob?.cancel()
-                                        searchJob = scope.launch {
-                                            isSearching = true
-                                            try {
-                                                coroutineScope {
-                                                    val videosDeferred = async(Dispatchers.IO) {
-                                                        runCatching { extractor.searchVideos(q) }.getOrDefault(emptyList())
-                                                    }
-                                                    val channelsDeferred = async(Dispatchers.IO) {
-                                                        runCatching { extractor.searchChannels(q) }.getOrDefault(emptyList())
-                                                    }
-                                                    val videos = videosDeferred.await()
-                                                    val channels = channelsDeferred.await()
-                                                    if (searchQuery == q) {
-                                                        searchResults = videos
-                                                        searchChannels = channels
-                                                    }
-                                                }
-                                            } catch (_: Exception) {
-                                                if (searchQuery == q) {
-                                                    searchResults = emptyList()
-                                                    searchChannels = emptyList()
-                                                }
-                                            } finally {
-                                                if (searchQuery == q) {
-                                                    isSearching = false
-                                                }
-                                            }
-                                        }
-                                    }
-                                }),
-                                shape = RoundedCornerShape(28.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    focusedBorderColor = Color.Transparent,
-                                    unfocusedBorderColor = Color.Transparent
-                                ),
-                                modifier = Modifier.weight(1f).focusRequester(searchFocusRequester)
-                            )
+        AnimatedContent(
+            targetState = searchState.isActive,
+            transitionSpec = {
+                (fadeIn(animationSpec = com.example.tsuki.ui.components.M3MotionTokens.effectsFast()) +
+                    slideInVertically(animationSpec = com.example.tsuki.ui.components.M3MotionTokens.spatialFast()) { 20 }) togetherWith
+                    (fadeOut(animationSpec = com.example.tsuki.ui.components.M3MotionTokens.effectsFast()) +
+                        slideOutVertically(animationSpec = com.example.tsuki.ui.components.M3MotionTokens.spatialFast()) { -20 })
+            },
+            label = "HomeSearchTransition"
+        ) { searching ->
+            if (searching) {
+                com.example.tsuki.ui.components.search.VideoSearchContent(
+                    state = searchState,
+                    onQueryChange = videoSearchViewModel::onQueryChange,
+                    onSubmit = { videoSearchViewModel.onSubmit() },
+                    onClear = { videoSearchViewModel.onQueryChange("") },
+                    onBack = { videoSearchViewModel.onClose() },
+                    onSuggestionClick = videoSearchViewModel::onSuggestionClick,
+                    onHistoryClick = videoSearchViewModel::onHistoryClick,
+                    onRemoveHistory = videoSearchViewModel::onRemoveHistory,
+                    onClearHistory = videoSearchViewModel::onClearHistory,
+                    onDidYouMeanClick = videoSearchViewModel::onDidYouMeanClick,
+                    onTypeChange = videoSearchViewModel::onTypeChange,
+                    onFiltersChange = videoSearchViewModel::onFiltersChange,
+                    onClearFilters = videoSearchViewModel::onClearFilters,
+                    onLoadMore = videoSearchViewModel::onLoadMore,
+                    onRetry = videoSearchViewModel::onRetry,
+                    onVideoClick = { track ->
+                        viewModel.onTrackClicked(track)
+                        if (!isOnline) {
+                            android.widget.Toast.makeText(
+                                context,
+                                context.getString(R.string.common_no_connection),
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } else if (playerController != null) {
+                            playerController.playWithRadio(track, playAsVideo = true)
+                            onExpandPlayer()
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_tsuki_kanji),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                Text(
-                                    text = "TSUKI",
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black, letterSpacing = 1.6.sp),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { isSearchActive = true }) {
-                                    Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.common_search), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                IconButton(onClick = {
+                    },
+                    onChannelClick = { channel -> openChannelResult = channel },
+                    onPlaylistClick = { playlist -> openPlaylist = playlist },
+                    onAddToQueue = { item -> playerController?.addToQueue(item) },
+                    onPlayNext = { item -> playerController?.playNext(item) },
+                    onPlayRadio = { item ->
+                        if (!isOnline) {
+                            android.widget.Toast.makeText(
+                                context,
+                                context.getString(R.string.common_no_connection),
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            playerController?.playWithRadio(item)
+                        }
+                    }
+                )
+            } else {
+                Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = if (MaterialTheme.colorScheme.surface == Color.Black) 0.dp else 1.dp,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+                            TsukiEditorialHeader(
+                                isLoggedIn = isLoggedIn,
+                                accountInfo = accountInfo,
+                                onAvatarClick = {
+                                    if (isLoggedIn && accountInfo != null) {
+                                        showAccountDialog = true
+                                    } else {
+                                        onLoginClick()
+                                    }
+                                },
+                                onSearchClick = { videoSearchViewModel.onOpen() },
+                                layoutMode = layoutMode,
+                                onToggleLayout = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val nextMode = when (layoutMode) {
                                         HomeLayoutMode.IMMERSIVE -> HomeLayoutMode.GRID
@@ -422,147 +345,62 @@ fun HomeScreen(
                                         HomeLayoutMode.COMPACT -> HomeLayoutMode.IMMERSIVE
                                     }
                                     scope.launch { homePreferences.setHomeLayoutMode(nextMode) }
-                                }) {
-                                    androidx.compose.animation.AnimatedContent(
-                                        targetState = layoutMode,
-                                        transitionSpec = {
-                                            (androidx.compose.animation.scaleIn(animationSpec = M3MotionTokens.expressiveBouncy()) + androidx.compose.animation.fadeIn())
-                                                .togetherWith(androidx.compose.animation.scaleOut(animationSpec = M3MotionTokens.expressiveFast()) + androidx.compose.animation.fadeOut())
-                                        },
-                                        label = "LayoutModeAnim"
-                                    ) { mode ->
-                                        Icon(
-                                            imageVector = when (mode) {
-                                                HomeLayoutMode.IMMERSIVE -> Icons.Rounded.ViewAgenda
-                                                HomeLayoutMode.GRID -> Icons.Rounded.GridView
-                                                HomeLayoutMode.COMPACT -> Icons.AutoMirrored.Rounded.ViewList
-                                            },
-                                            contentDescription = stringResource(R.string.home_change_view),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                if (isLoggedIn && accountInfo != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primaryContainer)
-                                            .clickable { showAccountDialog = true },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (!accountInfo?.avatarUrl.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = accountInfo?.avatarUrl,
-                                                contentDescription = stringResource(R.string.home_account),
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Text(
-                                                text = accountInfo?.name?.take(1)?.uppercase() ?: "U",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    IconButton(onClick = onLoginClick) {
-                                        Icon(Icons.Rounded.AccountCircle, contentDescription = stringResource(R.string.home_connect_account), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        OfflineBanner(visible = uiState.isOfflineMode && !isSearchActive)
-
-        if (isSearchActive) {
-            when {
-                isSearching && searchResults.isEmpty() -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 140.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(3) { ShimmerVideoCardFullWidth() }
-                    }
-                }
-                searchResults.isEmpty() && searchChannels.isEmpty() && searchQuery.isNotBlank() && !isSearching -> {
-                    Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.size(64.dp)) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp))
-                                }
-                            }
-                            Text(stringResource(R.string.home_no_results, searchQuery), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
-                            Text(
-                                if (!isOnline) stringResource(R.string.home_no_results_offline) else stringResource(R.string.home_no_results_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                searchResults.isNotEmpty() || searchChannels.isNotEmpty() -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 140.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (searchChannels.isNotEmpty()) {
-                            item(key = "search_channels_header") {
-                                HomeSectionHeader(title = stringResource(R.string.home_channels_title), subtitle = stringResource(R.string.home_sub_search), count = searchChannels.size)
-                            }
-                        }
-                        items(searchChannels, key = { it.channelId }) { channel ->
-                            ChannelSearchRow(channel = channel, onClick = { openChannelResult = channel })
-                        }
-                        if (searchResults.isNotEmpty()) {
-                            item(key = "search_header") {
-                                HomeSectionHeader(title = stringResource(R.string.home_videos_title), subtitle = stringResource(R.string.home_sub_results), count = searchResults.size)
-                            }
-                        }
-                        items(searchResults, key = { it.id }) { track ->
-                            VideoCardEnhanced(
-                                video = track,
-                                onClick = {
-                                    viewModel.onTrackClicked(track)
-                                    if (!isOnline) {
-                                        android.widget.Toast.makeText(context, context.getString(R.string.common_no_connection), android.widget.Toast.LENGTH_SHORT).show()
-                                    } else if (playerController != null) {
-                                        playerController.playWithRadio(track, playAsVideo = true)
-                                        onExpandPlayer()
-                                    }
                                 },
-                                onAddToQueue = { item -> playerController?.addToQueue(item) },
-                                onPlayNext = { item -> playerController?.playNext(item) },
-                                onPlayRadio = { item ->
-                                    if (!isOnline) {
-                                        android.widget.Toast.makeText(context, context.getString(R.string.common_no_connection), android.widget.Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        playerController?.playWithRadio(item)
-                                    }
-                                }
+                                isOffline = uiState.isOfflineMode
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(
+                                        if (MaterialTheme.colorScheme.surface == Color.Black) {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                        }
+                                    )
                             )
                         }
                     }
-                }
-                else -> {
-                    Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(72.dp)) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(32.dp))
-                                }
-                            }
-                            Text(stringResource(R.string.home_explore), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
-                            Text(stringResource(R.string.home_explore_sub), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
-                            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(16.dp)) {
-                                Text(stringResource(R.string.home_explore_tip), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+
+                    OfflineBanner(visible = uiState.isOfflineMode)
+
+                    if (uiState.feedChips.isNotEmpty()) {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(uiState.feedChips, key = { it.title }) { chip ->
+                                val isSelected = uiState.selectedChipTitle == chip.title ||
+                                    (uiState.selectedChipTitle == null && chip.isSelected)
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { viewModel.selectFeedChip(chip) },
+                                    label = {
+                                        Text(
+                                            text = chip.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                )
                             }
                         }
+                        if (uiState.isChipLoading) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                            )
+                        }
                     }
-                }
-            }
-        } else if (uiState.isLoading && uiState.sections.isEmpty()) {
+
+                    if (uiState.isLoading && uiState.sections.isEmpty()) {
             LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 140.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(2) { ShimmerVideoCardFullWidth() }
                 items(3) { ShimmerVideoCardHorizontal() }
@@ -714,7 +552,19 @@ fun HomeScreen(
                                                     onExpandPlayer()
                                                 },
                                                 onAddToQueue = { t -> playerController?.addToQueue(t) },
-                                                onPlayNext = { t -> playerController?.playNext(t) }
+                                                onPlayNext = { t -> playerController?.playNext(t) },
+                                                onChannelClick = { cid ->
+                                                    if (cid.isNotBlank()) {
+                                                        openChannelResult = YouTubeExtractor.ChannelResult(
+                                                            channelId = cid,
+                                                            name = hero.artist,
+                                                            avatarUrl = hero.channelThumbnailUrl ?: "",
+                                                            subscriberText = "",
+                                                            videoCountText = "",
+                                                            description = ""
+                                                        )
+                                                    }
+                                                }
                                             )
                                         }
                                         item(key = "shelf_${section.title}_$sIndex", contentType = "video_shelf") {
@@ -751,7 +601,19 @@ fun HomeScreen(
                                                     onExpandPlayer()
                                                 },
                                                 onAddToQueue = { t -> playerController?.addToQueue(t) },
-                                                onPlayNext = { t -> playerController?.playNext(t) }
+                                                onPlayNext = { t -> playerController?.playNext(t) },
+                                                onChannelClick = { cid ->
+                                                    if (cid.isNotBlank()) {
+                                                        openChannelResult = YouTubeExtractor.ChannelResult(
+                                                            channelId = cid,
+                                                            name = track.artist,
+                                                            avatarUrl = track.channelThumbnailUrl ?: "",
+                                                            subscriberText = "",
+                                                            videoCountText = "",
+                                                            description = ""
+                                                        )
+                                                    }
+                                                }
                                             )
                                         }
                                         if (visibleTracks.size < section.tracks.size) {
@@ -773,7 +635,19 @@ fun HomeScreen(
                                                 onExpandPlayer()
                                             },
                                             onAddToQueue = { t -> playerController?.addToQueue(t) },
-                                            onPlayNext = { t -> playerController?.playNext(t) }
+                                            onPlayNext = { t -> playerController?.playNext(t) },
+                                            onChannelClick = { cid ->
+                                                if (cid.isNotBlank()) {
+                                                    openChannelResult = YouTubeExtractor.ChannelResult(
+                                                        channelId = cid,
+                                                        name = track.artist,
+                                                        avatarUrl = track.channelThumbnailUrl ?: "",
+                                                        subscriberText = "",
+                                                        videoCountText = "",
+                                                        description = ""
+                                                    )
+                                                }
+                                            }
                                         )
                                     }
                                     if (visibleTracks.size < section.tracks.size) {
@@ -789,11 +663,26 @@ fun HomeScreen(
                                         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             pair.forEach { track ->
                                                 Box(modifier = Modifier.weight(1f)) {
-                                                    VideoCardGrid(video = track, onClick = {
-                                                        viewModel.onTrackClicked(track)
-                                                        playerController?.playWithRadio(track, playAsVideo = true)
-                                                        onExpandPlayer()
-                                                    })
+                                                    VideoCardGrid(
+                                                        video = track,
+                                                        onClick = {
+                                                            viewModel.onTrackClicked(track)
+                                                            playerController?.playWithRadio(track, playAsVideo = true)
+                                                            onExpandPlayer()
+                                                        },
+                                                        onChannelClick = { cid ->
+                                                            if (cid.isNotBlank()) {
+                                                                openChannelResult = YouTubeExtractor.ChannelResult(
+                                                                    channelId = cid,
+                                                                    name = track.artist,
+                                                                    avatarUrl = track.channelThumbnailUrl ?: "",
+                                                                    subscriberText = "",
+                                                                    videoCountText = "",
+                                                                    description = ""
+                                                                )
+                                                            }
+                                                        }
+                                                    )
                                                 }
                                             }
                                             if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
@@ -836,33 +725,44 @@ fun HomeScreen(
                 }
             }
         }
-        if (showAccountDialog && accountInfo != null) {
-            AlertDialog(
-                onDismissRequest = { showAccountDialog = false },
-                title = { Text(accountInfo?.name ?: stringResource(R.string.home_google_account)) },
-                text = {
-                    Column {
-                        accountInfo?.email?.takeIf { it.isNotBlank() }?.let {
-                            Text(stringResource(R.string.home_email, it), style = MaterialTheme.typography.bodyMedium)
-                            Spacer(Modifier.height(4.dp))
-                        }
-                        accountInfo?.channelHandle?.takeIf { it.isNotBlank() }?.let {
-                            Text(stringResource(R.string.home_channel, it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val activeInfo = accountInfo
+        if (showAccountDialog && activeInfo != null) {
+            com.example.tsuki.ui.components.AccountProfileSheet(
+                accountInfo = activeInfo,
+                accounts = accounts,
+                activeAccountId = activeAccount?.id,
+                onDismiss = { showAccountDialog = false },
+                onSwitchAccount = { accountId ->
+                    val targetLabel = accounts.firstOrNull { it.id == accountId }?.let {
+                        it.accountInfo?.name?.takeIf { n -> n.isNotBlank() } ?: it.alias
+                    }
+                    scope.launch {
+                        val switched = authManager.switchAccount(accountId)
+                        viewModel.loadFeed()
+                        if (switched && !targetLabel.isNullOrBlank()) {
+                            android.widget.Toast.makeText(
+                                context,
+                                context.getString(R.string.account_switched_to, targetLabel),
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showAccountDialog = false
-                        scope.launch { authManager.logout(); viewModel.loadFeed() }
-                    }) { Text(stringResource(R.string.home_sign_out), color = MaterialTheme.colorScheme.error) }
+                onRemoveAccount = { accountId ->
+                    scope.launch { authManager.removeAccount(accountId) }
                 },
-                dismissButton = {
-                    TextButton(onClick = { showAccountDialog = false }) { Text(stringResource(R.string.common_close)) }
+                onAddAccount = onLoginClick,
+                onSignOut = {
+                    scope.launch {
+                        authManager.logout()
+                        viewModel.loadFeed()
+                    }
                 }
             )
         }
-    }
+                }
+            }
+        }
 
     openChannelResult?.let { channel ->
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -883,6 +783,28 @@ fun HomeScreen(
             )
         }
     }
+
+    openPlaylist?.let { playlist ->
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            PlaylistDetailScreen(
+                playlist = playlist,
+                innerTubeClient = innerTubeClient,
+                cookie = cookie,
+                visitorData = visitorData,
+                dataSyncId = dataSyncId,
+                playerController = playerController,
+                onTrackClick = { track ->
+                    viewModel.onTrackClicked(track)
+                    if (playerController != null) {
+                        playerController.playWithRadio(track, playAsVideo = true)
+                        onExpandPlayer()
+                    }
+                },
+                onExpandPlayer = onExpandPlayer,
+                onBack = { openPlaylist = null }
+            )
+        }
+    }
     }
 }
 
@@ -900,7 +822,7 @@ private fun ChannelSearchRow(channel: YouTubeExtractor.ChannelResult, onClick: (
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 if (!channel.avatarUrl.isNullOrBlank()) {
                     AsyncImage(
-                        model = channel.avatarUrl,
+                        model = com.example.tsuki.ui.components.rememberAvatarImageModel(channel.avatarUrl),
                         contentDescription = channel.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

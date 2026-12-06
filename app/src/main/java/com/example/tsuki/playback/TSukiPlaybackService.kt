@@ -1,12 +1,17 @@
 package com.example.tsuki.playback
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
@@ -21,6 +26,8 @@ import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
 import com.example.tsuki.MainActivity
 import com.example.tsuki.R
+import com.example.tsuki.playback.audio.AudioOutputPreference
+import com.example.tsuki.playback.audio.resolveAudioDeviceInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,7 +35,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,14 +47,118 @@ import java.util.concurrent.TimeUnit
 @UnstableApi
 class TSukiPlaybackService : MediaLibraryService() {
 
+    companion object {
+        const val COMMAND_SET_AUDIO_OUTPUT = "com.example.tsuki.SET_AUDIO_OUTPUT"
+        const val EXTRA_AUDIO_OUTPUT_AUTO = "auto"
+        const val EXTRA_AUDIO_DEVICE_TYPE = "device_type"
+        const val EXTRA_AUDIO_DEVICE_NAME = "device_name"
+        const val EXTRA_AUDIO_DEVICE_ADDRESS = "device_address"
+
+        @Volatile
+        var instance: TSukiPlaybackService? = null
+            private set
+
+        fun createMergedMediaSourceFactory(
+            cacheDataSourceFactory: CacheDataSource.Factory
+        ): androidx.media3.exoplayer.source.MediaSource.Factory {
+            val defaultMediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
+            return object : androidx.media3.exoplayer.source.MediaSource.Factory {
+                override fun setDrmSessionManagerProvider(drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider) = this
+                override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy) = this
+                override fun getSupportedTypes(): IntArray = defaultMediaSourceFactory.supportedTypes
+
+                override fun createMediaSource(mediaItem: MediaItem): androidx.media3.exoplayer.source.MediaSource {
+                    val audioUrl = mediaItem.mediaMetadata.extras?.getString("audio_stream_url")
+                    val mainSource = defaultMediaSourceFactory.createMediaSource(mediaItem)
+                    if (!audioUrl.isNullOrEmpty()) {
+                        val audioCacheKey = mediaItem.mediaMetadata.extras?.getString("audio_cache_key")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "${mediaItem.mediaId}_audio_${audioUrl.hashCode()}"
+                        val audioItem = MediaItem.Builder()
+                            .setUri(audioUrl)
+                            .setCustomCacheKey(audioCacheKey)
+                            .build()
+                        val audioSource = defaultMediaSourceFactory.createMediaSource(audioItem)
+                        return androidx.media3.exoplayer.source.MergingMediaSource(
+                            true,
+                            true,
+                            mainSource,
+                            audioSource
+                        )
+                    }
+                    return mainSource
+                }
+            }
+        }
+    }
+
+    private data class WidgetSyncSignal(
+        val mediaId: String,
+        val title: String,
+        val artist: String,
+        val artworkUrl: String,
+        val isPlaying: Boolean,
+        val shuffle: Boolean,
+        val repeatMode: Int,
+        val hasTrack: Boolean
+    )
+
+    private var delegatingForwardingPlayer: com.example.tsuki.playback.audio.DelegatingForwardingPlayer? = null
+    private var activePlayerListener: Player.Listener? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var playerCache: androidx.media3.datasource.cache.Cache? = null
     lateinit var player: ExoPlayer
     private var serviceScope: CoroutineScope? = null
-    private var serviceWakeLock: android.os.PowerManager.WakeLock? = null
-    private var progressTickerJob: Job? = null
+    @Volatile private var lastOffloadEnabled: Boolean? = null
     private var lastMediaNotification: android.app.Notification? = null
     private val serviceMainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var isExecutingAutoAction = false
+    private var audioOutputObserver: com.example.tsuki.playback.audio.AudioOutputObserver? = null
+    @Volatile var currentPreferredAudioDevice: AudioDeviceInfo? = null
+        private set
+    @Volatile private var currentPreferredAudioPref: AudioOutputPreference? = null
+    private var routeDeviceCallback: AudioDeviceCallback? = null
+
+    fun applyAudioOutputPreference(preference: AudioOutputPreference?, persist: Boolean): Boolean {
+        val prefs = com.example.tsuki.data.local.PlayerPreferences(this)
+        if (preference == null) {
+            currentPreferredAudioPref = null
+            currentPreferredAudioDevice = null
+            if (::player.isInitialized) {
+                runCatching { player.setPreferredAudioDevice(null) }
+            }
+            PlayerController.peekInstance()?.applyCrossfadePreferredAudioDevice(null)
+            if (persist) {
+                serviceScope?.launch { prefs.setPreferredAudioOutput(null) }
+            }
+            return true
+        }
+        val resolved = resolveAudioDeviceInfo(this, preference) ?: return false
+        val applied = if (::player.isInitialized) {
+            runCatching {
+                player.setPreferredAudioDevice(resolved)
+                true
+            }.getOrDefault(false)
+        } else {
+            true
+        }
+        if (!applied) return false
+        currentPreferredAudioPref = preference
+        currentPreferredAudioDevice = resolved
+        PlayerController.peekInstance()?.applyCrossfadePreferredAudioDevice(resolved)
+        if (persist) {
+            serviceScope?.launch { prefs.setPreferredAudioOutput(preference) }
+        }
+        return true
+    }
+
+    fun onUserManualPause() {
+        audioOutputObserver?.coordinator?.onUserManualPause()
+    }
+
+    fun onUserManualPlay() {
+        audioOutputObserver?.coordinator?.onUserManualPlay()
+    }
 
     private fun repromoteForeground() {
         val notification = lastMediaNotification ?: return
@@ -61,50 +174,33 @@ class TSukiPlaybackService : MediaLibraryService() {
         } catch (_: Exception) {}
     }
 
-    private fun updateProgressTicker(isPlaying: Boolean) {
-        progressTickerJob?.cancel()
-        progressTickerJob = null
-        if (isPlaying) {
-            progressTickerJob = serviceScope?.launch {
-                while (isActive) {
-                    delay(1000)
-                    val (pos, dur) = withContext(Dispatchers.Main) {
-                        if (::player.isInitialized && player.isPlaying) {
-                            Pair(player.currentPosition.coerceAtLeast(0L), player.duration.coerceAtLeast(0L))
-                        } else Pair(0L, 0L)
-                    }
-                    if (dur > 0L) {
-                        com.example.tsuki.ui.widget.glance.TSukiGlanceSync.updateProgress(this@TSukiPlaybackService, pos, dur)
-                    }
-                }
-            }
-        }
+    fun setAudioOffloadImmediate(enableOffload: Boolean) {
+        if (!::player.isInitialized) return
+        updateAudioOffload(enableOffload)
     }
 
-    private fun updateServiceWakeLock() {
+    private fun updateAudioOffload(enableOffload: Boolean) {
         if (!::player.isInitialized) return
-        val shouldHold = player.playWhenReady && player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
-        if (shouldHold) {
-            if (serviceWakeLock == null) {
-                val powerManager = getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-                serviceWakeLock = powerManager?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "TSuki:ServiceWakeLock")?.apply {
-                    setReferenceCounted(false)
-                }
-            }
-            try {
-                serviceWakeLock?.acquire()
-            } catch (_: Exception) {}
+        if (lastOffloadEnabled == enableOffload) return
+        lastOffloadEnabled = enableOffload
+        val mode = if (enableOffload) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
         } else {
-            try {
-                if (serviceWakeLock?.isHeld == true) {
-                    serviceWakeLock?.release()
-                }
-            } catch (_: Exception) {}
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
         }
+        val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(mode)
+            .setIsGaplessSupportRequired(false)
+            .setIsSpeedChangeSupportRequired(false)
+            .build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setAudioOffloadPreferences(prefs)
+            .build()
     }
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
 
         val httpDataSourceFactory = YouTubeHttpDataSource.Factory()
 
@@ -117,33 +213,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        val defaultMediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
-        val progressiveMediaSourceFactory = androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(cacheDataSourceFactory)
-
-        val mergedMediaSourceFactory = object : androidx.media3.exoplayer.source.MediaSource.Factory {
-            override fun setDrmSessionManagerProvider(drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider) = this
-            override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy) = this
-            override fun getSupportedTypes(): IntArray = defaultMediaSourceFactory.supportedTypes
-
-            override fun createMediaSource(mediaItem: MediaItem): androidx.media3.exoplayer.source.MediaSource {
-                val audioUrl = mediaItem.mediaMetadata.extras?.getString("audio_stream_url")
-                val mainSource = defaultMediaSourceFactory.createMediaSource(mediaItem)
-                if (!audioUrl.isNullOrEmpty()) {
-                    val audioItem = MediaItem.Builder()
-                        .setUri(audioUrl)
-                        .setCustomCacheKey("${mediaItem.mediaId}_audio")
-                        .build()
-                    val audioSource = defaultMediaSourceFactory.createMediaSource(audioItem)
-                    return androidx.media3.exoplayer.source.MergingMediaSource(
-                        true,
-                        true,
-                        mainSource,
-                        audioSource
-                    )
-                }
-                return mainSource
-            }
-        }
+        val mergedMediaSourceFactory = createMergedMediaSourceFactory(cacheDataSourceFactory)
 
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -153,20 +223,39 @@ class TSukiPlaybackService : MediaLibraryService() {
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, 64 * 1024))
             .setBufferDurationsMs(
-                3_000,
-                50_000,
+                15_000,
+                45_000,
                 500,
                 1_500
             )
-            .setBackBuffer(15_000, true)
+            .setBackBuffer(5_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        player = ExoPlayer.Builder(this)
+        val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(
+                        arrayOf(
+                            com.example.tsuki.playback.audio.SleepFadeAudioProcessor(),
+                            com.example.tsuki.playback.audio.NormalizationAudioProcessor()
+                        )
+                    )
+                    .build()
+            }
+        }
+
+        player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mergedMediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(5000)
             .setSeekForwardIncrementMs(5000)
@@ -178,59 +267,16 @@ class TSukiPlaybackService : MediaLibraryService() {
         suspend fun reapplyEq() {
             try {
                 val enabled = eqPrefs.eqEnabled.first()
+                val bands = eqPrefs.eqBandLevels.first()
+                bands.forEachIndexed { index, level -> AudioEqualizerHelper.setBandLevel(index, level) }
+                AudioEqualizerHelper.setBassBoostStrength(eqPrefs.eqBassBoost.first())
+                AudioEqualizerHelper.setVirtualizerStrength(eqPrefs.eqVirtualizer.first())
+                AudioEqualizerHelper.setOutputGainMb(eqPrefs.eqOutputGainMb.first())
                 AudioEqualizerHelper.setEnabled(enabled)
-                if (enabled) {
-                    val bands = eqPrefs.eqBandLevels.first()
-                    bands.forEachIndexed { index, level -> AudioEqualizerHelper.setBandLevel(index, level) }
-                    AudioEqualizerHelper.setBassBoostStrength(eqPrefs.eqBassBoost.first())
-                    AudioEqualizerHelper.setVirtualizerStrength(eqPrefs.eqVirtualizer.first())
-                    AudioEqualizerHelper.setOutputGainMb(eqPrefs.eqOutputGainMb.first())
-                }
             } catch (_: Exception) {}
         }
 
-        fun syncGlanceWidgets() {
-            serviceScope?.launch {
-                try {
-                    val item = player.currentMediaItem
-                    val title = item?.mediaMetadata?.title?.toString().orEmpty()
-                    val artist = item?.mediaMetadata?.artist?.toString().orEmpty()
-                    val artworkUrl = item?.mediaMetadata?.artworkUri?.toString().orEmpty()
-                    val mediaId = item?.mediaId.orEmpty()
-                    val hasTrack = item != null && (mediaId.isNotBlank() || title.isNotBlank())
-                    val isPlaying = player.isPlaying
-                    val isBuffering = player.playbackState == Player.STATE_BUFFERING
-                    val shuffle = player.shuffleModeEnabled
-                    val repeat = player.repeatMode
-                    val fav = if (mediaId.isNotBlank()) {
-                        com.example.tsuki.data.local.FavoritesManager.getInstance(this@TSukiPlaybackService).isFavorite(mediaId)
-                    } else false
-                    val artData = item?.mediaMetadata?.artworkData
-                    if (artData != null && mediaId.isNotBlank()) {
-                        com.example.tsuki.ui.widget.glance.TSukiGlanceSync.cacheArtworkData(this@TSukiPlaybackService, mediaId, artData)
-                    }
-                    val dur = player.duration.coerceAtLeast(0L)
-                    val pos = player.currentPosition.coerceAtLeast(0L)
-                    com.example.tsuki.ui.widget.glance.TSukiGlanceSync.pushState(
-                        appContext = this@TSukiPlaybackService,
-                        title = title,
-                        artist = artist,
-                        artworkUrl = artworkUrl,
-                        mediaId = mediaId,
-                        isPlaying = isPlaying,
-                        isBuffering = isBuffering,
-                        shuffle = shuffle,
-                        repeatMode = repeat,
-                        isFavorite = fav,
-                        hasTrack = hasTrack,
-                        durationMs = dur,
-                        positionMs = pos
-                    )
-                } catch (_: Exception) {}
-            }
-        }
-
-        player.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (audioSessionId != 0) {
                     AudioEqualizerHelper.initAudioEffects(audioSessionId)
@@ -239,38 +285,15 @@ class TSukiPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                updateServiceWakeLock()
-                updateProgressTicker(isPlaying)
-                syncGlanceWidgets()
                 if (isPlaying) serviceMainHandler.post { repromoteForeground() }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                updateServiceWakeLock()
-                if (::player.isInitialized) {
-                    updateProgressTicker(player.isPlaying)
-                }
-                syncGlanceWidgets()
                 if (playbackState == Player.STATE_BUFFERING) serviceMainHandler.post { repromoteForeground() }
             }
-
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                syncGlanceWidgets()
-            }
-
-            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-                syncGlanceWidgets()
-            }
-
-            override fun onRepeatModeChanged(repeatMode: Int) {
-                syncGlanceWidgets()
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                updateServiceWakeLock()
-                syncGlanceWidgets()
-            }
-        })
+        }
+        activePlayerListener = listener
+        player.addListener(listener)
 
         try {
             if (player.audioSessionId != 0) {
@@ -284,13 +307,11 @@ class TSukiPlaybackService : MediaLibraryService() {
                     eqPrefs.eqVirtualizer,
                     eqPrefs.eqOutputGainMb
                 ) { enabled, bands, bass, virt, gain ->
+                    bands.forEachIndexed { index, level -> AudioEqualizerHelper.setBandLevel(index, level) }
+                    AudioEqualizerHelper.setBassBoostStrength(bass)
+                    AudioEqualizerHelper.setVirtualizerStrength(virt)
+                    AudioEqualizerHelper.setOutputGainMb(gain)
                     AudioEqualizerHelper.setEnabled(enabled)
-                    if (enabled) {
-                        bands.forEachIndexed { index, level -> AudioEqualizerHelper.setBandLevel(index, level) }
-                        AudioEqualizerHelper.setBassBoostStrength(bass)
-                        AudioEqualizerHelper.setVirtualizerStrength(virt)
-                        AudioEqualizerHelper.setOutputGainMb(gain)
-                    }
                 }.collect {}
             }
             serviceScope?.launch {
@@ -319,30 +340,7 @@ class TSukiPlaybackService : MediaLibraryService() {
         val cbScope = serviceScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val callback = AutoLibrarySessionCallback(this, cbScope)
 
-        val forwardingPlayer = object : androidx.media3.common.ForwardingPlayer(player) {
-            override fun isCommandAvailable(command: Int): Boolean {
-                if (command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
-                    command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
-                    command == Player.COMMAND_SEEK_TO_NEXT ||
-                    command == Player.COMMAND_SEEK_TO_PREVIOUS ||
-                    command == Player.COMMAND_SET_SHUFFLE_MODE ||
-                    command == Player.COMMAND_SET_REPEAT_MODE) {
-                    return true
-                }
-                return super.isCommandAvailable(command)
-            }
-
-            override fun getAvailableCommands(): Player.Commands {
-                return super.getAvailableCommands().buildUpon()
-                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_NEXT)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .add(Player.COMMAND_SET_SHUFFLE_MODE)
-                    .add(Player.COMMAND_SET_REPEAT_MODE)
-                    .build()
-            }
-
+        val forwarding = object : com.example.tsuki.playback.audio.DelegatingForwardingPlayer(player) {
             override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
                 super.setShuffleModeEnabled(shuffleModeEnabled)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -396,11 +394,91 @@ class TSukiPlaybackService : MediaLibraryService() {
                     PlayerController.getInstance(this@TSukiPlaybackService).playPrevious()
                 }
             }
-        }
 
-        mediaLibrarySession = MediaLibrarySession.Builder(this, forwardingPlayer, callback)
+            override fun pause() {
+                super.pause()
+                if (!isExecutingAutoAction) {
+                    audioOutputObserver?.coordinator?.onUserManualPause()
+                }
+            }
+
+            override fun play() {
+                super.play()
+                if (!isExecutingAutoAction) {
+                    audioOutputObserver?.coordinator?.onUserManualPlay()
+                }
+            }
+        }
+        delegatingForwardingPlayer = forwarding
+
+        mediaLibrarySession = MediaLibrarySession.Builder(this, forwarding, callback)
             .setSessionActivity(sessionActivityPendingIntent)
             .build()
+
+        val observer = com.example.tsuki.playback.audio.AudioOutputObserver(
+            context = this,
+            isPlaying = {
+                PlayerController.peekInstance()?.uiState?.value?.isPlaying == true ||
+                    (::player.isInitialized && player.isPlaying)
+            },
+            onPausePlayback = {
+                isExecutingAutoAction = true
+                try {
+                    if (::player.isInitialized && player.isPlaying) {
+                        player.pause()
+                    }
+                } finally {
+                    isExecutingAutoAction = false
+                }
+            },
+            onResumePlayback = {
+                isExecutingAutoAction = true
+                try {
+                    if (::player.isInitialized && !player.isPlaying && player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED) {
+                        player.play()
+                    }
+                } finally {
+                    isExecutingAutoAction = false
+                }
+            }
+        )
+        observer.start()
+        audioOutputObserver = observer
+
+        serviceScope?.launch {
+            eqPrefs.pauseOnMute.collect { enabled ->
+                audioOutputObserver?.setEnabled(enabled)
+            }
+        }
+
+        serviceScope?.launch {
+            val savedOutput = runCatching { eqPrefs.preferredAudioOutput.first() }.getOrNull()
+            if (savedOutput != null) {
+                withContext(Dispatchers.Main) {
+                    val ok = applyAudioOutputPreference(savedOutput, persist = false)
+                    if (!ok) {
+                        serviceScope?.launch { eqPrefs.setPreferredAudioOutput(null) }
+                    }
+                }
+            }
+        }
+
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val devCb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                val activePref = currentPreferredAudioPref ?: return
+                if (resolveAudioDeviceInfo(this@TSukiPlaybackService, activePref) == null) {
+                    serviceMainHandler.post {
+                        val stillActive = currentPreferredAudioPref ?: return@post
+                        if (resolveAudioDeviceInfo(this@TSukiPlaybackService, stillActive) == null) {
+                            applyAudioOutputPreference(null, persist = true)
+                        }
+                    }
+                }
+            }
+        }
+        routeDeviceCallback = devCb
+        runCatching { am?.registerAudioDeviceCallback(devCb, serviceMainHandler) }
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId("tsuki_playback")
@@ -429,35 +507,108 @@ class TSukiPlaybackService : MediaLibraryService() {
         }
 
         setMediaNotificationProvider(cachingProvider)
+        val controller = PlayerController.getInstance(this@TSukiPlaybackService)
         serviceScope?.launch {
-            PlayerController.getInstance(this@TSukiPlaybackService).uiState.collect { s ->
-                val session = mediaLibrarySession ?: return@collect
-                val shuffleIcon = if (s.shuffleEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF
-                val repeatIcon = when (s.repeatMode) {
-                    Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
-                    Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
-                    else -> CommandButton.ICON_REPEAT_OFF
+            controller.uiState
+                .map { Triple(it.shuffleEnabled, it.repeatMode, it.isPlaying) }
+                .distinctUntilChanged()
+                .collect { (shuffleEnabled, repeatMode, isPlaying) ->
+                    val session = mediaLibrarySession ?: return@collect
+                    val shuffleIcon = if (shuffleEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF
+                    val repeatIcon = when (repeatMode) {
+                        Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
+                        Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+                        else -> CommandButton.ICON_REPEAT_OFF
+                    }
+                    val playPauseIcon = if (isPlaying) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY
+                    val buttons = listOf(
+                        CommandButton.Builder(shuffleIcon)
+                            .setPlayerCommand(Player.COMMAND_SET_SHUFFLE_MODE)
+                            .build(),
+                        CommandButton.Builder(CommandButton.ICON_PREVIOUS)
+                            .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                            .build(),
+                        CommandButton.Builder(playPauseIcon)
+                            .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
+                            .build(),
+                        CommandButton.Builder(CommandButton.ICON_NEXT)
+                            .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                            .build(),
+                        CommandButton.Builder(repeatIcon)
+                            .setPlayerCommand(Player.COMMAND_SET_REPEAT_MODE)
+                            .build()
+                    )
+                    withContext(Dispatchers.Main) {
+                        session.setCustomLayout(buttons)
+                    }
                 }
-                val playPauseIcon = if (s.isPlaying) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY
-                val buttons = listOf(
-                    CommandButton.Builder(shuffleIcon)
-                        .setPlayerCommand(Player.COMMAND_SET_SHUFFLE_MODE)
-                        .build(),
-                    CommandButton.Builder(CommandButton.ICON_PREVIOUS)
-                        .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                        .build(),
-                    CommandButton.Builder(playPauseIcon)
-                        .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
-                        .build(),
-                    CommandButton.Builder(CommandButton.ICON_NEXT)
-                        .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                        .build(),
-                    CommandButton.Builder(repeatIcon)
-                        .setPlayerCommand(Player.COMMAND_SET_REPEAT_MODE)
-                        .build()
+        }
+        serviceScope?.launch {
+            controller.uiState
+                .map { s ->
+                    val t = s.currentTrack
+                    WidgetSyncSignal(
+                        mediaId = t?.let { it.videoId ?: it.id }.orEmpty(),
+                        title = t?.title.orEmpty(),
+                        artist = t?.artist.orEmpty(),
+                        artworkUrl = t?.artworkUrl.orEmpty(),
+                        isPlaying = s.isPlaying,
+                        shuffle = s.shuffleEnabled,
+                        repeatMode = s.repeatMode,
+                        hasTrack = t != null
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { sig ->
+                    if (!com.example.tsuki.ui.widget.TSukiWidgetManager.hasAnyActiveWidgets(this@TSukiPlaybackService)) {
+                        return@collect
+                    }
+                    val fav = if (sig.mediaId.isNotBlank()) {
+                        runCatching {
+                            com.example.tsuki.data.local.FavoritesManager.getInstance(this@TSukiPlaybackService).isFavorite(sig.mediaId)
+                        }.getOrDefault(false)
+                    } else false
+                    com.example.tsuki.ui.widget.TSukiWidgetManager.onPlaybackStateChanged(
+                        context = this@TSukiPlaybackService,
+                        title = sig.title,
+                        artist = sig.artist,
+                        artworkUrl = sig.artworkUrl,
+                        mediaId = sig.mediaId,
+                        isPlaying = sig.isPlaying,
+                        shuffle = sig.shuffle,
+                        repeatMode = sig.repeatMode,
+                        isFavorite = fav,
+                        hasTrack = sig.hasTrack
+                    )
+                }
+        }
+        serviceScope?.launch {
+            combine(
+                eqPrefs.eqEnabled,
+                eqPrefs.loudnessNormalizerLevel,
+                eqPrefs.skipSilenceEnabled,
+                eqPrefs.crossfadeEnabled,
+                controller.uiState.map {
+                    Triple(
+                        it.isVideoMode,
+                        it.playbackSpeed,
+                        it.playbackPitchSemitones
+                    )
+                }.distinctUntilChanged()
+            ) { eqOn, normLevel, skipSilence, crossfadeOn, (isVideo, speed, pitch) ->
+                AudioOffloadPolicy.shouldEnableOffload(
+                    eqEnabled = eqOn,
+                    normalizerLevel = normLevel,
+                    skipSilenceEnabled = skipSilence,
+                    crossfadeEnabled = crossfadeOn,
+                    sleepFadeActive = false,
+                    playbackSpeed = speed,
+                    playbackPitchSemitones = pitch,
+                    isVideoMode = isVideo
                 )
+            }.distinctUntilChanged().collect { shouldOffload ->
                 withContext(Dispatchers.Main) {
-                    session.setCustomLayout(buttons)
+                    updateAudioOffload(shouldOffload)
                 }
             }
         }
@@ -474,38 +625,79 @@ class TSukiPlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (::player.isInitialized) {
-            try {
-                if (serviceWakeLock?.isHeld == true) {
-                    serviceWakeLock?.release()
-                }
-            } catch (_: Exception) {}
-            serviceWakeLock = null
             player.pause()
             player.stop()
             player.clearMediaItems()
         }
-        progressTickerJob?.cancel()
-        progressTickerJob = null
-        try {
-            val controller = PlayerController.peekInstance()
-            if (controller?.togetherManager?.isActive() == true) controller.togetherManager.leaveTogether()
-        } catch (_: Exception) {}
+        com.example.tsuki.discord.DiscordPresenceManager.clearAndStop()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
+    fun swapPlayer(newPlayer: ExoPlayer) {
+        val old = player
+        val listener = activePlayerListener
+        if (listener != null) {
+            old.removeListener(listener)
+            newPlayer.addListener(listener)
+        }
+        val oldPosInfo = Player.PositionInfo(
+            null,
+            old.currentMediaItemIndex,
+            old.currentMediaItem,
+            null,
+            old.currentPeriodIndex,
+            old.currentPosition,
+            old.contentPosition,
+            old.currentAdGroupIndex,
+            old.currentAdIndexInAdGroup
+        )
+        val attrs = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+        newPlayer.setAudioAttributes(attrs, true)
+        currentPreferredAudioDevice?.let { device ->
+            runCatching { newPlayer.setPreferredAudioDevice(device) }
+        }
+        newPlayer.skipSilenceEnabled = old.skipSilenceEnabled
+        delegatingForwardingPlayer?.swapDelegate(newPlayer)
+        player = newPlayer
+        lastOffloadEnabled?.let { enabled ->
+            lastOffloadEnabled = null
+            updateAudioOffload(enabled)
+        }
+        if (newPlayer.audioSessionId != 0) {
+            AudioEqualizerHelper.initAudioEffects(newPlayer.audioSessionId)
+        }
+        delegatingForwardingPlayer?.notifyMediaItemChanged(
+            newPlayer.currentMediaItem,
+            Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+            oldPosInfo
+        )
+        old.stop()
+        old.release()
+    }
+
     override fun onDestroy() {
+        if (instance === this) {
+            instance = null
+        }
         try {
-            if (serviceWakeLock?.isHeld == true) {
-                serviceWakeLock?.release()
-            }
+            audioOutputObserver?.stop()
         } catch (_: Exception) {}
-        serviceWakeLock = null
-        progressTickerJob?.cancel()
-        progressTickerJob = null
+        audioOutputObserver = null
+        routeDeviceCallback?.let { cb ->
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            runCatching { am?.unregisterAudioDeviceCallback(cb) }
+        }
+        routeDeviceCallback = null
+        currentPreferredAudioDevice = null
+        currentPreferredAudioPref = null
         serviceScope?.let { try { it.cancel() } catch (_: Exception) {} }
         serviceScope = null
+        com.example.tsuki.discord.DiscordPresenceManager.clearAndStop()
         try { AudioEqualizerHelper.release() } catch (_: Exception) {}
         mediaLibrarySession?.run {
             player.release()

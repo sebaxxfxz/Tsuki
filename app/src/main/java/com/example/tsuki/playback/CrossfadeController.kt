@@ -15,14 +15,29 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.min
 
-
-
-
-
+sealed interface CrossfadeVisualState {
+    data object Idle : CrossfadeVisualState
+    data class Armed(
+        val outgoingTrack: MediaTrack?,
+        val incomingTrack: MediaTrack,
+        val durationMs: Long
+    ) : CrossfadeVisualState
+    data class Mixing(
+        val outgoingTrack: MediaTrack?,
+        val incomingTrack: MediaTrack,
+        val audioProgress: Float,
+        val durationMs: Long,
+        val mixStartedElapsedMs: Long,
+        val generation: Long
+    ) : CrossfadeVisualState
+}
 
 @UnstableApi
 class CrossfadeController(private val context: Context) {
@@ -30,8 +45,12 @@ class CrossfadeController(private val context: Context) {
     interface Host {
         val mediaController: MediaController?
         fun crossfadeNextTrack(): MediaTrack?
+        fun crossfadeCurrentTrack(): MediaTrack? = null
         suspend fun resolveAudioUrl(track: MediaTrack): String?
         fun loadNextOnPrimarySilently(track: MediaTrack, startPositionMs: Long = 0L)
+        fun onCrossfadeStarting() {}
+        fun onCrossfadeHandoff(secondary: ExoPlayer, track: MediaTrack): Boolean = false
+        fun onCrossfadeAborted(primaryEnded: Boolean) {}
     }
 
     companion object {
@@ -50,10 +69,17 @@ class CrossfadeController(private val context: Context) {
     private var secondary: ExoPlayer? = null
     @Volatile var isActive: Boolean = false
         private set
+    @Volatile var startedAtUptimeMs: Long = 0L
+        private set
+    @Volatile var fadeLoopStarted: Boolean = false
+        private set
     private var suppressedMediaId: String? = null
     @Volatile var handingOff: Boolean = false
         private set
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val _visualState = MutableStateFlow<CrossfadeVisualState>(CrossfadeVisualState.Idle)
+    val visualState: StateFlow<CrossfadeVisualState> = _visualState.asStateFlow()
+    private var mixGeneration = 0L
 
     fun getSecondaryPosition(): Long? = secondary?.currentPosition
     private var hostRef: Host? = null
@@ -65,7 +91,8 @@ class CrossfadeController(private val context: Context) {
         if (!primary.isPlaying) return
 
         val remaining = duration - position
-        if (remaining > durationMs + PREPARE_AHEAD_MS) return
+        val lookaheadMs = durationMs + PREPARE_AHEAD_MS
+        if (remaining > lookaheadMs) return
         if (remaining < MIN_TRACK_TAIL_MS) return
 
         val mediaId = primary.currentMediaItem?.mediaId
@@ -77,7 +104,15 @@ class CrossfadeController(private val context: Context) {
         }
 
         isActive = true
+        startedAtUptimeMs = SystemClock.uptimeMillis()
+        fadeLoopStarted = false
         hostRef = host
+        _visualState.value = CrossfadeVisualState.Armed(
+            outgoingTrack = host.crossfadeCurrentTrack(),
+            incomingTrack = next,
+            durationMs = durationMs
+        )
+        host.onCrossfadeStarting()
         job = scope.launch {
             runCrossfade(host, next)
         }
@@ -87,36 +122,58 @@ class CrossfadeController(private val context: Context) {
         job?.cancel()
         job = null
         isActive = false
+        fadeLoopStarted = false
         handingOff = false
+        _visualState.value = CrossfadeVisualState.Idle
         hostRef?.let { h ->
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                runCatching {
-                    h.mediaController?.volume = 1f
-                }
+            mainHandler.post {
+                val ended = runCatching {
+                    val c = h.mediaController
+                    c?.volume = 1f
+                    c?.playbackState == Player.STATE_ENDED
+                }.getOrDefault(false)
+                cleanupSecondary()
+                if (ended) h.onCrossfadeAborted(primaryEnded = true)
             }
-            cleanupSecondary()
         }
         Log.d(TAG, "abortHard: $reason")
+    }
+
+    fun clearSuppression() {
+        suppressedMediaId = null
     }
 
     fun onPrimaryPaused() {
         if (isActive && !handingOff) cancel("primary paused")
     }
 
-    fun cancel(reason: String) {
+    fun cancel(reason: String, suppressCurrent: Boolean = true) {
         job?.cancel()
         job = null
         val wasActive = isActive
         isActive = false
+        fadeLoopStarted = false
         handingOff = false
+        _visualState.value = CrossfadeVisualState.Idle
         val host = hostRef
         mainHandler.post {
-            runCatching { host?.mediaController?.volume = 1f }
+            val ended = runCatching {
+                val c = host?.mediaController
+                c?.volume = 1f
+                c?.playbackState == Player.STATE_ENDED
+            }.getOrDefault(false)
             cleanupSecondary()
+            if (ended) host?.onCrossfadeAborted(primaryEnded = true)
         }
-        if (wasActive) {
+        val shouldSuppress = suppressCurrent &&
+            reason != "seek" &&
+            reason != "user seek during crossfade" &&
+            reason != "sought back before window"
+        if (wasActive && shouldSuppress) {
             host?.mediaController?.currentMediaItem?.mediaId?.let { suppressedMediaId = it }
             Log.d(TAG, "Crossfade aborted: $reason")
+        } else if (wasActive) {
+            Log.d(TAG, "Crossfade cancelled without suppression: $reason")
         }
     }
 
@@ -124,54 +181,70 @@ class CrossfadeController(private val context: Context) {
         try {
             val url = host.resolveAudioUrl(next) ?: throw Exception("Failed to resolve audio URL for next track")
 
+            val primary = host.mediaController ?: throw Exception("Primary MediaController unavailable")
             val secondaryPlayer = withContext(Dispatchers.Main) {
                 createSecondaryPlayer(host, url, next)
             }
             secondary = secondaryPlayer
 
-
             val readyAt = SystemClock.elapsedRealtime()
             while (SystemClock.elapsedRealtime() - readyAt < READY_TIMEOUT_MS) {
                 if (secondaryPlayer.playbackState == Player.STATE_READY) break
                 if (secondaryPlayer.playerError != null) throw Exception("Secondary player error during preparation")
-                delay(50)
+                delay(40)
             }
             if (secondaryPlayer.playbackState != Player.STATE_READY) {
                 throw Exception("Secondary player not ready within timeout")
             }
 
-            val primary = host.mediaController ?: throw Exception("Primary MediaController unavailable")
-            val fadeStartId = primary.currentMediaItem?.mediaId
-
-
+            val lookaheadMs = durationMs + PREPARE_AHEAD_MS
             while (true) {
                 val primaryPos = primary.currentPosition
                 val primaryDur = primary.duration
                 if (primaryDur <= 0L) break
                 val remainingMs = primaryDur - primaryPos - END_GUARD_MS
+                if (remainingMs > lookaheadMs + 8_000L) {
+                    cleanupSecondary()
+                    isActive = false
+                    fadeLoopStarted = false
+                    _visualState.value = CrossfadeVisualState.Idle
+                    Log.d(TAG, "Crossfade deferred: user sought back before lookahead window")
+                    return
+                }
                 if (remainingMs <= durationMs) break
+                if (primary.playbackState == Player.STATE_ENDED) break
                 if (!primary.isPlaying) {
-                    if (primary.playbackState == Player.STATE_ENDED) break
                     if (!primary.playWhenReady) throw Exception("Primary paused while waiting for fade window")
                 }
                 delay(30)
             }
 
+            fadeLoopStarted = true
+
             withContext(Dispatchers.Main) {
                 secondaryPlayer.play()
             }
 
+            val outgoingTrack = host.crossfadeCurrentTrack()
             val fadeStartTime = SystemClock.elapsedRealtime()
             val primaryDuration = primary.duration
             val initialPos = primary.currentPosition
             var lastPrimaryPos = initialPos
             val actualFadeMs = min(durationMs, (primaryDuration - initialPos - END_GUARD_MS).coerceAtLeast(MIN_TRACK_TAIL_MS))
+            val generation = ++mixGeneration
+            _visualState.value = CrossfadeVisualState.Mixing(
+                outgoingTrack = outgoingTrack,
+                incomingTrack = next,
+                audioProgress = 0f,
+                durationMs = actualFadeMs,
+                mixStartedElapsedMs = fadeStartTime,
+                generation = generation
+            )
 
             while (true) {
                 val elapsed = SystemClock.elapsedRealtime() - fadeStartTime
                 val progress = (elapsed.toFloat() / actualFadeMs).coerceIn(0f, 1f)
                 val gains = equalPowerGains(progress)
-
                 withContext(Dispatchers.Main) {
                     primary.volume = gains.outgoing
                     secondaryPlayer.volume = gains.incoming
@@ -198,101 +271,136 @@ class CrossfadeController(private val context: Context) {
                 delay(FRAME_MS)
             }
 
-
             withContext(Dispatchers.Main) {
                 primary.volume = 0f
+                secondaryPlayer.volume = 1f
                 handingOff = true
-                primary.pause()
             }
 
+            var swapped = false
             try {
-                val secPosAtHandoff = secondaryPlayer.currentPosition
-                host.loadNextOnPrimarySilently(next, secPosAtHandoff)
-
-                val handoffStart = SystemClock.elapsedRealtime()
-                while (SystemClock.elapsedRealtime() - handoffStart < READY_TIMEOUT_MS) {
-                    val isReady = primary.playbackState == Player.STATE_READY &&
-                        primary.currentMediaItem?.mediaId == next.id
-                    if (isReady) break
-                    delay(50)
+                swapped = withContext(Dispatchers.Main) {
+                    host.onCrossfadeHandoff(secondaryPlayer, next)
                 }
-
-                val primaryReady = primary.playbackState == Player.STATE_READY &&
-                    primary.currentMediaItem?.mediaId == next.id
-
-                if (primaryReady) {
-                    val secPos = secondaryPlayer.currentPosition
-                    val primPos = primary.currentPosition
-                    if (needsCorrectiveCrossfadeSeek(primPos, secPos)) {
-                        withContext(Dispatchers.Main) {
-                            primary.volume = 0f
-                            primary.seekTo(secPos)
-                            primary.play()
-                        }
-                        val posAfterSeek = secPos
-                        val deadline = SystemClock.elapsedRealtime() + 1_500L
-                        while (SystemClock.elapsedRealtime() < deadline) {
-                            if (hasPlaybackPositionAdvanced(posAfterSeek, primary.currentPosition)) {
-                                break
-                            }
-                            delay(10)
-                        }
-                    } else {
-                        withContext(Dispatchers.Main) {
-                            primary.play()
-                        }
-                    }
-
-                    val microStart = SystemClock.elapsedRealtime()
-                    while (true) {
-                        val p = ((SystemClock.elapsedRealtime() - microStart).toFloat() / HANDOFF_DURATION_MS).coerceIn(0f, 1f)
-                        withContext(Dispatchers.Main) {
-                            primary.volume = p
-                            secondaryPlayer.volume = 1f - p
-                        }
-                        if (p >= 1f) break
-                        delay(HANDOFF_FRAME_MS)
-                    }
-
+                if (swapped) {
+                    secondary = null
+                    AudioEqualizerHelper.releaseSecondaryAudioEffects()
                     withContext(Dispatchers.Main) {
                         primary.volume = 1f
                     }
                 } else {
                     withContext(Dispatchers.Main) {
-                        val secPos = secondaryPlayer.currentPosition
-                        if (secPos > 0L) {
-                            primary.seekTo(secPos)
-                        }
-                        primary.volume = 1f
-                        primary.play()
+                        primary.pause()
                     }
-                    throw Exception("Primary player was not ready for seamless handoff")
+                    val secPosAtHandoff = secondaryPlayer.currentPosition
+                    host.loadNextOnPrimarySilently(next, secPosAtHandoff)
+
+                    val handoffStart = SystemClock.elapsedRealtime()
+                    while (SystemClock.elapsedRealtime() - handoffStart < READY_TIMEOUT_MS) {
+                        val isReady = primary.playbackState == Player.STATE_READY &&
+                            primary.currentMediaItem?.mediaId == next.id
+                        if (isReady) break
+                        delay(50)
+                    }
+
+                    val primaryReady = primary.playbackState == Player.STATE_READY &&
+                        primary.currentMediaItem?.mediaId == next.id
+
+                    if (primaryReady) {
+                        val secPos = secondaryPlayer.currentPosition
+                        val primPos = primary.currentPosition
+                        if (needsCorrectiveCrossfadeSeek(primPos, secPos)) {
+                            withContext(Dispatchers.Main) {
+                                primary.volume = 0f
+                                primary.seekTo(secPos)
+                                primary.play()
+                            }
+                            val posAfterSeek = secPos
+                            val deadline = SystemClock.elapsedRealtime() + 1_500L
+                            while (SystemClock.elapsedRealtime() < deadline) {
+                                if (hasPlaybackPositionAdvanced(posAfterSeek, primary.currentPosition)) {
+                                    break
+                                }
+                                delay(10)
+                            }
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                primary.play()
+                            }
+                        }
+
+                        val microStart = SystemClock.elapsedRealtime()
+                        while (true) {
+                            val p = ((SystemClock.elapsedRealtime() - microStart).toFloat() / HANDOFF_DURATION_MS).coerceIn(0f, 1f)
+                            withContext(Dispatchers.Main) {
+                                primary.volume = p
+                                secondaryPlayer.volume = 1f - p
+                            }
+                            if (p >= 1f) break
+                            delay(HANDOFF_FRAME_MS)
+                        }
+
+                        withContext(Dispatchers.Main) {
+                            primary.volume = 1f
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            val secPos = secondaryPlayer.currentPosition
+                            if (secPos > 0L) {
+                                primary.seekTo(secPos)
+                            }
+                            primary.volume = 1f
+                            primary.play()
+                        }
+                    }
                 }
             } finally {
                 handingOff = false
             }
 
-            withContext(Dispatchers.Main) {
-                AudioEqualizerHelper.releaseSecondaryAudioEffects()
-                secondaryPlayer.stop()
-                secondaryPlayer.release()
+            if (!swapped) {
+                withContext(Dispatchers.Main) {
+                    AudioEqualizerHelper.releaseSecondaryAudioEffects()
+                    secondaryPlayer.stop()
+                    secondaryPlayer.release()
+                }
+                secondary = null
             }
-            secondary = null
+            fadeLoopStarted = false
             isActive = false
+            _visualState.value = CrossfadeVisualState.Idle
             suppressedMediaId = null
             Log.d(TAG, "Crossfade handoff succeeded smoothly")
         } catch (e: kotlinx.coroutines.CancellationException) {
-            try { host.mediaController?.volume = 1f } catch (_: Exception) {}
-            cleanupSecondary()
+            fadeLoopStarted = false
             isActive = false
             handingOff = false
+            _visualState.value = CrossfadeVisualState.Idle
+            mainHandler.post {
+                runCatching {
+                    val c = host.mediaController
+                    c?.volume = 1f
+                }
+                cleanupSecondary()
+            }
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Crossfade aborted or failed: ${e.message}")
+            fadeLoopStarted = false
             isActive = false
-            suppressedMediaId = host.mediaController?.currentMediaItem?.mediaId
-            try { host.mediaController?.volume = 1f } catch (_: Exception) {}
-            cleanupSecondary()
+            handingOff = false
+            _visualState.value = CrossfadeVisualState.Idle
+            mainHandler.post {
+                val ended = runCatching {
+                    val c = host.mediaController
+                    c?.volume = 1f
+                    c?.playbackState == Player.STATE_ENDED
+                }.getOrDefault(false)
+                cleanupSecondary()
+                if (ended) {
+                    host.onCrossfadeAborted(primaryEnded = true)
+                }
+            }
         }
     }
 
@@ -301,6 +409,7 @@ class CrossfadeController(private val context: Context) {
         job = null
         isActive = false
         handingOff = false
+        _visualState.value = CrossfadeVisualState.Idle
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             cleanupSecondary()
         } else {
@@ -311,6 +420,13 @@ class CrossfadeController(private val context: Context) {
     fun releaseSecondaryIfNotHandingOff() {
         if (handingOff) return
         releaseSecondaryNow()
+    }
+
+    fun applyPreferredAudioDevice(device: android.media.AudioDeviceInfo?) {
+        val player = secondary ?: return
+        mainHandler.post {
+            runCatching { player.setPreferredAudioDevice(device) }
+        }
     }
 
     private fun cleanupSecondary() {
@@ -325,10 +441,14 @@ class CrossfadeController(private val context: Context) {
         }
     }
 
-    private fun createSecondaryPlayer(host: Host, url: String, track: MediaTrack): ExoPlayer {
+    private fun createSecondaryPlayer(
+        host: Host,
+        url: String,
+        track: MediaTrack
+    ): ExoPlayer {
         val primary = host.mediaController
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 45_000, 5_000, 5_000)
+            .setBufferDurationsMs(15_000, 45_000, 500, 1_500)
             .build()
         val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -342,14 +462,37 @@ class CrossfadeController(private val context: Context) {
                 androidx.media3.datasource.DefaultDataSource.Factory(context, httpDataSourceFactory)
             )
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(cacheDataSourceFactory)
-        val player = ExoPlayer.Builder(context)
+        val mediaSourceFactory = TSukiPlaybackService.createMergedMediaSourceFactory(cacheDataSourceFactory)
+        val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(
+                        arrayOf(
+                            com.example.tsuki.playback.audio.SleepFadeAudioProcessor(),
+                            com.example.tsuki.playback.audio.NormalizationAudioProcessor()
+                        )
+                    )
+                    .build()
+            }
+        }
+        val player = ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
+            .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
             .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(5000)
+            .setSeekForwardIncrementMs(5000)
             .build()
+        TSukiPlaybackService.instance?.currentPreferredAudioDevice?.let { device ->
+            runCatching { player.setPreferredAudioDevice(device) }
+        }
         player.volume = 0f
         if (primary != null) {
             player.playbackParameters = primary.playbackParameters
@@ -363,9 +506,18 @@ class CrossfadeController(private val context: Context) {
                 AudioEqualizerHelper.initSecondaryAudioEffects(audioSessionId)
             }
         })
+        val metadataBuilder = androidx.media3.common.MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+        track.artworkUrl?.takeIf { it.isNotBlank() }?.let { urlStr ->
+            metadataBuilder.setArtworkUri(android.net.Uri.parse(urlStr))
+        }
         val item = MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(url)
+            .setCustomCacheKey(com.example.tsuki.network.AudioQualityPolicy.audioCacheKey(track.id))
+            .setMediaMetadata(metadataBuilder.build())
             .build()
         player.setMediaItem(item)
         player.prepare()

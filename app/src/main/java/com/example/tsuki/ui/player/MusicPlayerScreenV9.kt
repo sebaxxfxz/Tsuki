@@ -27,20 +27,32 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Share
@@ -71,6 +83,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -108,6 +133,10 @@ import com.example.tsuki.ui.components.TagSongSheet
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.AudioStreamChoice
 import com.example.tsuki.playback.PlayerController
+import com.example.tsuki.playback.audio.AudioOutputDevice
+import com.example.tsuki.playback.audio.AudioOutputKind
+import com.example.tsuki.playback.audio.icon
+import com.example.tsuki.playback.audio.rememberAudioOutputDevice
 import com.example.tsuki.ui.theme.PlayerColorManager
 import com.example.tsuki.ui.theme.extractPlayerColors
 import kotlinx.coroutines.launch
@@ -118,15 +147,14 @@ fun MusicPlayerScreenV9(
     track: MediaTrack?,
     isPlaying: Boolean,
     isBuffering: Boolean,
-    currentPosition: Long,
-    duration: Long,
     shuffleEnabled: Boolean,
     repeatMode: Int,
     playerController: PlayerController,
     onDismiss: () -> Unit,
     windowSizeClass: WindowSizeClass? = null,
     modifier: Modifier = Modifier,
-    onTogetherClick: (() -> Unit)? = null
+    silkArtworkState: SilkArtworkState = rememberSilkArtworkState(track?.artworkUrl),
+    playerCustomization: PlayerCustomizationConfig? = null
 ) {
     if (track == null) return
     val context = LocalContext.current
@@ -135,24 +163,87 @@ fun MusicPlayerScreenV9(
     val initialAccent = MaterialTheme.colorScheme.primary
     var dominantColor by remember { mutableStateOf(initialDominant) }
     var accentColor by remember { mutableStateOf(initialAccent) }
+    val animatedDominantColor by androidx.compose.animation.animateColorAsState(
+        targetValue = dominantColor,
+        animationSpec = com.example.tsuki.ui.components.M3MotionTokens.effectsSlow(),
+        label = "playerDominantColor"
+    )
+    val animatedAccentColor by androidx.compose.animation.animateColorAsState(
+        targetValue = accentColor,
+        animationSpec = com.example.tsuki.ui.components.M3MotionTokens.effectsSlow(),
+        label = "playerAccentColor"
+    )
+    var backdropPalette by remember {
+        mutableStateOf(
+            com.example.tsuki.ui.theme.PlayerBackdropPalette(
+                initialDominant,
+                initialAccent,
+                initialDominant,
+                initialDominant
+            )
+        )
+    }
     var selectedTab by remember { mutableIntStateOf(0) }
-    var showQueueSheet by remember { mutableStateOf(false) }
+    var isStageFullscreen by remember { mutableStateOf(false) }
+    BackHandler(enabled = selectedTab != 0) {
+        when (resolvePlayerStageBackAction(selectedTab, isStageFullscreen)) {
+            PlayerStageBackAction.EXIT_FULLSCREEN -> isStageFullscreen = false
+            PlayerStageBackAction.RETURN_TO_ARTWORK -> selectedTab = 0
+            PlayerStageBackAction.NONE -> Unit
+        }
+    }
     var showEqualizerDialog by remember { mutableStateOf(false) }
     var showSoundSheet by remember { mutableStateOf(false) }
+    var showAudioOutputSheet by remember { mutableStateOf(false) }
+    val playerPrefs = remember { com.example.tsuki.data.local.PlayerPreferences(context) }
+    val preferredAudioOutput by playerPrefs.preferredAudioOutput.collectAsStateWithLifecycle(initialValue = null)
+    val audioOutputDevice = rememberAudioOutputDevice(preferred = preferredAudioOutput)
     var showAddToPlaylist by remember { mutableStateOf(false) }
     var showTagSheet by remember { mutableStateOf(false) }
     var showShareCard by remember { mutableStateOf(false) }
     val shareGraphicsLayer = rememberGraphicsLayer()
     var showAodMode by remember { mutableStateOf(false) }
+    val collectedPlayerCustom by context.playerCustomizationFlow.collectAsStateWithLifecycle(
+        initialValue = playerCustomization ?: PlayerCustomizationConfig()
+    )
+    val playerCustom = playerCustomization ?: collectedPlayerCustom
+    val dataSaverActive by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
+    val effectiveAnimatedArtwork = playerCustom.animatedArtworkEnabled && !dataSaverActive
+    val crossfadeVisualState by playerController.crossfadeVisualState.collectAsStateWithLifecycle()
+    val nowPlayingStyle = playerCustom.nowPlayingStyle
+    val playerBackgroundStyle = playerCustom.backgroundStyle
+    var showTrackMenu by remember { mutableStateOf(false) }
     var isFavorite by remember { mutableStateOf(false) }
     val favoritesManager = remember { com.example.tsuki.data.local.FavoritesManager.getInstance(context) }
-    val playerPrefs = remember { com.example.tsuki.data.local.PlayerPreferences(context) }
     val syncLikedEnabled by playerPrefs.syncLikedEnabled.collectAsStateWithLifecycle(initialValue = true)
     val authManager = remember { com.example.tsuki.auth.YouTubeAuthManager(context) }
     val innerTubeClient = remember { com.example.tsuki.network.TSukiInnerTubeClient.getInstance() }
     val sessionCookie by authManager.cookie.collectAsStateWithLifecycle(initialValue = null)
     val sessionVisitor by authManager.visitorData.collectAsStateWithLifecycle(initialValue = null)
     val controllerState by playerController.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(track.id, controllerState.queueIndex, controllerState.queue.size, dataSaverActive) {
+        if (dataSaverActive) return@LaunchedEffect
+        val queue = controllerState.queue
+        val idx = controllerState.queueIndex
+        val neighbors = listOfNotNull(
+            queue.getOrNull(idx + 1)?.artworkUrl,
+            queue.getOrNull(idx - 1)?.artworkUrl
+        ).distinct()
+        if (neighbors.isNotEmpty()) {
+            val loader = coil3.SingletonImageLoader.get(context)
+            neighbors.forEach { neighborUrl ->
+                val primaryUrl = com.example.tsuki.ui.components.artworkCandidateUrls(neighborUrl).firstOrNull() ?: neighborUrl
+                loader.enqueue(
+                    com.example.tsuki.ui.components.buildHiResImageRequest(
+                        context = context,
+                        url = primaryUrl,
+                        compact = false,
+                        crossfadeMs = 0
+                    )
+                )
+            }
+        }
+    }
     val downloadEngine = playerController.downloadEngine
     var isDownloaded by remember(track.id) { mutableStateOf(false) }
     var isDownloading by remember(track.id) { mutableStateOf(false) }
@@ -310,10 +401,85 @@ fun MusicPlayerScreenV9(
     LaunchedEffect(track.artworkUrl, themeBackgroundForContrast) {
         val colors = PlayerColorManager.getOrExtract(context, track.artworkUrl)
         dominantColor = colors.dominant
+        backdropPalette = colors.backdrop
         accentColor = com.example.tsuki.ui.theme.ensureContrastAgainst(
             foreground = colors.accent,
             background = themeBackgroundForContrast,
             minRatio = 3.2f
+        )
+    }
+
+    val nowPlayingState = remember(
+        track,
+        isPlaying,
+        isBuffering,
+        shuffleEnabled,
+        repeatMode,
+        controllerState.playbackSpeed,
+        dominantColor,
+        accentColor,
+        selectedTab,
+        isFavorite,
+        isDownloaded,
+        isDownloading,
+        downloadProgress,
+        controllerState.sleepTimerActive,
+        controllerState.availableAudioStreams,
+        controllerState.selectedAudioCodec,
+        controllerState.selectedAudioBitrate
+    ) {
+        NowPlayingState(
+            track = track,
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            currentPosition = 0L,
+            duration = 0L,
+            shuffleEnabled = shuffleEnabled,
+            repeatMode = repeatMode,
+            playbackSpeed = controllerState.playbackSpeed,
+            dominantColor = dominantColor,
+            accentColor = accentColor,
+            selectedTab = selectedTab,
+            isFavorite = isFavorite,
+            isDownloaded = isDownloaded,
+            isDownloading = isDownloading,
+            downloadProgress = downloadProgress,
+            sleepTimerActive = controllerState.sleepTimerActive,
+            availableAudioStreams = controllerState.availableAudioStreams,
+            selectedAudioCodec = controllerState.selectedAudioCodec,
+            selectedAudioBitrate = controllerState.selectedAudioBitrate
+        )
+    }
+
+    val nowPlayingActions = remember(
+        track,
+        playerController,
+        toggleFavorite,
+        downloadTrack,
+        shareTrack,
+        onDismiss
+    ) {
+        NowPlayingActions(
+            onToggleFavorite = toggleFavorite,
+            onAddToPlaylist = { showAddToPlaylist = true },
+            onSeek = { playerController.seekTo(it) },
+            onPrevious = { playerController.playPrevious() },
+            onPlayPause = { playerController.togglePlayPause() },
+            onNext = { playerController.playNext() },
+            onToggleShuffle = { playerController.toggleShuffle() },
+            onToggleRepeat = { playerController.toggleRepeat() },
+            onSound = { showSoundSheet = true },
+            onShare = shareTrack,
+            onDownload = downloadTrack,
+            onSelectStream = { playerController.selectAudioStream(it) },
+            onDismiss = onDismiss,
+            onTabChange = {
+                selectedTab = it
+                if (it == 0) isStageFullscreen = false
+            },
+            onShowEqualizer = { showEqualizerDialog = true },
+            onShowAod = { showAodMode = true },
+            onShowTagSheet = { showTagSheet = true }
         )
     }
 
@@ -322,23 +488,137 @@ fun MusicPlayerScreenV9(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isLandscape = maxWidth > maxHeight
         val useTwoPane = isExpandedWidth || isLandscape
+        val isAodActive = showAodMode || nowPlayingStyle == NowPlayingStyle.AOD
+        val artworkPresentation = resolvePlayerArtworkPresentation(
+            nowPlayingStyle = nowPlayingStyle,
+            artworkStyle = playerCustom.artworkStyle,
+            useTwoPane = useTwoPane
+        )
+        val artworkSwipeState = remember { PlayerArtworkSwipeState() }
+        val nextTrackArtworkUrl = controllerState.queue.getOrNull(controllerState.queueIndex + 1)?.artworkUrl
+        val previousTrackArtworkUrl = controllerState.queue.getOrNull(controllerState.queueIndex - 1)?.artworkUrl
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            PlayerBackgroundV9(dominantColor = dominantColor, accentColor = accentColor, modifier = Modifier.fillMaxSize())
+        LaunchedEffect(crossfadeVisualState, effectiveAnimatedArtwork, artworkPresentation, dataSaverActive) {
+            val armed = crossfadeVisualState as? com.example.tsuki.playback.CrossfadeVisualState.Armed ?: return@LaunchedEffect
+            val incoming = armed.incomingTrack
+            val artUrl = incoming.artworkUrl
+            if (!dataSaverActive && !artUrl.isNullOrBlank()) {
+                val loader = coil3.SingletonImageLoader.get(context)
+                val primaryUrl = com.example.tsuki.ui.components.artworkCandidateUrls(artUrl).firstOrNull() ?: artUrl
+                loader.enqueue(
+                    com.example.tsuki.ui.components.buildHiResImageRequest(
+                        context = context,
+                        url = primaryUrl,
+                        compact = false,
+                        crossfadeMs = 0
+                    )
+                )
+            }
+            if (effectiveAnimatedArtwork) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.tsuki.ui.player.canvas.resolveCanvasUrls(
+                        trackId = incoming.id,
+                        title = incoming.title,
+                        artist = incoming.artist,
+                        album = incoming.album,
+                        preferVertical = artworkPresentation != PlayerArtworkPresentation.SQUARE
+                    )
+                }
+            }
+        }
+
+        if (!isAodActive) {
+        var rootOriginInWindow by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+        var squareSlotRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        var canvasActive by remember { mutableStateOf(false) }
+        val heroHeightFraction = if (effectiveAnimatedArtwork) {
+            maxOf(playerCustom.immersiveHeroHeight.fraction, 0.66f)
+        } else {
+            playerCustom.immersiveHeroHeight.fraction
+        }
+        val suppressBgMotion = artworkPresentation == PlayerArtworkPresentation.CANVAS_FULL && canvasActive
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    rootOriginInWindow = coords.positionInWindow()
+                }
+        ) {
+            PlayerBackgroundV9(
+                dominantColor = animatedDominantColor,
+                accentColor = animatedAccentColor,
+                backdropPalette = backdropPalette,
+                artworkUrl = track.artworkUrl,
+                style = playerBackgroundStyle,
+                isPlaying = isPlaying && !suppressBgMotion,
+                intensity = playerCustom.backdropIntensity,
+                motionEnabled = playerCustom.backgroundMotionEnabled && !suppressBgMotion,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!useTwoPane) {
+                UnifiedPlayerArtworkHost(
+                    artworkUrl = track.artworkUrl,
+                    isPlaying = isPlaying,
+                    accentColor = animatedAccentColor,
+                    presentation = artworkPresentation,
+                    selectedTab = selectedTab,
+                    trackId = track.id,
+                    trackTitle = track.title,
+                    trackArtist = track.artist,
+                    trackAlbum = track.album,
+                    cornerDp = playerCustom.artworkCornerDp,
+                    immersiveHeroFraction = heroHeightFraction,
+                    animatedArtworkEnabled = effectiveAnimatedArtwork,
+                    artworkTransitionEnabled = playerCustom.artworkTransitionEnabled,
+                    queueIndex = controllerState.queueIndex,
+                    nextArtworkUrl = nextTrackArtworkUrl,
+                    previousArtworkUrl = previousTrackArtworkUrl,
+                    swipeState = artworkSwipeState,
+                    silkState = silkArtworkState,
+                    crossfadeVisualState = crossfadeVisualState,
+                    squareSlotRect = if (artworkPresentation == PlayerArtworkPresentation.SQUARE) squareSlotRect else null,
+                    onCanvasActiveChanged = { canvasActive = it }
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 TopBarV9(
-                    isLyricsActive = selectedTab == 1,
-                    onToggleLyrics = { selectedTab = if (selectedTab == 1) 0 else 1 },
+                    selectedTab = selectedTab,
+                    controlsStyle = playerCustom.controlsStyle,
+                    accentColor = accentColor,
+                    audioOutputDevice = audioOutputDevice,
+                    onOutputDeviceClick = { showAudioOutputSheet = true },
                     onDismiss = onDismiss,
-                    onQueueClick = { showQueueSheet = true }
+                    onTrackMenu = { showTrackMenu = true }
+                )
+
+                val toggleInlineStage: (Int) -> Unit = { targetTab ->
+                    if (selectedTab == targetTab) {
+                        isStageFullscreen = false
+                        selectedTab = 0
+                    } else {
+                        selectedTab = targetTab
+                    }
+                }
+                LaunchedEffect(selectedTab, track.id) {
+                    if (selectedTab == 1) {
+                        playerController.ensureLyricsLoadedForVisibleTab()
+                    }
+                }
+                val queueMixLabel = com.example.tsuki.playback.formatQueueMixLabel(
+                    sourceTitle = controllerState.queueSourceTitle,
+                    seedTitle = controllerState.queueSeedTitle,
+                    firstTrackTitle = controllerState.queue.firstOrNull()?.title ?: track.title,
+                    mixPrefix = stringResource(R.string.player_queue_mix_prefix),
+                    fallbackLabel = stringResource(R.string.common_queue)
                 )
 
                 if (useTwoPane) {
@@ -353,6 +633,27 @@ fun MusicPlayerScreenV9(
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                             val seekPrefs = remember { com.example.tsuki.data.local.PlayerPreferences(context) }
                             val seekExtra by seekPrefs.seekExtraSeconds.collectAsStateWithLifecycle(initialValue = false)
+                            UnifiedPlayerArtworkHost(
+                                artworkUrl = track.artworkUrl,
+                                isPlaying = isPlaying,
+                                accentColor = animatedAccentColor,
+                                presentation = PlayerArtworkPresentation.SQUARE,
+                                selectedTab = selectedTab,
+                                trackId = track.id,
+                                trackTitle = track.title,
+                                trackArtist = track.artist,
+                                trackAlbum = track.album,
+                                cornerDp = playerCustom.artworkCornerDp,
+                                animatedArtworkEnabled = effectiveAnimatedArtwork,
+                                artworkTransitionEnabled = playerCustom.artworkTransitionEnabled,
+                                queueIndex = controllerState.queueIndex,
+                                nextArtworkUrl = nextTrackArtworkUrl,
+                                previousArtworkUrl = previousTrackArtworkUrl,
+                                swipeState = artworkSwipeState,
+                                silkState = silkArtworkState,
+                                crossfadeVisualState = crossfadeVisualState,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                             AnimatedContent(
                                 targetState = selectedTab,
                                 transitionSpec = {
@@ -361,27 +662,43 @@ fun MusicPlayerScreenV9(
                                 },
                                 label = "artworkLyricsV9TwoPane"
                             ) { tab ->
-                                if (tab == 0) {
-                                    ArtworkPagerV9(
-                                        artworkUrl = track.artworkUrl,
-                                        isPlaying = isPlaying,
-                                        accentColor = accentColor,
-                                        onSwipeNext = { playerController.playNext() },
-                                        onSwipePrevious = { playerController.playPrevious() },
-                                        onSeekForward = { playerController.seekTo((currentPosition + (if (seekExtra) 20000 else 10000)).coerceAtMost(duration)) },
-                                        onSeekBackward = { playerController.seekTo((currentPosition - (if (seekExtra) 15000 else 5000)).coerceAtLeast(0)) },
-                                        trackId = track.id,
-                                        trackTitle = track.title,
-                                        trackArtist = track.artist
+                                when (tab) {
+                                    0 -> Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                                            .playerArtworkGestures(
+                                                swipeState = artworkSwipeState,
+                                                nextArtworkUrl = nextTrackArtworkUrl,
+                                                previousArtworkUrl = previousTrackArtworkUrl,
+                                                onSwipeNext = { playerController.playNext() },
+                                                onSwipePrevious = { playerController.playPrevious() },
+                                                onSeekForward = {
+                                                    val tick = playerController.playbackTick.value
+                                                    val maxDur = tick.durationMs.coerceAtLeast(tick.positionMs)
+                                                    playerController.seekTo((tick.positionMs + (if (seekExtra) 20000 else 10000)).coerceAtMost(maxDur))
+                                                },
+                                                onSeekBackward = {
+                                                    val pos = playerController.playbackTick.value.positionMs
+                                                    playerController.seekTo((pos - (if (seekExtra) 15000 else 5000)).coerceAtLeast(0))
+                                                }
+                                            )
                                     )
-                                } else {
-                                    LyricsTabV9(
+                                    1 -> LiveInlineLyricsStageV9(
                                         track = track,
-                                        currentPosition = currentPosition,
-                                        duration = duration,
                                         isPlaying = isPlaying,
                                         accentColor = accentColor,
-                                        playerController = playerController
+                                        controlsStyle = playerCustom.controlsStyle,
+                                        playerController = playerController,
+                                        inlineMode = true,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    else -> InlineQueueStageV9(
+                                        playerController = playerController,
+                                        accentColor = accentColor,
+                                        controlsStyle = playerCustom.controlsStyle,
+                                        mixLabel = queueMixLabel,
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }
@@ -397,43 +714,79 @@ fun MusicPlayerScreenV9(
                                 accentColor = accentColor,
                                 isFavorite = isFavorite,
                                 onToggleFavorite = toggleFavorite,
-                                onAddToPlaylist = { showAddToPlaylist = true }
+                                onAddToPlaylist = { showAddToPlaylist = true },
+                                alignment = playerCustom.titleAlignment,
+                                controlsStyle = playerCustom.controlsStyle
                             )
-                            PlayerSliderV9(
-                                currentPosition = currentPosition,
-                                duration = duration,
+                            LivePlayerSliderV9(
+                                playerController = playerController,
                                 isPlaying = isPlaying,
+                                isBuffering = isBuffering,
                                 accentColor = accentColor,
-                                onSeek = { playerController.seekTo(it) }
+                                onSeek = { playerController.seekTo(it) },
+                                playbackSpeed = nowPlayingState.playbackSpeed,
+                                centerBadge = {
+                                    AudioQualityCenterBadge(
+                                        sleepActive = controllerState.sleepTimerActive,
+                                        audioStreams = controllerState.availableAudioStreams,
+                                        selectedCodec = controllerState.selectedAudioCodec,
+                                        selectedBitrate = controllerState.selectedAudioBitrate,
+                                        controlsStyle = playerCustom.controlsStyle,
+                                        accentColor = accentColor,
+                                        onSelectStream = { playerController.selectAudioStream(it) }
+                                    )
+                                }
                             )
                             V9AnimatedPlaybackControls(
                                 isPlaying = isPlaying,
+                                isBuffering = isBuffering,
                                 onPrevious = { playerController.playPrevious() },
                                 onPlayPause = { playerController.togglePlayPause() },
                                 onNext = { playerController.playNext() },
-                                colorPlayPause = accentColor
+                                height = if (playerCustom.showVolumeSlider) 68.dp else 76.dp,
+                                colorPlayPause = accentColor,
+                                controlsStyle = playerCustom.controlsStyle
                             )
-                            V9PlaybackModesRowV9(
-                                shuffleEnabled = shuffleEnabled,
-                                repeatMode = repeatMode,
-                                accentColor = accentColor,
-                                onShuffle = { playerController.toggleShuffle() },
-                                onRepeat = { playerController.toggleRepeat() }
-                            )
-                            V9UtilityRowV9(
-                                accentColor = accentColor,
-                                sleepActive = controllerState.sleepTimerActive,
-                                isDownloaded = isDownloaded,
-                                onSound = { showSoundSheet = true },
-                                onShare = shareTrack,
-                                onDownload = downloadTrack,
-                                audioStreams = controllerState.availableAudioStreams,
-                                selectedCodec = controllerState.selectedAudioCodec,
-                                selectedBitrate = controllerState.selectedAudioBitrate,
-                                onSelectStream = { playerController.selectAudioStream(it) },
-                                isDownloading = isDownloading,
-                                downloadProgress = downloadProgress
-                            )
+                            if (playerCustom.showVolumeSlider) {
+                                PlayerVolumeSliderV9(accentColor = accentColor)
+                            }
+                            if (playerCustom.bottomLayout == PlayerBottomLayout.COMPACT_ONE_ROW) {
+                                V9CompactBottomBar(
+                                    selectedTab = selectedTab,
+                                    shuffleEnabled = shuffleEnabled,
+                                    repeatMode = repeatMode,
+                                    sleepActive = controllerState.sleepTimerActive,
+                                    accentColor = accentColor,
+                                    controlsStyle = playerCustom.controlsStyle,
+                                    showSoundButton = playerCustom.showUtilityRow,
+                                    onToggleQueue = { toggleInlineStage(2) },
+                                    onToggleLyrics = { toggleInlineStage(1) },
+                                    onShuffle = { playerController.toggleShuffle() },
+                                    onRepeat = { playerController.toggleRepeat() },
+                                    onSound = { showSoundSheet = true }
+                                )
+                            } else {
+                                V9FullTwoRowBottomBar(
+                                    selectedTab = selectedTab,
+                                    shuffleEnabled = shuffleEnabled,
+                                    repeatMode = repeatMode,
+                                    sleepActive = controllerState.sleepTimerActive,
+                                    isDownloaded = isDownloaded,
+                                    isDownloading = isDownloading,
+                                    downloadProgress = downloadProgress,
+                                    showUtilityRow = playerCustom.showUtilityRow,
+                                    accentColor = accentColor,
+                                    controlsStyle = playerCustom.controlsStyle,
+                                    onQueue = { toggleInlineStage(2) },
+                                    onShuffle = { playerController.toggleShuffle() },
+                                    onRepeat = { playerController.toggleRepeat() },
+                                    onLyrics = { toggleInlineStage(1) },
+                                    onSound = { showSoundSheet = true },
+                                    onDownload = downloadTrack,
+                                    onShare = shareTrack,
+                                    onTrackMenu = { showTrackMenu = true }
+                                )
+                            }
                         }
                     }
                 } else {
@@ -450,118 +803,262 @@ fun MusicPlayerScreenV9(
                         AnimatedContent(
                             targetState = selectedTab,
                             transitionSpec = {
-                                (scaleIn(initialScale = 0.94f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)) + fadeIn(animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)))
-                                    .togetherWith(scaleOut(targetScale = 0.94f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)) + fadeOut(animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)))
+                                (scaleIn(initialScale = 0.96f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)) + fadeIn(animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)))
+                                    .togetherWith(scaleOut(targetScale = 0.96f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)) + fadeOut(animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)))
                             },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
                             label = "artworkLyrics"
                         ) { tab ->
-                            if (tab == 0) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.SpaceBetween,
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Box(
-                                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        ArtworkPagerV9(
-                                            artworkUrl = track.artworkUrl,
-                                            isPlaying = isPlaying,
-                                            accentColor = accentColor,
+                            when (tab) {
+                                0 -> Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .swipeUpToOpenQueue(enabled = true) { selectedTab = 2 }
+                                        .playerArtworkGestures(
+                                            swipeState = artworkSwipeState,
+                                            nextArtworkUrl = nextTrackArtworkUrl,
+                                            previousArtworkUrl = previousTrackArtworkUrl,
                                             onSwipeNext = { playerController.playNext() },
                                             onSwipePrevious = { playerController.playPrevious() },
-                                            onSeekForward = { playerController.seekTo((currentPosition + (if (seekExtra) 20000 else 10000)).coerceAtMost(duration)) },
-                                            onSeekBackward = { playerController.seekTo((currentPosition - (if (seekExtra) 15000 else 5000)).coerceAtLeast(0)) },
-                                            trackId = track.id,
-                                            trackTitle = track.title,
-                                            trackArtist = track.artist
-                                        )
+                                            onSeekForward = {
+                                                val tick = playerController.playbackTick.value
+                                                val maxDur = tick.durationMs.coerceAtLeast(tick.positionMs)
+                                                playerController.seekTo((tick.positionMs + (if (seekExtra) 20000 else 10000)).coerceAtMost(maxDur))
+                                            },
+                                            onSeekBackward = {
+                                                val pos = playerController.playbackTick.value.positionMs
+                                                playerController.seekTo((pos - (if (seekExtra) 15000 else 5000)).coerceAtLeast(0))
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                                            .onGloballyPositioned { coords ->
+                                                val sz = coords.size
+                                                if (sz.width > 1 && sz.height > 1) {
+                                                    val pos = coords.positionInWindow() - rootOriginInWindow
+                                                    squareSlotRect = androidx.compose.ui.geometry.Rect(
+                                                        offset = pos,
+                                                        size = androidx.compose.ui.geometry.Size(
+                                                            sz.width.toFloat(),
+                                                            sz.height.toFloat()
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                    )
+                                }
+                                1 -> LiveInlineLyricsStageV9(
+                                    track = track,
+                                    isPlaying = isPlaying,
+                                    accentColor = accentColor,
+                                    controlsStyle = playerCustom.controlsStyle,
+                                    playerController = playerController,
+                                    inlineMode = !isStageFullscreen,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                else -> InlineQueueStageV9(
+                                    playerController = playerController,
+                                    accentColor = accentColor,
+                                    controlsStyle = playerCustom.controlsStyle,
+                                    mixLabel = queueMixLabel,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(if (isStageFullscreen && selectedTab != 0) 8.dp else 12.dp))
+
+                        val controlsSpacing = when {
+                            playerCustom.showVolumeSlider && playerCustom.bottomLayout == PlayerBottomLayout.FULL_TWO_ROWS -> 8.dp
+                            playerCustom.bottomLayout == PlayerBottomLayout.COMPACT_ONE_ROW -> 12.dp
+                            else -> 10.dp
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .swipeUpToOpenQueue(enabled = selectedTab == 0) { selectedTab = 2 },
+                            verticalArrangement = Arrangement.spacedBy(controlsSpacing)
+                        ) {
+                            PlayerTopActionsV9(
+                                title = track.title,
+                                artist = track.artist,
+                                accentColor = accentColor,
+                                isFavorite = isFavorite,
+                                onToggleFavorite = toggleFavorite,
+                                onAddToPlaylist = { showAddToPlaylist = true },
+                                alignment = playerCustom.titleAlignment,
+                                artworkUrl = track.artworkUrl,
+                                showMiniArtwork = selectedTab != 0,
+                                onMiniArtworkClick = {
+                                    isStageFullscreen = false
+                                    selectedTab = 0
+                                },
+                                showFullscreenToggle = selectedTab != 0,
+                                isLyricsFullscreen = isStageFullscreen,
+                                onToggleLyricsFullscreen = { isStageFullscreen = !isStageFullscreen },
+                                showCompactPlayPause = selectedTab != 0 && isStageFullscreen,
+                                isPlaying = isPlaying,
+                                onCompactPlayPause = { playerController.togglePlayPause() },
+                                controlsStyle = playerCustom.controlsStyle,
+                                fullscreenContentDescription = when (selectedTab) {
+                                    2 -> stringResource(
+                                        if (isStageFullscreen) R.string.player_queue_exit_fullscreen else R.string.player_queue_fullscreen
+                                    )
+                                    else -> stringResource(
+                                        if (isStageFullscreen) R.string.player_lyrics_exit_fullscreen else R.string.player_lyrics_fullscreen
+                                    )
+                                }
+                            )
+                            AnimatedVisibility(
+                                visible = !(selectedTab != 0 && isStageFullscreen),
+                                enter = fadeIn(tween(220)) + expandVertically(),
+                                exit = fadeOut(tween(180)) + shrinkVertically()
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(controlsSpacing)
+                                ) {
+                                    LivePlayerSliderV9(
+                                        playerController = playerController,
+                                        isPlaying = isPlaying,
+                                        isBuffering = isBuffering,
+                                        accentColor = accentColor,
+                                        onSeek = { playerController.seekTo(it) },
+                                        playbackSpeed = nowPlayingState.playbackSpeed,
+                                        centerBadge = {
+                                            AudioQualityCenterBadge(
+                                                sleepActive = controllerState.sleepTimerActive,
+                                                audioStreams = controllerState.availableAudioStreams,
+                                                selectedCodec = controllerState.selectedAudioCodec,
+                                                selectedBitrate = controllerState.selectedAudioBitrate,
+                                                controlsStyle = playerCustom.controlsStyle,
+                                                accentColor = accentColor,
+                                                onSelectStream = { playerController.selectAudioStream(it) }
+                                            )
+                                        }
+                                    )
+                                    V9AnimatedPlaybackControls(
+                                        isPlaying = isPlaying,
+                                        isBuffering = isBuffering,
+                                        onPrevious = { playerController.playPrevious() },
+                                        onPlayPause = { playerController.togglePlayPause() },
+                                        onNext = { playerController.playNext() },
+                                        height = if (playerCustom.showVolumeSlider) 66.dp else 74.dp,
+                                        colorPlayPause = accentColor,
+                                        controlsStyle = playerCustom.controlsStyle
+                                    )
+                                    if (playerCustom.showVolumeSlider) {
+                                        PlayerVolumeSliderV9(accentColor = accentColor)
                                     }
-
-                                    Spacer(modifier = Modifier.height(14.dp))
-
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        PlayerTopActionsV9(
-                                            title = track.title,
-                                            artist = track.artist,
-                                            accentColor = accentColor,
-                                            isFavorite = isFavorite,
-                                            onToggleFavorite = toggleFavorite,
-                                            onAddToPlaylist = { showAddToPlaylist = true }
-                                        )
-                                        PlayerSliderV9(
-                                            currentPosition = currentPosition,
-                                            duration = duration,
-                                            isPlaying = isPlaying,
-                                            accentColor = accentColor,
-                                            onSeek = { playerController.seekTo(it) }
-                                        )
-                                        V9AnimatedPlaybackControls(
-                                            isPlaying = isPlaying,
-                                            onPrevious = { playerController.playPrevious() },
-                                            onPlayPause = { playerController.togglePlayPause() },
-                                            onNext = { playerController.playNext() },
-                                            colorPlayPause = accentColor
-                                        )
-                                        V9PlaybackModesRowV9(
+                                    if (playerCustom.bottomLayout == PlayerBottomLayout.COMPACT_ONE_ROW) {
+                                        V9CompactBottomBar(
+                                            selectedTab = selectedTab,
                                             shuffleEnabled = shuffleEnabled,
                                             repeatMode = repeatMode,
+                                            sleepActive = controllerState.sleepTimerActive,
                                             accentColor = accentColor,
+                                            controlsStyle = playerCustom.controlsStyle,
+                                            showSoundButton = playerCustom.showUtilityRow,
+                                            onToggleQueue = { toggleInlineStage(2) },
+                                            onToggleLyrics = { toggleInlineStage(1) },
                                             onShuffle = { playerController.toggleShuffle() },
-                                            onRepeat = { playerController.toggleRepeat() }
+                                            onRepeat = { playerController.toggleRepeat() },
+                                            onSound = { showSoundSheet = true }
                                         )
-                                        V9UtilityRowV9(
-                                            accentColor = accentColor,
+                                    } else {
+                                        V9FullTwoRowBottomBar(
+                                            selectedTab = selectedTab,
+                                            shuffleEnabled = shuffleEnabled,
+                                            repeatMode = repeatMode,
                                             sleepActive = controllerState.sleepTimerActive,
                                             isDownloaded = isDownloaded,
-                                            onSound = { showSoundSheet = true },
-                                            onShare = shareTrack,
-                                            onDownload = downloadTrack,
-                                            audioStreams = controllerState.availableAudioStreams,
-                                            selectedCodec = controllerState.selectedAudioCodec,
-                                            selectedBitrate = controllerState.selectedAudioBitrate,
-                                            onSelectStream = { playerController.selectAudioStream(it) },
                                             isDownloading = isDownloading,
-                                            downloadProgress = downloadProgress
+                                            downloadProgress = downloadProgress,
+                                            showUtilityRow = playerCustom.showUtilityRow,
+                                            accentColor = accentColor,
+                                            controlsStyle = playerCustom.controlsStyle,
+                                            onQueue = { toggleInlineStage(2) },
+                                            onShuffle = { playerController.toggleShuffle() },
+                                            onRepeat = { playerController.toggleRepeat() },
+                                            onLyrics = { toggleInlineStage(1) },
+                                            onSound = { showSoundSheet = true },
+                                            onDownload = downloadTrack,
+                                            onShare = shareTrack,
+                                            onTrackMenu = { showTrackMenu = true }
                                         )
                                     }
                                 }
-                            } else {
-                                LyricsTabV9(
-                                    track = track,
-                                    currentPosition = currentPosition,
-                                    duration = duration,
-                                    isPlaying = isPlaying,
-                                    accentColor = accentColor,
-                                    playerController = playerController,
-                                    modifier = Modifier.fillMaxSize()
-                                )
                             }
                         }
                     }
                 }
             }
         }
-        if (showAodMode) {
-            AodPlayerScreen(
+        } else {
+            LiveAodPlayerScreen(
                 track = track,
                 lyrics = controllerState.lyrics,
                 isPlaying = isPlaying,
-                positionMs = currentPosition,
-                durationMs = duration,
+                playerController = playerController,
                 accentColor = accentColor,
                 onPlayPause = { playerController.togglePlayPause() },
                 onPrevious = { playerController.playPrevious() },
                 onNext = { playerController.playNext() },
                 onSeek = { playerController.seekTo(it) },
-                onExit = { showAodMode = false }
+                onExit = {
+                    if (showAodMode) {
+                        showAodMode = false
+                    } else {
+                        onDismiss()
+                    }
+                }
+            )
+        }
+
+        if (showTrackMenu) {
+            PlayerTrackMenuV9(
+                track = track,
+                isDownloaded = isDownloaded,
+                onDismiss = { showTrackMenu = false },
+                onPlayRadio = {
+                    showTrackMenu = false
+                    playerController.playWithRadio(track, false)
+                },
+                onAddToPlaylist = {
+                    showTrackMenu = false
+                    showAddToPlaylist = true
+                },
+                onShare = {
+                    showTrackMenu = false
+                    showShareCard = true
+                },
+                onCopyLink = {
+                    showTrackMenu = false
+                    shareTrackText()
+                },
+                onDownload = {
+                    showTrackMenu = false
+                    downloadTrack()
+                },
+                onOpenSound = {
+                    showTrackMenu = false
+                    showSoundSheet = true
+                },
+                onShowAod = {
+                    showTrackMenu = false
+                    showAodMode = true
+                },
+                onShowTagSheet = {
+                    showTrackMenu = false
+                    showTagSheet = true
+                }
             )
         }
 
@@ -581,13 +1078,27 @@ fun MusicPlayerScreenV9(
                     showSoundSheet = false
                     showEqualizerDialog = true
                 },
+                onOpenAudioOutput = {
+                    showSoundSheet = false
+                    showAudioOutputSheet = true
+                },
                 onDismiss = { showSoundSheet = false },
-                onTogetherClick = onTogetherClick,
                 onAodClick = { showAodMode = true }
             )
         }
-        if (showQueueSheet) {
-            QueueSheetV9Content(playerController = playerController, onDismiss = { showQueueSheet = false })
+        if (showAudioOutputSheet) {
+            AudioOutputSheet(
+                preferred = preferredAudioOutput,
+                onSelect = { preference -> playerController.selectAudioOutput(preference) },
+                onError = {
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(R.string.audio_output_switch_failed),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onDismiss = { showAudioOutputSheet = false }
+            )
         }
         if (showAddToPlaylist) {
             AddToPlaylistSheet(
@@ -761,10 +1272,13 @@ fun MusicPlayerScreenV9(
 
 @Composable
 private fun TopBarV9(
-    isLyricsActive: Boolean,
-    onToggleLyrics: () -> Unit,
+    selectedTab: Int,
+    controlsStyle: PlayerControlsStyle,
+    accentColor: Color,
+    audioOutputDevice: AudioOutputDevice,
+    onOutputDeviceClick: () -> Unit,
     onDismiss: () -> Unit,
-    onQueueClick: () -> Unit,
+    onTrackMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -775,39 +1289,37 @@ private fun TopBarV9(
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
         label = "dismissScale"
     )
-
-    val lyricsInteraction = remember { MutableInteractionSource() }
-    val isLyricsPressed by lyricsInteraction.collectIsPressedAsState()
-    val lyricsScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isLyricsPressed) 0.88f else 1f,
+    val menuInteraction = remember { MutableInteractionSource() }
+    val isMenuPressed by menuInteraction.collectIsPressedAsState()
+    val menuScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isMenuPressed) 0.88f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-        label = "lyricsScale"
+        label = "topMenuScale"
     )
-    val lyricsColor by androidx.compose.animation.animateColorAsState(
-        targetValue = if (isLyricsActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
-        label = "lyricsColor"
+    val chrome = rememberPlayerChromeColors(
+        controlsStyle = controlsStyle,
+        accentColor = accentColor,
+        active = false
     )
+    val headerTitle = when (selectedTab) {
+        1 -> stringResource(R.string.player_lyrics_label)
+        2 -> stringResource(R.string.player_queue_title)
+        else -> stringResource(R.string.player_now_playing)
+    }
 
-    val queueInteraction = remember { MutableInteractionSource() }
-    val isQueuePressed by queueInteraction.collectIsPressedAsState()
-    val queueScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isQueuePressed) 0.88f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-        label = "queueScale"
-    )
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
     ) {
         Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            shape = chrome.compactShape,
+            color = chrome.container,
+            border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
             modifier = Modifier
-                .size(48.dp)
+                .align(Alignment.CenterStart)
+                .size(42.dp)
+                .clip(chrome.compactShape)
                 .graphicsLayer {
                     scaleX = dismissScale
                     scaleY = dismissScale
@@ -829,109 +1341,110 @@ private fun TopBarV9(
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.common_close),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(22.dp)
+                    tint = chrome.content,
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
 
-        Text(
-            text = stringResource(R.string.player_now_playing),
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier
-                .weight(1f)
-                .basicMarquee()
-        )
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        if (selectedTab == 0) {
             Surface(
-                shape = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp, topEnd = 4.dp, bottomEnd = 4.dp),
-                color = if (isLyricsActive) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                border = if (isLyricsActive) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                onClick = onOutputDeviceClick,
+                shape = chrome.wideShape,
+                color = chrome.container,
+                border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
                 modifier = Modifier
-                    .size(width = 56.dp, height = 48.dp)
-                    .graphicsLayer {
-                        scaleX = lyricsScale
-                        scaleY = lyricsScale
-                    }
+                    .align(Alignment.Center)
+                    .padding(horizontal = 52.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = lyricsInteraction,
-                            indication = ripple(),
-                            onClick = {
-                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                onToggleLyrics()
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Lyrics,
-                        contentDescription = stringResource(R.string.player_lyrics_label),
-                        tint = if (isLyricsActive) MaterialTheme.colorScheme.onSecondaryContainer else lyricsColor,
-                        modifier = Modifier.size(20.dp)
+                        imageVector = audioOutputDevice.kind.icon(),
+                        contentDescription = stringResource(R.string.audio_output_label),
+                        tint = if (audioOutputDevice.kind != AudioOutputKind.SPEAKER) accentColor else chrome.content,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = audioOutputDevice.name,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = chrome.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.basicMarquee()
                     )
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 22.dp, bottomEnd = 22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        } else {
+            Text(
+                text = headerTitle,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier
-                    .size(width = 56.dp, height = 48.dp)
-                    .graphicsLayer {
-                        scaleX = queueScale
-                        scaleY = queueScale
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = queueInteraction,
-                            indication = ripple(),
-                            onClick = {
-                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                onQueueClick()
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
-                        contentDescription = stringResource(R.string.common_queue),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    .align(Alignment.Center)
+                    .padding(horizontal = 64.dp)
+                    .basicMarquee()
+            )
+        }
+
+        Surface(
+            shape = chrome.compactShape,
+            color = chrome.container,
+            border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .size(42.dp)
+                .clip(chrome.compactShape)
+                .graphicsLayer {
+                    scaleX = menuScale
+                    scaleY = menuScale
                 }
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = menuInteraction,
+                        indication = ripple(),
+                        onClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            onTrackMenu()
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = stringResource(R.string.common_more_options),
+                    tint = chrome.content,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LyricsTabV9(
+private fun InlineLyricsStageV9(
     track: MediaTrack,
     currentPosition: Long,
-    duration: Long,
     isPlaying: Boolean,
     accentColor: Color,
+    controlsStyle: PlayerControlsStyle,
     playerController: PlayerController,
+    inlineMode: Boolean,
     modifier: Modifier = Modifier
 ) {
     val playerState by playerController.uiState.collectAsStateWithLifecycle()
     val lyrics = playerState.lyrics
     val isLoading = playerState.isLyricsLoading
+    val chipChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (isLoading && lyrics.isEmpty()) {
@@ -941,40 +1454,41 @@ private fun LyricsTabV9(
                 modifier = Modifier.size(36.dp)
             )
         } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+            Box(modifier = Modifier.fillMaxSize()) {
+                SyncedLyricsView(
+                    lyrics = lyrics,
+                    currentPositionMs = currentPosition,
+                    accentColor = accentColor,
+                    onSeekTo = { playerController.seekTo(it) },
+                    isPlaying = isPlaying,
+                    playbackSpeed = playerState.playbackSpeed,
+                    livePositionProvider = { playerController.currentPositionNow() },
+                    videoId = track.id,
+                    inlineMode = inlineMode,
+                    verticalFade = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    shape = chipChrome.wideShape,
+                    color = chipChrome.container,
+                    border = chipChrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = 6.dp, start = 4.dp)
+                        .clip(chipChrome.wideShape)
+                        .clickable {
+                            val providers = playerController.availableLyricsProviders
+                            val idx = providers.indexOf(playerState.lyricsProvider)
+                            playerController.setPreferredLyricsProvider(providers[(idx + 1) % providers.size])
+                        }
                 ) {
                     Text(
                         text = stringResource(R.string.player_lyrics_from, playerState.lyricsProvider),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .padding(horizontal = 8.dp)
-                            .clickable {
-                                val providers = playerController.availableLyricsProviders
-                                val idx = providers.indexOf(playerState.lyricsProvider)
-                                playerController.setPreferredLyricsProvider(providers[(idx + 1) % providers.size])
-                            }
-                            .padding(vertical = 4.dp, horizontal = 6.dp)
+                        color = chipChrome.content,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
-                LyricsPaneV9(
-                    lyrics = lyrics,
-                    currentPosition = currentPosition,
-                    duration = duration,
-                    isPlaying = isPlaying,
-                    accentColor = accentColor,
-                    onSeek = { playerController.seekTo(it) },
-                    onPlayPause = { playerController.togglePlayPause() },
-                    onNext = { playerController.playNext() },
-                    onPrevious = { playerController.playPrevious() },
-                    playbackSpeed = playerController.uiState.value.playbackSpeed,
-                    livePositionProvider = { playerController.currentPositionNow() },
-                    modifier = Modifier.fillMaxSize()
-                )
             }
         }
     }
@@ -1030,235 +1544,121 @@ private fun AnimatedToggleIconV9(
 }
 
 @Composable
-private fun V9PlaybackModesRowV9(
+private fun V9FullTwoRowBottomBar(
+    selectedTab: Int,
     shuffleEnabled: Boolean,
     repeatMode: Int,
-    accentColor: Color,
-    onShuffle: () -> Unit,
-    onRepeat: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AnimatedToggleIconV9(
-            active = shuffleEnabled,
-            icon = Icons.Rounded.Shuffle,
-            contentDescription = stringResource(R.string.common_shuffle),
-            accentColor = accentColor,
-            onClick = onShuffle
-        )
-        AnimatedToggleIconV9(
-            active = repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF,
-            icon = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-            contentDescription = stringResource(R.string.player_repeat),
-            accentColor = accentColor,
-            onClick = onRepeat
-        )
-    }
-}
-
-@Composable
-private fun V9UtilityRowV9(
-    accentColor: Color,
     sleepActive: Boolean,
     isDownloaded: Boolean,
+    isDownloading: Boolean,
+    downloadProgress: Float?,
+    showUtilityRow: Boolean,
+    accentColor: Color,
+    controlsStyle: PlayerControlsStyle,
+    onQueue: () -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onLyrics: () -> Unit,
     onSound: () -> Unit,
-    onShare: () -> Unit,
     onDownload: () -> Unit,
-    audioStreams: List<AudioStreamChoice> = emptyList(),
-    selectedCodec: String? = null,
-    selectedBitrate: Int = 0,
-    onSelectStream: (AudioStreamChoice) -> Unit = {},
-    isDownloading: Boolean = false,
-    downloadProgress: Float? = null
+    onShare: () -> Unit,
+    onTrackMenu: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+    val queueChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 2)
+    val shuffleChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = shuffleEnabled)
+    val repeatActive = repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF
+    val repeatChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = repeatActive)
+    val lyricsChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 1)
+    val soundChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = sleepActive)
+    val dlChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = isDownloaded)
+    val neutralChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
+
+    val isCircular = controlsStyle == PlayerControlsStyle.CIRCULAR
+
+    @Composable
+    fun androidx.compose.foundation.layout.RowScope.ActionSlot(
+        active: Boolean,
+        enabled: Boolean = true,
+        onClick: () -> Unit,
+        content: @Composable () -> Unit
     ) {
-        val codecs = audioStreams.map { it.codec }.distinct()
-        val bitrates = audioStreams.map { it.bitrate }.distinct().sortedDescending()
-        val shortBitrate = if (selectedBitrate >= 1000) selectedBitrate / 1000 else selectedBitrate
-        val statusChips: List<Pair<String, (() -> Unit)?>> = when {
-            sleepActive -> listOf(stringResource(R.string.player_timer_active) to null)
-            else -> listOfNotNull(
-                selectedCodec?.let { codec ->
-                    codec to if (codecs.size > 1) ({
-                        val next = codecs[(codecs.indexOf(codec) + 1).mod(codecs.size)]
-                        audioStreams.filter { it.codec == next }.let { list ->
-                            list.firstOrNull { it.bitrate == selectedBitrate } ?: list.maxByOrNull { it.bitrate }
-                        }?.let(onSelectStream)
-                    }) else null
-                },
-                (if (selectedBitrate > 0) "${shortBitrate}k" else null)?.let { label ->
-                    label to if (bitrates.size > 1) ({
-                        val next = bitrates[(bitrates.indexOf(selectedBitrate) + 1).mod(bitrates.size)]
-                        audioStreams.filter { it.bitrate == next }.let { list ->
-                            list.firstOrNull { it.codec == selectedCodec } ?: list.first()
-                        }.let(onSelectStream)
-                    }) else null
-                }
-            )
+        val slotModifier = if (isCircular) {
+            Modifier.size(46.dp)
+        } else {
+            Modifier.weight(1f).height(44.dp)
         }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = statusChips.isNotEmpty(),
-            enter = androidx.compose.animation.expandHorizontally() + androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.shrinkHorizontally() + androidx.compose.animation.fadeOut()
+        PlayerStyledActionButton(
+            controlsStyle = controlsStyle,
+            accentColor = accentColor,
+            active = active,
+            wide = !isCircular,
+            enabled = enabled,
+            onClick = onClick,
+            modifier = slotModifier,
+            content = content
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (isCircular) Arrangement.SpaceEvenly else Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            ActionSlot(active = selectedTab == 2, onClick = onQueue) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = stringResource(R.string.common_queue),
+                    tint = queueChrome.content,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            ActionSlot(active = shuffleEnabled, onClick = onShuffle) {
+                Icon(
+                    imageVector = Icons.Rounded.Shuffle,
+                    contentDescription = stringResource(R.string.common_shuffle),
+                    tint = shuffleChrome.content,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            ActionSlot(active = repeatActive, onClick = onRepeat) {
+                Icon(
+                    imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    contentDescription = stringResource(R.string.player_repeat),
+                    tint = repeatChrome.content,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            ActionSlot(active = selectedTab == 1, onClick = onLyrics) {
+                Icon(
+                    imageVector = Icons.Rounded.Lyrics,
+                    contentDescription = stringResource(R.string.player_lyrics_label),
+                    tint = lyricsChrome.content,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        if (showUtilityRow) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = if (isCircular) Arrangement.SpaceEvenly else Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                statusChips.forEachIndexed { index, chip ->
-                    val chipTap = chip.second
-                    Surface(
-                        shape = when {
-                            statusChips.size == 1 -> RoundedCornerShape(22.dp)
-                            index == 0 -> RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp, topEnd = 4.dp, bottomEnd = 4.dp)
-                            else -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 22.dp, bottomEnd = 22.dp)
-                        },
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                        modifier = Modifier.height(40.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .then(if (chipTap != null) Modifier.clickable(onClick = chipTap) else Modifier)
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = chip.first,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-            val soundInteraction = remember { MutableInteractionSource() }
-            val isSoundPressed by soundInteraction.collectIsPressedAsState()
-            val soundScale by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (isSoundPressed) 0.88f else 1f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-                label = "soundScale"
-            )
-            Surface(
-                shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 4.dp, bottomEnd = 4.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                modifier = Modifier
-                    .size(width = 52.dp, height = 48.dp)
-                    .graphicsLayer {
-                        scaleX = soundScale
-                        scaleY = soundScale
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = soundInteraction,
-                            indication = ripple(),
-                            onClick = {
-                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                onSound()
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
+                ActionSlot(active = sleepActive, onClick = onSound) {
                     Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
+                        imageVector = Icons.Rounded.GraphicEq,
                         contentDescription = stringResource(R.string.player_sound),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = soundChrome.content,
                         modifier = Modifier.size(20.dp)
                     )
                 }
-            }
-            val shareInteraction = remember { MutableInteractionSource() }
-            val isSharePressed by shareInteraction.collectIsPressedAsState()
-            val shareScale by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (isSharePressed) 0.88f else 1f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-                label = "shareScale"
-            )
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                modifier = Modifier
-                    .size(width = 52.dp, height = 48.dp)
-                    .graphicsLayer {
-                        scaleX = shareScale
-                        scaleY = shareScale
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = shareInteraction,
-                            indication = ripple(),
-                            onClick = {
-                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                onShare()
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = stringResource(R.string.common_share),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            val dlInteraction = remember { MutableInteractionSource() }
-            val isDlPressed by dlInteraction.collectIsPressedAsState()
-            val dlScale by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (isDlPressed && !isDownloading) 0.88f else 1f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-                label = "dlScale"
-            )
-            Surface(
-                shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 20.dp, bottomEnd = 20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                modifier = Modifier
-                    .size(width = 52.dp, height = 48.dp)
-                    .graphicsLayer {
-                        scaleX = dlScale
-                        scaleY = dlScale
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (!isDownloading) Modifier.clickable(
-                                interactionSource = dlInteraction,
-                                indication = ripple(),
-                                onClick = {
-                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                    onDownload()
-                                }
-                            ) else Modifier
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
+                ActionSlot(active = isDownloaded, enabled = !isDownloading, onClick = onDownload) {
                     if (isDownloading) {
                         val target = downloadProgress
                         val smooth by androidx.compose.animation.core.animateFloatAsState(
@@ -1270,13 +1670,13 @@ private fun V9UtilityRowV9(
                             CircularProgressIndicator(
                                 progress = { smooth },
                                 modifier = Modifier.size(18.dp),
-                                color = MaterialTheme.colorScheme.primary,
+                                color = accentColor,
                                 strokeWidth = 2.5.dp
                             )
                         } else {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
-                                color = MaterialTheme.colorScheme.primary,
+                                color = accentColor,
                                 strokeWidth = 2.5.dp
                             )
                         }
@@ -1284,9 +1684,308 @@ private fun V9UtilityRowV9(
                         Icon(
                             imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
                             contentDescription = if (isDownloaded) stringResource(R.string.player_downloaded_tap) else stringResource(R.string.common_download),
-                            tint = if (isDownloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            tint = dlChrome.content,
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+                }
+                ActionSlot(active = false, onClick = onShare) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = stringResource(R.string.common_share),
+                        tint = neutralChrome.content,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                ActionSlot(active = false, onClick = onTrackMenu) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = stringResource(R.string.common_more_options),
+                        tint = neutralChrome.content,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioQualityCenterBadge(
+    sleepActive: Boolean,
+    audioStreams: List<AudioStreamChoice>,
+    selectedCodec: String?,
+    selectedBitrate: Int,
+    controlsStyle: PlayerControlsStyle,
+    accentColor: Color,
+    onSelectStream: (AudioStreamChoice) -> Unit
+) {
+    val codecs = audioStreams.map { it.codec }.distinct()
+    val shortBitrate = if (selectedBitrate >= 1000) selectedBitrate / 1000 else selectedBitrate
+    val label = when {
+        sleepActive -> stringResource(R.string.player_timer_active)
+        selectedCodec != null && selectedBitrate > 0 -> "$selectedCodec · ${shortBitrate}k"
+        selectedCodec != null -> selectedCodec
+        selectedBitrate > 0 -> "${shortBitrate}k"
+        else -> null
+    } ?: return
+
+    val canCycle = !sleepActive && audioStreams.size > 1
+    val chrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = sleepActive)
+    val badgeShape = if (controlsStyle == PlayerControlsStyle.GLASS) RoundedCornerShape(10.dp) else CircleShape
+    Surface(
+        shape = badgeShape,
+        color = chrome.container,
+        border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
+        modifier = Modifier
+            .height(26.dp)
+            .clip(badgeShape)
+            .then(
+                if (canCycle) {
+                    Modifier.clickable {
+                        val nextCodec = if (codecs.size > 1 && selectedCodec != null) {
+                            codecs[(codecs.indexOf(selectedCodec) + 1).mod(codecs.size)]
+                        } else selectedCodec
+                        val target = audioStreams.filter { nextCodec == null || it.codec == nextCodec }
+                            .maxByOrNull { it.bitrate } ?: audioStreams.first()
+                        onSelectStream(target)
+                    }
+                } else Modifier
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                tint = chrome.content,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = chrome.content,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun V9CompactBottomBar(
+    selectedTab: Int,
+    shuffleEnabled: Boolean,
+    repeatMode: Int,
+    sleepActive: Boolean,
+    accentColor: Color,
+    controlsStyle: PlayerControlsStyle,
+    showSoundButton: Boolean = true,
+    onToggleQueue: () -> Unit,
+    onToggleLyrics: () -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onSound: () -> Unit
+) {
+    val queueChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 2)
+    val lyricsChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 1)
+    val soundChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = sleepActive)
+    val shuffleChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = shuffleEnabled)
+    val repeatActive = repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF
+    val repeatChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = repeatActive)
+
+    val sideWidth = if (controlsStyle == PlayerControlsStyle.CIRCULAR) 44.dp else 56.dp
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        PlayerStyledActionButton(
+            controlsStyle = controlsStyle,
+            accentColor = accentColor,
+            active = selectedTab == 2,
+            wide = controlsStyle != PlayerControlsStyle.CIRCULAR,
+            onClick = onToggleQueue,
+            modifier = Modifier.size(width = sideWidth, height = 44.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                contentDescription = stringResource(R.string.common_queue),
+                tint = queueChrome.content,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+
+        if (controlsStyle == PlayerControlsStyle.CIRCULAR) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (showSoundButton) {
+                    PlayerStyledActionButton(
+                        controlsStyle = controlsStyle,
+                        accentColor = accentColor,
+                        active = sleepActive,
+                        onClick = onSound,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = stringResource(R.string.player_sound),
+                            tint = soundChrome.content,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                PlayerStyledActionButton(
+                    controlsStyle = controlsStyle,
+                    accentColor = accentColor,
+                    active = shuffleEnabled,
+                    onClick = onShuffle,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = stringResource(R.string.common_shuffle),
+                        tint = shuffleChrome.content,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                PlayerStyledActionButton(
+                    controlsStyle = controlsStyle,
+                    accentColor = accentColor,
+                    active = repeatActive,
+                    onClick = onRepeat,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = stringResource(R.string.player_repeat),
+                        tint = repeatChrome.content,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        } else {
+            val dockChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
+            val innerShape = if (controlsStyle == PlayerControlsStyle.GLASS) RoundedCornerShape(12.dp) else CircleShape
+            Surface(
+                shape = dockChrome.wideShape,
+                color = dockChrome.container,
+                border = dockChrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
+                modifier = Modifier.height(44.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (showSoundButton) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 46.dp, height = 36.dp)
+                                .clip(innerShape)
+                                .then(if (sleepActive) Modifier.background(soundChrome.container) else Modifier)
+                                .clickable(onClick = onSound),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = stringResource(R.string.player_sound),
+                                tint = soundChrome.content,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 46.dp, height = 36.dp)
+                            .clip(innerShape)
+                            .then(if (shuffleEnabled) Modifier.background(shuffleChrome.container) else Modifier)
+                            .clickable(onClick = onShuffle),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = stringResource(R.string.common_shuffle),
+                            tint = shuffleChrome.content,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 46.dp, height = 36.dp)
+                            .clip(innerShape)
+                            .then(if (repeatActive) Modifier.background(repeatChrome.container) else Modifier)
+                            .clickable(onClick = onRepeat),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            contentDescription = stringResource(R.string.player_repeat),
+                            tint = repeatChrome.content,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        PlayerStyledActionButton(
+            controlsStyle = controlsStyle,
+            accentColor = accentColor,
+            active = selectedTab == 1,
+            wide = controlsStyle != PlayerControlsStyle.CIRCULAR,
+            onClick = onToggleLyrics,
+            modifier = Modifier.size(width = sideWidth, height = 44.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Lyrics,
+                contentDescription = stringResource(R.string.player_lyrics_label),
+                tint = lyricsChrome.content,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun Modifier.swipeUpToOpenQueue(
+    enabled: Boolean,
+    onOpenQueue: () -> Unit
+): Modifier {
+    val density = LocalDensity.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val latestOnOpen by androidx.compose.runtime.rememberUpdatedState(onOpenQueue)
+    val thresholdPx = with(density) { 52.dp.toPx() }
+    return this.pointerInput(enabled) {
+        if (!enabled) return@pointerInput
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var totalUp = 0f
+            var triggered = false
+            val drag = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+                if (over < 0f) {
+                    totalUp += -over
+                    change.consume()
+                }
+            }
+            if (drag != null && drag.position.y < down.position.y) {
+                verticalDrag(drag.id) { change ->
+                    val dy = change.position.y - change.previousPosition.y
+                    if (dy < 0f) {
+                        totalUp += -dy
+                        change.consume()
+                        if (!triggered && totalUp >= thresholdPx) {
+                            triggered = true
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            latestOnOpen()
+                        }
                     }
                 }
             }
@@ -1359,127 +2058,174 @@ fun SoundSheetRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QueueSheetV9Content(playerController: PlayerController, onDismiss: () -> Unit) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+private fun InlineQueueStageV9(
+    playerController: PlayerController,
+    accentColor: Color,
+    controlsStyle: PlayerControlsStyle,
+    mixLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
     val queue by playerController.uiState.collectAsStateWithLifecycle()
     val queueList = queue.queue
     val currentIndex = queue.queueIndex
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp)
+                    .padding(bottom = 8.dp)
             ) {
-                Row(
+                Text(
+                    text = mixLabel,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (queueList.isEmpty()) stringResource(R.string.player_queue_empty) else pluralStringResource(R.plurals.songs_count, queueList.size, queueList.size),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                )
+            }
+
+            if (queueList.isEmpty()) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = stringResource(R.string.player_queue_title),
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            text = stringResource(R.string.player_queue_hint),
+                            style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (queueList.isEmpty()) stringResource(R.string.player_queue_empty) else pluralStringResource(R.plurals.songs_count, queueList.size, queueList.size),
+                            text = stringResource(R.string.player_queue_hint_sub),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    FilledTonalIconButton(
-                        onClick = { playerController.shuffleQueue() },
-                        enabled = queueList.size > 1,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = stringResource(R.string.common_shuffle),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    OutlinedIconButton(
-                        onClick = { playerController.clearQueue() },
-                        enabled = queueList.isNotEmpty()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = stringResource(R.string.common_clear),
-                            modifier = Modifier.size(20.dp)
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
                         )
                     }
                 }
-
-                if (queueList.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = stringResource(R.string.player_queue_hint),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = stringResource(R.string.player_queue_hint_sub),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                } else {
-                    ReorderableQueueList(
-                        queue = queueList,
-                        queueIndex = currentIndex,
-                        playerController = playerController,
-                        snackbarHostState = snackbarHostState,
-                        isPlaying = queue.isPlaying,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 440.dp)
-                    )
-                }
-
-                androidx.compose.material3.SnackbarHost(
-                    hostState = snackbarHostState,
+            } else {
+                ReorderableQueueList(
+                    queue = queueList,
+                    queueIndex = currentIndex,
+                    playerController = playerController,
+                    snackbarHostState = snackbarHostState,
+                    isPlaying = queue.isPlaying,
+                    searchQuery = "",
+                    translucentStyle = true,
+                    accentColor = accentColor,
+                    verticalFade = true,
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .padding(top = 8.dp)
                 )
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(bottom = 4.dp)
+        )
     }
+}
+
+@Composable
+private fun LivePlayerSliderV9(
+    playerController: PlayerController,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    accentColor: Color,
+    onSeek: (Long) -> Unit,
+    playbackSpeed: Float,
+    centerBadge: (@Composable () -> Unit)? = null
+) {
+    val tick by playerController.playbackTick.collectAsStateWithLifecycle()
+    PlayerSliderV9(
+        currentPosition = tick.positionMs,
+        duration = tick.durationMs,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        accentColor = accentColor,
+        onSeek = onSeek,
+        playbackSpeed = playbackSpeed,
+        centerBadge = centerBadge
+    )
+}
+
+@Composable
+private fun LiveInlineLyricsStageV9(
+    track: MediaTrack,
+    isPlaying: Boolean,
+    accentColor: Color,
+    controlsStyle: PlayerControlsStyle,
+    playerController: PlayerController,
+    inlineMode: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val tick by playerController.playbackTick.collectAsStateWithLifecycle()
+    InlineLyricsStageV9(
+        track = track,
+        currentPosition = tick.positionMs,
+        isPlaying = isPlaying,
+        accentColor = accentColor,
+        controlsStyle = controlsStyle,
+        playerController = playerController,
+        inlineMode = inlineMode,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun LiveAodPlayerScreen(
+    track: MediaTrack,
+    lyrics: List<com.example.tsuki.domain.model.LyricsEntry>,
+    isPlaying: Boolean,
+    playerController: PlayerController,
+    accentColor: Color,
+    onPlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onExit: () -> Unit
+) {
+    val tick by playerController.playbackTick.collectAsStateWithLifecycle()
+    AodPlayerScreen(
+        track = track,
+        lyrics = lyrics,
+        isPlaying = isPlaying,
+        positionMs = tick.positionMs,
+        durationMs = tick.durationMs,
+        accentColor = accentColor,
+        onPlayPause = onPlayPause,
+        onPrevious = onPrevious,
+        onNext = onNext,
+        onSeek = onSeek,
+        onExit = onExit
+    )
 }

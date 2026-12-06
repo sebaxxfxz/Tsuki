@@ -185,6 +185,8 @@ class TSukiBackupRepository(private val context: Context) {
                     put(o)
                 }
             })
+            val settingsJson = com.example.tsuki.data.backup.DataStoreBackupHelper.exportSettings(context)
+            root.put("settings", JSONObject(settingsJson.toString()))
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                 OutputStreamWriter(out, Charsets.UTF_8).use { it.write(root.toString(2)) }
             } ?: return@withContext Result.failure(Exception("open fail"))
@@ -209,6 +211,13 @@ class TSukiBackupRepository(private val context: Context) {
                 for (i in 0 until favArr.length()) {
                     val s = favArr.optString(i)
                     if (s.isNotBlank()) prefs.addFavoriteChannel(s)
+                }
+            }
+            val settingsObj = root.optJSONObject("settings")
+            if (settingsObj != null) {
+                val kotlinxJson = kotlinx.serialization.json.Json.parseToJsonElement(settingsObj.toString()) as? kotlinx.serialization.json.JsonObject
+                if (kotlinxJson != null) {
+                    com.example.tsuki.data.backup.DataStoreBackupHelper.restoreSettings(context, kotlinxJson)
                 }
             }
             Result.success(Unit)

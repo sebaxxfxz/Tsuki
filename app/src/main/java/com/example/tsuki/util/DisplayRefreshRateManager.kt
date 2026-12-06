@@ -254,6 +254,19 @@ object DisplayRefreshRateManager {
         }
     }
 
+    fun restoreSystemOverridesOnPause(activity: Activity) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (canWriteSystemSettings(activity)) {
+            runCatching { restoreSystemRates(activity, prefs) }
+                .onFailure { Log.w(TAG, "restoreSystemRates onPause failed", it) }
+        }
+        if (isXiaomiFamily() && hasWriteSecureSettings(activity)) {
+            runCatching { restoreMiuiRates(activity, prefs) }
+                .onFailure { Log.w(TAG, "restoreMiuiRates onPause failed", it) }
+        }
+    }
+
     private fun tryApplySystemRateFix(activity: Activity, mode: RefreshRateMode) {
         if (!canWriteSystemSettings(activity)) return
         val prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

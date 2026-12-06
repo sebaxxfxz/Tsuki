@@ -57,6 +57,7 @@ fun CornerPipPlayer(
     onExpand: () -> Unit,
     onClose: () -> Unit,
     onEnterSystemPip: () -> Unit,
+    attachVideoSurface: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     if (track == null) return
@@ -106,7 +107,7 @@ fun CornerPipPlayer(
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                                 setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                player = playerController.mediaController
+                                player = if (attachVideoSurface) playerController.mediaController else null
                                 layoutParams = FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -114,17 +115,18 @@ fun CornerPipPlayer(
                             }
                         },
                         update = { view ->
-                            if (view.player != ctrl) view.player = ctrl
+                            val targetPlayer = if (attachVideoSurface) ctrl else null
+                            if (view.player != targetPlayer) view.player = targetPlayer
                         },
                         onRelease = { view ->
-                            view.player = null
+                            if (view.player != null) view.player = null
                         },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     if (track.artworkUrl != null) {
                         AsyncImage(
-                            model = track.artworkUrl,
+                            model = rememberListImageModel(track.artworkUrl),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

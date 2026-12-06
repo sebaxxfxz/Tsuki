@@ -1,5 +1,6 @@
 package com.example.tsuki.network
 
+import com.example.tsuki.artist.ArtistReleaseKind
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -85,13 +86,15 @@ class MusicArtistDetailTest {
             listOf("Blinding Lights", "Save Your Tears", "Alone Again", "Starboy", "Die For You"),
             detail.topSongs.map { it.title }
         )
-        assertEquals(2, detail.albums.size)
-        assertEquals("MPREb_afterhours1", detail.albums[0].browseId)
-        assertEquals("After Hours", detail.albums[0].title)
-        assertEquals("2020", detail.albums[0].year)
-        assertEquals("MPREb_dawnfm00002", detail.albums[1].browseId)
-        assertEquals("Dawn FM", detail.albums[1].title)
-        assertEquals("2022", detail.albums[1].year)
+        assertEquals(2, detail.releases.size)
+        assertEquals(ArtistReleaseKind.ALBUM, detail.releases[0].kind)
+        assertEquals("MPREb_afterhours1", detail.releases[0].album.browseId)
+        assertEquals("After Hours", detail.releases[0].album.title)
+        assertEquals("2020", detail.releases[0].album.year)
+        assertEquals(ArtistReleaseKind.ALBUM, detail.releases[1].kind)
+        assertEquals("MPREb_dawnfm00002", detail.releases[1].album.browseId)
+        assertEquals("Dawn FM", detail.releases[1].album.title)
+        assertEquals("2022", detail.releases[1].album.year)
     }
 
     @Test
@@ -101,7 +104,7 @@ class MusicArtistDetailTest {
         assertEquals("https://example.com/w.jpg", detail.avatarUrl)
         assertNull(detail.topSongsPlaylistId)
         assertEquals(5, detail.topSongs.size)
-        assertTrue(detail.albums.isEmpty())
+        assertTrue(detail.releases.isEmpty())
     }
 
     @Test

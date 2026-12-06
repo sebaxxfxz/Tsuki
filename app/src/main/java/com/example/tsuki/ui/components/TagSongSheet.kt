@@ -86,7 +86,7 @@ fun TagSongSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AsyncImage(
-                        model = track.artworkUrl,
+                        model = rememberListImageModel(track.artworkUrl),
                         contentDescription = null,
                         modifier = Modifier
                             .size(42.dp)

@@ -69,7 +69,7 @@ class MusicAlbumDetailTest {
         assertEquals(listOf("Alone Again", "Blinding Lights", "Save Your Tears"), detail.tracks.map { it.title })
         assertEquals(listOf("After Hours", "After Hours", "After Hours"), detail.tracks.map { it.album })
         assertEquals(listOf("The Weeknd", "The Weeknd", "The Weeknd"), detail.tracks.map { it.artist })
-        assertEquals(listOf("https://example.com/a_small.jpg", "https://example.com/a_small.jpg", "https://example.com/a_small.jpg"), detail.tracks.map { it.artworkUrl })
+        assertEquals(listOf("https://example.com/a.jpg", "https://example.com/a.jpg", "https://example.com/a.jpg"), detail.tracks.map { it.artworkUrl })
     }
 
     @Test

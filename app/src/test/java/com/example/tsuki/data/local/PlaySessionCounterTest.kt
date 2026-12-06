@@ -24,8 +24,9 @@ class PlaySessionCounterTest {
     }
 
     @Test
-    fun `short listen under 30s counts zero plays`() {
-        assertEquals(0, PlaySessionCounter.playCount(listOf(PlayChunk(t0, 20_000L))))
+    fun `short listen under 15s counts zero plays`() {
+        assertEquals(0, PlaySessionCounter.playCount(listOf(PlayChunk(t0, 10_000L))))
+        assertEquals(1, PlaySessionCounter.playCount(listOf(PlayChunk(t0, 15_000L))))
     }
 
     @Test
@@ -46,8 +47,48 @@ class PlaySessionCounterTest {
     }
 
     @Test
-    fun `session under 30s merged with long session does not add play`() {
+    fun `session under 15s merged with long session does not add play`() {
         val chunks = contiguousChunks(t0, 4) + listOf(PlayChunk(t0 + 60L * 60_000L, 12_000L))
         assertEquals(1, PlaySessionCounter.playCount(chunks))
+    }
+
+    @Test
+    fun `playCountBySession groups chunks sharing sessionId into one play`() {
+        val chunks = listOf(
+            PlayChunk(t0, 10_000L, "s1"),
+            PlayChunk(t0 + 10_000L, 10_000L, "s1"),
+            PlayChunk(t0 + 600_000L, 10_000L, "s1")
+        )
+        assertEquals(1, PlaySessionCounter.playCountBySession(chunks))
+    }
+
+    @Test
+    fun `playCountBySession ignores session under 15s total`() {
+        val chunks = listOf(
+            PlayChunk(t0, 7_000L, "s1"),
+            PlayChunk(t0 + 7_000L, 7_000L, "s1")
+        )
+        assertEquals(0, PlaySessionCounter.playCountBySession(chunks))
+    }
+
+    @Test
+    fun `playCountBySession counts distinct sessions separately`() {
+        val chunks = listOf(
+            PlayChunk(t0, 20_000L, "s1"),
+            PlayChunk(t0 + 25_000L, 20_000L, "s2"),
+            PlayChunk(t0 + 50_000L, 10_000L, "s3")
+        )
+        assertEquals(2, PlaySessionCounter.playCountBySession(chunks))
+    }
+
+    @Test
+    fun `playCountBySession combines sessionId chunks and legacy null chunks`() {
+        val chunks = listOf(
+            PlayChunk(t0, 30_000L, "s1"),
+            PlayChunk(t0 + 30_000L, 30_000L, "s1"),
+            PlayChunk(t0 - 1_000_000L, 25_000L, null),
+            PlayChunk(t0 - 500_000L, 25_000L, null)
+        )
+        assertEquals(3, PlaySessionCounter.playCountBySession(chunks))
     }
 }

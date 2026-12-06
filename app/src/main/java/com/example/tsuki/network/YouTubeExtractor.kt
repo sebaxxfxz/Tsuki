@@ -5,14 +5,20 @@ import android.util.Log
 import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.domain.model.MediaType
+import com.example.tsuki.search.VideoSearchItem
+import com.example.tsuki.search.VideoSearchType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.kiosk.KioskExtractor
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
@@ -22,7 +28,9 @@ data class QualityOption(
     val url: String,
     val bitrate: Int,
     val height: Int,
-    val isVideoOnly: Boolean = false
+    val isVideoOnly: Boolean = false,
+    val fps: Int = 0,
+    val isHdr: Boolean = false
 )
 
 data class AudioTrackOption(
@@ -30,7 +38,9 @@ data class AudioTrackOption(
     val url: String,
     val bitrate: Int = 0,
     val isOriginal: Boolean = false,
-    val languageCode: String = ""
+    val languageCode: String = "",
+    val trackKey: String = "",
+    val isAutoDubbed: Boolean = false
 )
 
 data class AudioStreamChoice(
@@ -44,6 +54,7 @@ data class StreamResult(
     val videoUrl: String?,
     val progressiveVideoUrl: String? = null,
     val aacAudioUrl: String? = null,
+    val aacAudioBitrate: Int = 0,
     val audioBitrate: Int = 0,
     val audioCodecLabel: String? = null,
     val videoQuality: String? = null,
@@ -57,7 +68,16 @@ data class StreamResult(
     val title: String? = null,
     val thumbnailUrl: String? = null,
     val durationMs: Long = 0L
-)
+) {
+    fun resolveAudioChoiceForPolicy(): AudioStreamChoice? {
+        if (availableAudioStreams.isEmpty()) return null
+        return AudioQualityPolicy.selectStream(
+            streams = availableAudioStreams,
+            bitrateOf = { it.bitrate },
+            isOpus = { it.codec.equals("Opus", ignoreCase = true) }
+        ) ?: availableAudioStreams.firstOrNull()
+    }
+}
 
 class YouTubeExtractor(private val appContext: Context? = null) {
 
@@ -194,6 +214,124 @@ class YouTubeExtractor(private val appContext: Context? = null) {
         val description: String?
     )
 
+    data class NewPipeSearchPage(
+        val items: List<VideoSearchItem>,
+        val nextPage: Page?,
+        val didYouMean: String? = null
+    )
+
+    suspend fun searchAll(
+        query: String,
+        typeFilter: VideoSearchType = VideoSearchType.ALL,
+        nextPage: Page? = null
+    ): NewPipeSearchPage = withContext(Dispatchers.IO) {
+        ensureNewPipeInit()
+        val contentFilter = when (typeFilter) {
+            VideoSearchType.ALL -> "all"
+            VideoSearchType.VIDEOS -> "videos"
+            VideoSearchType.CHANNELS -> "channels"
+            VideoSearchType.PLAYLISTS -> "playlists"
+        }
+        val extractor = service.getSearchExtractor(query, listOf(contentFilter), "")
+        extractor.fetchPage()
+        val page = if (nextPage != null) extractor.getPage(nextPage) else extractor.initialPage
+        val items = mutableListOf<VideoSearchItem>()
+        for (raw in page.items) {
+            when (raw) {
+                is StreamInfoItem -> {
+                    val track = raw.toMediaTrack(true)
+                    if (track != null && !track.isShort) {
+                        items.add(VideoSearchItem.Video(track))
+                    }
+                }
+                is ChannelInfoItem -> {
+                    val cid = raw.url?.let { u ->
+                        Regex("channel/(UC[A-Za-z0-9_-]{20,})").find(u)?.groupValues?.get(1)
+                    } ?: continue
+                    val name = raw.name ?: continue
+                    items.add(
+                        VideoSearchItem.Channel(
+                            ChannelResult(
+                                channelId = cid,
+                                name = name,
+                                avatarUrl = raw.thumbnails?.sortedByDescending { it.height }?.firstOrNull()?.url,
+                                subscriberText = formatSubscriberCount(raw.subscriberCount),
+                                videoCountText = raw.streamCount?.let { formatVideoCount(it) },
+                                description = raw.description
+                            )
+                        )
+                    )
+                }
+                is PlaylistInfoItem -> {
+                    val pid = raw.url?.let { u ->
+                        Regex("[?&]list=([A-Za-z0-9_-]+)").find(u)?.groupValues?.get(1)
+                    } ?: continue
+                    val title = raw.name?.takeIf { it.isNotBlank() } ?: continue
+                    val countText = raw.streamCount.takeIf { it > 0 }?.let { "$it videos" }
+                    val subtitle = listOfNotNull(
+                        raw.uploaderName?.takeIf { it.isNotBlank() },
+                        countText
+                    ).joinToString(" • ")
+                    items.add(
+                        VideoSearchItem.Playlist(
+                            TSukiPlaylist(
+                                id = pid,
+                                title = title,
+                                subtitle = subtitle,
+                                thumbnailUrl = raw.thumbnails?.sortedByDescending { it.height }?.firstOrNull()?.url
+                            )
+                        )
+                    )
+                }
+            }
+        }
+        val suggestion = if (nextPage == null) {
+            runCatching { extractor.searchSuggestion }
+                .getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals(query.trim(), ignoreCase = true) }
+        } else {
+            null
+        }
+        NewPipeSearchPage(
+            items = SearchResultPolicy.deduplicateById(items) { it.stableKey },
+            nextPage = page.nextPage,
+            didYouMean = suggestion
+        )
+    }
+
+    private fun formatSubscriberCount(count: Long): String? {
+        if (count <= 0L) return null
+        val ctx = appContext
+        return when {
+            count >= 1_000_000L -> {
+                val v = String.format(java.util.Locale.US, "%.1f", count / 1_000_000f)
+                if (ctx != null) ctx.getString(R.string.xtr_subs_m, v) else "$v M subscribers"
+            }
+            count >= 1_000L -> {
+                val v = String.format(java.util.Locale.US, "%.1f", count / 1_000f)
+                if (ctx != null) ctx.getString(R.string.xtr_subs_k, v) else "$v K subscribers"
+            }
+            else -> if (ctx != null) ctx.getString(R.string.xtr_subs_exact, count) else "$count subscribers"
+        }
+    }
+
+    private fun formatVideoCount(count: Long): String? {
+        if (count < 0L) return null
+        val ctx = appContext
+        return when {
+            count >= 1_000_000L -> {
+                val v = String.format(java.util.Locale.US, "%.1f", count / 1_000_000f)
+                if (ctx != null) ctx.getString(R.string.xtr_videos_m, v) else "$v M videos"
+            }
+            count >= 1_000L -> {
+                val v = String.format(java.util.Locale.US, "%.1f", count / 1_000f)
+                if (ctx != null) ctx.getString(R.string.xtr_videos_k, v) else "$v K videos"
+            }
+            else -> if (ctx != null) ctx.getString(R.string.xtr_videos_exact, count) else "$count videos"
+        }
+    }
+
     suspend fun searchChannels(query: String): List<ChannelResult> = withContext(Dispatchers.IO) {
         try {
             ensureNewPipeInit()
@@ -274,9 +412,17 @@ class YouTubeExtractor(private val appContext: Context? = null) {
 
     companion object {
         private val streamMemoryCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, StreamResult>>()
+        private val inFlightDetailed = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<StreamResult>>()
         private const val STREAM_CACHE_TTL_MS = 90 * 60 * 1000L
         private const val STREAM_CACHE_MAX_ENTRIES = 120
         private val RESOLUTION_HEIGHT_REGEX = Regex("""(\d+)p""")
+        private val fastHttpClient: okhttp3.OkHttpClient by lazy {
+            com.example.tsuki.network.SharedHttpClient.newBuilder()
+                .connectionPool(okhttp3.ConnectionPool(8, 2, java.util.concurrent.TimeUnit.MINUTES))
+                .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
 
         fun evictStreamCache(videoId: String) {
             streamMemoryCache.remove(videoId)
@@ -304,6 +450,294 @@ class YouTubeExtractor(private val appContext: Context? = null) {
             return@withContext cached.second
         }
 
+        val existing = inFlightDetailed[videoId]
+        if (existing != null) {
+            return@withContext try {
+                existing.await()
+            } catch (_: Exception) {
+                StreamResult(null, null)
+            }
+        }
+
+        val deferred = kotlinx.coroutines.CompletableDeferred<StreamResult>()
+        val prev = inFlightDetailed.putIfAbsent(videoId, deferred)
+        if (prev != null) {
+            return@withContext try {
+                prev.await()
+            } catch (_: Exception) {
+                StreamResult(null, null)
+            }
+        }
+
+        try {
+            val fastResult = tryFastInnerTubeExtract(videoId)
+            if (fastResult != null) {
+                putStreamCache(videoId, fastResult)
+                deferred.complete(fastResult)
+                return@withContext fastResult
+            }
+            val result = extractViaNewPipe(videoId)
+            deferred.complete(result)
+            return@withContext result
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            deferred.cancel(e)
+            throw e
+        } catch (e: Exception) {
+            deferred.completeExceptionally(e)
+            return@withContext StreamResult(null, null)
+        } finally {
+            inFlightDetailed.remove(videoId, deferred)
+        }
+    }
+
+    private fun tryFastInnerTubeExtract(videoId: String): StreamResult? {
+        return try {
+            val payload = org.json.JSONObject().apply {
+                put("context", org.json.JSONObject().apply {
+                    put("client", org.json.JSONObject().apply {
+                        put("clientName", "ANDROID_VR")
+                        put("clientVersion", "1.60.19")
+                        put("deviceMake", "Oculus")
+                        put("deviceModel", "Quest 3")
+                        put("osName", "Android")
+                        put("osVersion", "12L")
+                        put("androidSdkVersion", 32)
+                        put("hl", TSukiContentLocale.hl())
+                        put("gl", TSukiContentLocale.gl())
+                    })
+                })
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
+            val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = okhttp3.Request.Builder()
+                .url("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
+                .post(body)
+                .header("User-Agent", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip")
+                .header("X-YouTube-Client-Name", "28")
+                .header("X-YouTube-Client-Version", "1.60.19")
+                .build()
+            val jsonStr = fastHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body.string()
+            }
+
+            val root = org.json.JSONObject(jsonStr)
+            val status = root.optJSONObject("playabilityStatus")?.optString("status")
+            if (status != "OK") return null
+
+            val streamingData = root.optJSONObject("streamingData") ?: return null
+            val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats") ?: return null
+
+            data class RawFastAudio(
+                val url: String,
+                val bitrate: Int,
+                val codec: String?,
+                val isOpus: Boolean,
+                val isOriginal: Boolean,
+                val isAutoDubbed: Boolean,
+                val langCode: String,
+                val label: String,
+                val trackKey: String
+            )
+
+            val rawAudios = mutableListOf<RawFastAudio>()
+            val rawQualities = mutableListOf<QualityOption>()
+            val videoOnlyLabels = mutableSetOf<String>()
+
+            for (i in 0 until adaptiveFormats.length()) {
+                val fmt = adaptiveFormats.optJSONObject(i) ?: continue
+                val streamUrl = fmt.optString("url").takeIf { it.isNotBlank() } ?: continue
+                val mime = fmt.optString("mimeType").lowercase()
+                val br = fmt.optInt("averageBitrate", 0).takeIf { it > 0 } ?: fmt.optInt("bitrate", 0)
+                if (mime.startsWith("audio/")) {
+                    val isOpus = mime.contains("opus") || mime.contains("webm")
+                    val codec = when {
+                        isOpus -> "Opus"
+                        mime.contains("mp4a") || mime.contains("mp4") || mime.contains("aac") -> "AAC"
+                        else -> null
+                    }
+                    val audioTrack = fmt.optJSONObject("audioTrack")
+                    val trackName = audioTrack?.optString("displayName")?.takeIf { it.isNotBlank() }
+                    val trackId = audioTrack?.optString("id")?.takeIf { it.isNotBlank() }
+                    val audioIsDefault = audioTrack?.optBoolean("audioIsDefault", false) ?: false
+                    val isAutoDubbed = VideoStreamSelector.isAutoDubbedTrack(trackName, trackId)
+                    val isOriginal = audioIsDefault || (!isAutoDubbed && (trackName == null || trackName.contains("original", ignoreCase = true)))
+                    val langCode = VideoStreamSelector.normalizeAudioLanguageTag(null, trackId)
+                    val label = VideoStreamSelector.formatAudioTrackLabel(
+                        trackName = trackName,
+                        trackId = trackId,
+                        localeTag = null,
+                        isOriginal = isOriginal,
+                        isAutoDubbed = isAutoDubbed,
+                        index = rawAudios.size
+                    )
+                    val trackKey = VideoStreamSelector.buildTrackKey(langCode, isOriginal, isAutoDubbed, label)
+                    rawAudios.add(
+                        RawFastAudio(
+                            url = streamUrl,
+                            bitrate = br,
+                            codec = codec,
+                            isOpus = isOpus,
+                            isOriginal = isOriginal,
+                            isAutoDubbed = isAutoDubbed,
+                            langCode = langCode,
+                            label = label,
+                            trackKey = trackKey
+                        )
+                    )
+                } else if (mime.startsWith("video/")) {
+                    val h = fmt.optInt("height", 0)
+                    val fps = fmt.optInt("fps", 0)
+                    val qLabelRaw = fmt.optString("qualityLabel").takeIf { it.isNotBlank() }
+                    val isHdr = qLabelRaw?.contains("HDR", ignoreCase = true) == true ||
+                        mime.contains("vp9.2") || mime.contains("av01.0.09")
+                    val label = VideoStreamSelector.formatQualityLabel(h, fps, isHdr, qLabelRaw)
+                    if (h > 0 && label.isNotBlank()) {
+                        videoOnlyLabels.add(label)
+                        rawQualities.add(QualityOption(label, streamUrl, br, h, isVideoOnly = true, fps = fps, isHdr = isHdr))
+                    }
+                }
+            }
+
+            if (rawAudios.isEmpty()) return null
+
+            var bestProgressiveUrl: String? = null
+            var maxProgBr = 0
+            val progFormats = streamingData.optJSONArray("formats")
+            if (progFormats != null) {
+                for (i in 0 until progFormats.length()) {
+                    val fmt = progFormats.optJSONObject(i) ?: continue
+                    val streamUrl = fmt.optString("url").takeIf { it.isNotBlank() } ?: continue
+                    val br = fmt.optInt("bitrate", 0)
+                    if (br > maxProgBr) {
+                        maxProgBr = br
+                        bestProgressiveUrl = streamUrl
+                    }
+                    val h = fmt.optInt("height", 0)
+                    val fps = fmt.optInt("fps", 0)
+                    val qLabelRaw = fmt.optString("qualityLabel").takeIf { it.isNotBlank() }
+                    val label = VideoStreamSelector.formatQualityLabel(h, fps, false, qLabelRaw)
+                    if (h > 0 && label !in videoOnlyLabels) {
+                        rawQualities.add(QualityOption(label, streamUrl, br, h, isVideoOnly = false, fps = fps, isHdr = false))
+                    }
+                }
+            }
+
+            val distinctAudioTracks = rawAudios
+                .map {
+                    AudioTrackOption(
+                        label = it.label,
+                        url = it.url,
+                        bitrate = it.bitrate,
+                        isOriginal = it.isOriginal,
+                        languageCode = it.langCode,
+                        trackKey = it.trackKey,
+                        isAutoDubbed = it.isAutoDubbed
+                    )
+                }
+                .groupBy { it.trackKey.ifBlank { it.label } }
+                .map { (_, list) -> list.maxByOrNull { it.bitrate } ?: list.first() }
+                .sortedWith(
+                    compareByDescending<AudioTrackOption> { it.isOriginal }
+                        .thenBy { it.isAutoDubbed }
+                        .thenBy { it.label }
+                )
+
+            val originalAudios = rawAudios.filter { it.isOriginal }.ifEmpty { rawAudios }
+            val sortedOriginal = originalAudios.sortedWith(
+                compareByDescending<RawFastAudio> { it.bitrate }
+                    .thenByDescending { if (it.isOpus) 3 else if (it.codec == "AAC") 2 else 1 }
+            )
+            val bestAudio = AudioQualityPolicy.selectStream(
+                streams = sortedOriginal,
+                bitrateOf = { it.bitrate },
+                isOpus = { it.isOpus }
+            ) ?: sortedOriginal.firstOrNull() ?: return null
+
+            val aacCandidates = originalAudios.filter { it.codec == "AAC" }
+                .ifEmpty { rawAudios.filter { it.codec == "AAC" } }
+            val pickedAac = if (AudioQualityPolicy.isActive()) {
+                AudioQualityPolicy.selectStream(
+                    streams = aacCandidates,
+                    bitrateOf = { it.bitrate },
+                    isOpus = { false }
+                )
+            } else {
+                aacCandidates.maxByOrNull { it.bitrate }
+            }
+            val aacUrl = pickedAac?.url
+            val aacBitrate = pickedAac?.bitrate ?: 0
+            val audioChoices = sortedOriginal.map {
+                AudioStreamChoice(it.url, it.codec, it.bitrate)
+            }.distinctBy { it.codec to it.bitrate }
+
+            val distinctQualities = rawQualities
+                .groupBy { it.label }
+                .map { (_, list) -> list.maxByOrNull { it.bitrate } ?: list.first() }
+                .sortedWith(
+                    compareByDescending<QualityOption> { it.height }
+                        .thenByDescending { it.fps }
+                        .thenByDescending { it.bitrate }
+                )
+            val bestVideo = distinctQualities.firstOrNull()
+
+            val videoDetails = root.optJSONObject("videoDetails")
+            val title = videoDetails?.optString("title")?.takeIf { it.isNotBlank() }
+            val author = videoDetails?.optString("author")?.takeIf { it.isNotBlank() }
+            val durationMs = (videoDetails?.optString("lengthSeconds")?.toLongOrNull() ?: 0L) * 1000L
+            val thumbs = videoDetails?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            var bestThumb: String? = null
+            var bestThumbH = 0
+            if (thumbs != null) {
+                for (i in 0 until thumbs.length()) {
+                    val t = thumbs.optJSONObject(i) ?: continue
+                    val u = t.optString("url").takeIf { it.isNotBlank() } ?: continue
+                    val h = t.optInt("height", 0)
+                    if (bestThumb == null || h > bestThumbH) {
+                        bestThumb = u
+                        bestThumbH = h
+                    }
+                }
+            }
+
+            val loudnessDb = root.optJSONObject("playerConfig")
+                ?.optJSONObject("audioConfig")
+                ?.optDouble("loudnessDb", Double.NaN)
+                ?.takeIf { !it.isNaN() }
+            if (loudnessDb != null) {
+                TSukiInnerTubeClient.getInstance().cacheLoudnessDb(videoId, loudnessDb)
+            }
+
+            Log.i("YouTubeExtractor", "Fast InnerTube stream success for $videoId: br=${bestAudio.bitrate} codec=${bestAudio.codec} qualities=${distinctQualities.size}")
+            StreamResult(
+                audioUrl = bestAudio.url,
+                videoUrl = bestVideo?.url,
+                progressiveVideoUrl = bestProgressiveUrl,
+                aacAudioUrl = aacUrl,
+                aacAudioBitrate = aacBitrate,
+                audioBitrate = bestAudio.bitrate,
+                audioCodecLabel = bestAudio.codec,
+                videoQuality = bestVideo?.label,
+                availableQualities = distinctQualities,
+                availableAudioTracks = distinctAudioTracks,
+                availableAudioStreams = audioChoices,
+                selectedAudioTrack = distinctAudioTracks.firstOrNull { it.isOriginal }?.label
+                    ?: appContext?.getString(R.string.xtr_audio_original)
+                    ?: "Original audio",
+                uploaderName = author,
+                title = title,
+                thumbnailUrl = bestThumb,
+                durationMs = durationMs
+            )
+        } catch (e: Exception) {
+            Log.d("YouTubeExtractor", "Fast InnerTube fallback to NewPipe for $videoId: ${e.message}")
+            null
+        }
+    }
+
+    private fun extractViaNewPipe(videoId: String): StreamResult {
         try {
             ensureNewPipeInit()
             val url = "https://www.youtube.com/watch?v=$videoId"
@@ -340,8 +774,17 @@ class YouTubeExtractor(private val appContext: Context? = null) {
             rawAudioStreams.forEachIndexed { index, s ->
                 val urlStr = s.getUrl() ?: return@forEachIndexed
                 val isOriginal = determineStreamIsOriginal(s, hasExplicitOriginal, hasExplicitDubbed)
-                val label = resolveAudioTrackDisplayName(s, index, isOriginal)
-                val langCode = s.audioLocale?.language ?: s.audioTrackId?.substringBeforeLast('.')?.removePrefix("A_") ?: ""
+                val isAutoDubbed = !isOriginal && VideoStreamSelector.isAutoDubbedTrack(s.audioTrackName, s.audioTrackId)
+                val langCode = VideoStreamSelector.normalizeAudioLanguageTag(s.audioLocale?.toLanguageTag(), s.audioTrackId)
+                val label = VideoStreamSelector.formatAudioTrackLabel(
+                    trackName = s.audioTrackName,
+                    trackId = s.audioTrackId,
+                    localeTag = s.audioLocale?.toLanguageTag(),
+                    isOriginal = isOriginal,
+                    isAutoDubbed = isAutoDubbed,
+                    index = index
+                )
+                val trackKey = VideoStreamSelector.buildTrackKey(langCode, isOriginal, isAutoDubbed, label)
                 val avg = s.getAverageBitrate()
                 val bitrate = if (avg > 0) avg else s.getBitrate()
 
@@ -351,23 +794,27 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                         url = urlStr,
                         bitrate = bitrate,
                         isOriginal = isOriginal,
-                        languageCode = langCode
+                        languageCode = langCode,
+                        trackKey = trackKey,
+                        isAutoDubbed = isAutoDubbed
                     )
                 )
             }
 
             val distinctAudioTracks = allAudioTracks
-                .groupBy { it.label }
+                .groupBy { it.trackKey.ifBlank { it.label } }
                 .map { (_, list) -> list.maxByOrNull { it.bitrate } ?: list.first() }
-                .sortedWith(compareByDescending<AudioTrackOption> { it.isOriginal }.thenBy { it.label })
+                .sortedWith(
+                    compareByDescending<AudioTrackOption> { it.isOriginal }
+                        .thenBy { it.isAutoDubbed }
+                        .thenBy { it.label }
+                )
 
             val originalTrack = distinctAudioTracks.firstOrNull { it.isOriginal } ?: distinctAudioTracks.firstOrNull()
 
-            val originalStreams = rawAudioStreams.mapIndexed { index, s -> s to index }.filter { (s, index) ->
-                val isOrig = determineStreamIsOriginal(s, hasExplicitOriginal, hasExplicitDubbed)
-                val lbl = resolveAudioTrackDisplayName(s, index, isOrig)
-                isOrig || (originalTrack != null && lbl == originalTrack.label)
-            }.map { it.first }.ifEmpty { rawAudioStreams }
+            val originalStreams = rawAudioStreams.filter { s ->
+                determineStreamIsOriginal(s, hasExplicitOriginal, hasExplicitDubbed)
+            }.ifEmpty { rawAudioStreams }
 
             val sortedOriginalAudioStreams = originalStreams.sortedWith(
                 compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> { s ->
@@ -382,22 +829,39 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                 }
             )
 
-            val aacStream = originalStreams
+            val aacCandidates = originalStreams
                 .filter { s ->
                     val fmt = s.getFormat()?.name?.lowercase() ?: ""
                     fmt.contains("m4a") || fmt.contains("mp4") || fmt.contains("aac")
                 }
-                .maxByOrNull { if (it.getAverageBitrate() > 0) it.getAverageBitrate() else it.getBitrate() }
-                ?: rawAudioStreams.filter { s ->
-                    val fmt = s.getFormat()?.name?.lowercase() ?: ""
-                    fmt.contains("m4a") || fmt.contains("mp4") || fmt.contains("aac")
-                }.maxByOrNull { if (it.getAverageBitrate() > 0) it.getAverageBitrate() else it.getBitrate() }
+                .ifEmpty {
+                    rawAudioStreams.filter { s ->
+                        val fmt = s.getFormat()?.name?.lowercase() ?: ""
+                        fmt.contains("m4a") || fmt.contains("mp4") || fmt.contains("aac")
+                    }
+                }
+            val aacStream = if (AudioQualityPolicy.isActive()) {
+                AudioQualityPolicy.selectStream(
+                    streams = aacCandidates,
+                    bitrateOf = { if (it.getAverageBitrate() > 0) it.getAverageBitrate() else it.getBitrate() },
+                    isOpus = { false }
+                )
+            } else {
+                aacCandidates.maxByOrNull { if (it.getAverageBitrate() > 0) it.getAverageBitrate() else it.getBitrate() }
+            }
             val aacAudioUrl = aacStream?.getUrl()
+            val aacAudioBitrate = aacStream?.let {
+                if (it.getAverageBitrate() > 0) it.getAverageBitrate() else it.getBitrate()
+            } ?: 0
 
             val bestAudioStream = AudioQualityPolicy.selectStream(
-                sortedOriginalAudioStreams.filter { !it.getUrl().isNullOrEmpty() }
-            ) { s -> if (s.getAverageBitrate() > 0) s.getAverageBitrate() else s.getBitrate() }
-                ?: sortedOriginalAudioStreams.firstOrNull { !it.getUrl().isNullOrEmpty() }
+                streams = sortedOriginalAudioStreams.filter { !it.getUrl().isNullOrEmpty() },
+                bitrateOf = { s -> if (s.getAverageBitrate() > 0) s.getAverageBitrate() else s.getBitrate() },
+                isOpus = { s ->
+                    val fmt = s.getFormat()?.name?.lowercase() ?: ""
+                    fmt.contains("opus") || fmt.contains("webm")
+                }
+            ) ?: sortedOriginalAudioStreams.firstOrNull { !it.getUrl().isNullOrEmpty() }
             var bestAudioUrl: String? = bestAudioStream?.getUrl() ?: originalTrack?.url
             var maxAudioBitrate = (if ((bestAudioStream?.getAverageBitrate() ?: 0) > 0) bestAudioStream?.getAverageBitrate() else bestAudioStream?.getBitrate()) ?: (originalTrack?.bitrate ?: 0)
             val audioCodecLabel = bestAudioStream?.getFormat()?.name?.lowercase()?.let { fmt ->
@@ -470,24 +934,36 @@ class YouTubeExtractor(private val appContext: Context? = null) {
             (info.videoOnlyStreams ?: emptyList()).forEach { vs ->
                 val u = vs.getUrl() ?: return@forEach
                 val h = vs.getHeight().takeIf { it > 0 } ?: vs.getResolution()?.filter { it.isDigit() }?.toIntOrNull() ?: 0
-                val label = if (h > 0) "${h}p" else (vs.getResolution() ?: "Video")
-                allQualities.add(QualityOption(label, u, vs.getBitrate(), h, isVideoOnly = true))
+                val fps = vs.fps.takeIf { it > 0 } ?: 0
+                val isHdr = vs.getResolution()?.contains("HDR", ignoreCase = true) == true ||
+                    vs.codec?.contains("vp9.2", ignoreCase = true) == true ||
+                    vs.codec?.contains("av01.0.09", ignoreCase = true) == true
+                val label = VideoStreamSelector.formatQualityLabel(h, fps, isHdr, vs.getResolution())
+                allQualities.add(QualityOption(label, u, vs.getBitrate(), h, isVideoOnly = true, fps = fps, isHdr = isHdr))
             }
 
             val videoOnlyLabels = allQualities.map { it.label }.toSet()
             (info.videoStreams ?: emptyList()).forEach { vs ->
                 val u = vs.getUrl() ?: return@forEach
                 val h = vs.getHeight().takeIf { it > 0 } ?: vs.getResolution()?.filter { it.isDigit() }?.toIntOrNull() ?: 0
-                val label = if (h > 0) "${h}p" else (vs.getResolution() ?: "Video")
+                val fps = vs.fps.takeIf { it > 0 } ?: 0
+                val isHdr = vs.getResolution()?.contains("HDR", ignoreCase = true) == true ||
+                    vs.codec?.contains("vp9.2", ignoreCase = true) == true ||
+                    vs.codec?.contains("av01.0.09", ignoreCase = true) == true
+                val label = VideoStreamSelector.formatQualityLabel(h, fps, isHdr, vs.getResolution())
                 if (label !in videoOnlyLabels) {
-                    allQualities.add(QualityOption(label, u, vs.getBitrate(), h, isVideoOnly = false))
+                    allQualities.add(QualityOption(label, u, vs.getBitrate(), h, isVideoOnly = false, fps = fps, isHdr = isHdr))
                 }
             }
             val distinctQualities = allQualities
                 .filter { it.url.isNotBlank() }
                 .groupBy { it.label }
                 .map { (_, list) -> list.maxByOrNull { it.bitrate } ?: list.first() }
-                .sortedByDescending { it.height }
+                .sortedWith(
+                    compareByDescending<QualityOption> { it.height }
+                        .thenByDescending { it.fps }
+                        .thenByDescending { it.bitrate }
+                )
 
             val channelAvatar = info.uploaderAvatars?.maxByOrNull { it.height }?.url
             val channelId = info.uploaderUrl?.substringAfterLast("/")?.substringBefore("?")
@@ -504,6 +980,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                     videoUrl = bestVideoUrl,
                     progressiveVideoUrl = bestProgressiveVideoUrl,
                     aacAudioUrl = aacAudioUrl,
+                    aacAudioBitrate = aacAudioBitrate,
                     audioBitrate = maxAudioBitrate,
                     audioCodecLabel = audioCodecLabel,
                     videoQuality = bestVideoQuality,
@@ -519,7 +996,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                     durationMs = pageDurationMs
                 )
                 putStreamCache(videoId, streamRes)
-                return@withContext streamRes
+                return streamRes
             }
             Log.w("YouTubeExtractor", "NewPipe returned no urls for $videoId, trying legacy")
         } catch (e: Exception) {
@@ -527,7 +1004,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
         }
 
         Log.w("YouTubeExtractor", "No se pudo resolver stream para $videoId")
-        return@withContext StreamResult(null, null)
+        return StreamResult(null, null)
     }
 
     private fun StreamInfoItem.toMediaTrack(isVideoSearch: Boolean): MediaTrack? {
@@ -597,45 +1074,6 @@ class YouTubeExtractor(private val appContext: Context? = null) {
         return formatted + if (es) esSuffix else enSuffix
     }
 
-    private val languageMap = mapOf(
-        "es" to "Español",
-        "es-419" to "Español (Latinoamérica)",
-        "es-es" to "Español (España)",
-        "es-us" to "Español (EE.UU.)",
-        "en" to "Inglés",
-        "en-us" to "Inglés (EE.UU.)",
-        "en-gb" to "Inglés (Reino Unido)",
-        "fr" to "Francés",
-        "de" to "Alemán",
-        "it" to "Italiano",
-        "pt" to "Portugués",
-        "pt-br" to "Portugués (Brasil)",
-        "ja" to "Japonés",
-        "ko" to "Coreano",
-        "zh" to "Chino",
-        "hi" to "Hindi",
-        "ru" to "Ruso",
-        "ar" to "Árabe",
-        "id" to "Indonesio",
-        "vi" to "Vietnamita",
-        "th" to "Tailandés",
-        "tr" to "Turco",
-        "pl" to "Polaco",
-        "nl" to "Holandés",
-        "uk" to "Ucraniano",
-        "spanish" to "Español",
-        "english" to "Inglés",
-        "french" to "Francés",
-        "german" to "Alemán",
-        "portuguese" to "Portugués",
-        "japanese" to "Japonés",
-        "korean" to "Coreano",
-        "chinese" to "Chino",
-        "russian" to "Ruso",
-        "hindi" to "Hindi",
-        "italian" to "Italiano"
-    )
-
     private fun isAudioStreamExplicitlyOriginal(stream: org.schabi.newpipe.extractor.stream.AudioStream): Boolean {
         if (stream.audioTrackType == org.schabi.newpipe.extractor.stream.AudioTrackType.ORIGINAL) return true
         val name = stream.audioTrackName?.lowercase() ?: ""
@@ -659,81 +1097,6 @@ class YouTubeExtractor(private val appContext: Context? = null) {
             hasExplicitOriginal -> isAudioStreamExplicitlyOriginal(stream)
             hasExplicitDubbed -> !isAudioStreamExplicitlyDubbed(stream)
             else -> true
-        }
-    }
-
-    private fun resolveAudioTrackDisplayName(
-        stream: org.schabi.newpipe.extractor.stream.AudioStream,
-        index: Int,
-        isOriginal: Boolean
-    ): String {
-        val trackName = stream.audioTrackName?.trim()
-        val trackId = stream.audioTrackId?.trim()
-        val locale = stream.audioLocale
-
-        var baseName: String? = null
-
-        if (!trackName.isNullOrBlank()) {
-            val lower = trackName.lowercase()
-            for ((key, value) in languageMap) {
-                if (lower.contains(key) || lower.contains(value.lowercase())) {
-                    baseName = value.substringBefore(" (")
-                    break
-                }
-            }
-            if (baseName == null) {
-                baseName = when {
-                    lower.contains("spanish") -> "Español"
-                    lower.contains("english") -> "Inglés"
-                    lower.contains("french") -> "Francés"
-                    lower.contains("german") -> "Alemán"
-                    lower.contains("portuguese") -> "Portugués"
-                    lower.contains("japanese") -> "Japonés"
-                    lower.contains("korean") -> "Coreano"
-                    lower.contains("chinese") -> "Chino"
-                    lower.contains("russian") -> "Ruso"
-                    lower.contains("hindi") -> "Hindi"
-                    lower.contains("italian") -> "Italiano"
-                    else -> trackName
-                        .replace("(original)", "", ignoreCase = true)
-                        .replace("(doblado)", "", ignoreCase = true)
-                        .replace("(dubbed)", "", ignoreCase = true)
-                        .trim()
-                }
-            }
-        }
-
-        if (baseName.isNullOrBlank() && !trackId.isNullOrBlank()) {
-            val tag = trackId.substringBeforeLast('.').removePrefix("A_").replace('_', '-').lowercase()
-            baseName = languageMap[tag] ?: languageMap[tag.substringBefore('-')]
-            if (baseName == null) {
-                try {
-                    val loc = java.util.Locale.forLanguageTag(tag)
-                    val disp = loc.getDisplayLanguage(java.util.Locale.getDefault())
-                    if (disp.isNotBlank() && !disp.equals(tag, ignoreCase = true) && !disp.equals("und", ignoreCase = true)) {
-                        baseName = disp.replaceFirstChar { it.uppercase() }
-                    }
-                } catch (ignored: Exception) {}
-            }
-        }
-
-        if (baseName.isNullOrBlank() && locale != null) {
-            val disp = locale.getDisplayLanguage(java.util.Locale.getDefault())
-            if (disp.isNotBlank() && !disp.equals(locale.language, ignoreCase = true)) {
-                baseName = disp.replaceFirstChar { it.uppercase() }
-            }
-        }
-
-        if (baseName.isNullOrBlank()) {
-            baseName = if (isOriginal) appContext?.getString(R.string.xtr_audio_original) ?: "Original audio" else appContext?.getString(R.string.xtr_track_n, index + 1) ?: "Track ${index + 1}"
-        }
-
-        return if (isOriginal) {
-            if (baseName.contains("Original", ignoreCase = true)) baseName
-            else baseName + (appContext?.getString(R.string.xtr_suffix_original) ?: " (Original)")
-        } else {
-            if (baseName.contains("Doblado", ignoreCase = true) || baseName.contains("Original", ignoreCase = true)) baseName
-            else baseName + (appContext?.getString(R.string.xtr_suffix_dubbed) ?: " (Dubbed)")
         }
     }
 }
