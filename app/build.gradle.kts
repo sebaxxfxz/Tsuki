@@ -20,8 +20,8 @@ android {
         applicationId = "com.example.tsuki"
         minSdk = 24
         targetSdk = 35
-        versionCode = 8
-        versionName = "4.0.0"
+        versionCode = 9
+        versionName = "4.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -38,7 +38,7 @@ android {
             isEnable = true
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = false
+            isUniversalApk = project.hasProperty("universalApk")
         }
     }
 

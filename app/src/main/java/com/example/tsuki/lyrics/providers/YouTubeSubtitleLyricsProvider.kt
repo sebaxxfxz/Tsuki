@@ -120,7 +120,7 @@ object YouTubeSubtitleLyricsProvider : LyricsProvider {
         }
     }
 
-    private fun convertVttOrSrtToLrc(raw: String): String {
+    internal fun convertVttOrSrtToLrc(raw: String): String {
         val lines = raw.lines()
         val lrcBuilder = StringBuilder()
         val timeRegex = Regex("""(\d{2}:)?(\d{2}):(\d{2})[.,](\d{2,3})""")
@@ -131,16 +131,22 @@ object YouTubeSubtitleLyricsProvider : LyricsProvider {
             if (line.contains("-->")) {
                 val match = timeRegex.find(line)
                 if (match != null) {
-                    val mm = match.groupValues[2].ifEmpty { "00" }
+                    val hh = match.groupValues[1].removeSuffix(":").toIntOrNull() ?: 0
+                    val rawMm = match.groupValues[2].toIntOrNull() ?: 0
+                    val totalMm = (hh * 60 + rawMm).toString().padStart(2, '0')
                     val ss = match.groupValues[3]
                     val xx = match.groupValues[4].take(2).padEnd(2, '0')
-                    val timeTag = "[$mm:$ss.$xx]"
-
+                    val timeTag = "[$totalMm:$ss.$xx]"
 
                     i++
                     val textList = mutableListOf<String>()
-                    while (i < lines.size && lines[i].isNotBlank() && !lines[i].contains("-->") && !lines[i].all { it.isDigit() }) {
-                        val cleaned = lines[i].replace(Regex("<[^>]*>"), "").trim()
+                    while (i < lines.size) {
+                        val trimmedLine = lines[i].trim()
+                        val isSrtSequenceIndex = trimmedLine.all { it.isDigit() } &&
+                            i + 1 < lines.size &&
+                            lines[i + 1].contains("-->")
+                        if (trimmedLine.isEmpty() || trimmedLine.contains("-->") || isSrtSequenceIndex) break
+                        val cleaned = trimmedLine.replace(Regex("<[^>]*>"), "").trim()
                         if (cleaned.isNotEmpty()) textList.add(cleaned)
                         i++
                     }

@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 class ShortsPlayerPool(private val context: Context) {
 
     private val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val progressStore = VideoWatchProgressStore.getInstance(context)
     private val players = Array<ExoPlayer?>(POOL_SIZE) { null }
     private val slotVideoIds = Array<String?>(POOL_SIZE) { null }
@@ -254,16 +255,18 @@ class ShortsPlayerPool(private val context: Context) {
         }
     }
 
+    private fun persistProgressAsync(videoId: String, pos: Long, dur: Long) {
+        if (pos > 0L && dur > 0L) {
+            persistenceScope.launch {
+                runCatching { progressStore.saveProgress(videoId, pos, dur) }
+            }
+        }
+    }
+
     fun saveSlotProgress(slot: Int) {
         val player = players[slot] ?: return
         val videoId = slotVideoIds[slot] ?: return
-        val pos = player.currentPosition
-        val dur = player.duration
-        if (pos > 0L && dur > 0L) {
-            poolScope.launch(Dispatchers.IO) {
-                progressStore.saveProgress(videoId, pos, dur)
-            }
-        }
+        persistProgressAsync(videoId, player.currentPosition, player.duration)
     }
 
     fun saveProgress(index: Int, expectedVideoId: String) {
@@ -277,12 +280,8 @@ class ShortsPlayerPool(private val context: Context) {
         for (i in 0 until POOL_SIZE) {
             val player = players[i] ?: continue
             val videoId = slotVideoIds[i]
-            val pos = player.currentPosition
-            val dur = player.duration
-            if (videoId != null && pos > 0L && dur > 0L) {
-                poolScope.launch(Dispatchers.IO) {
-                    progressStore.saveProgress(videoId, pos, dur)
-                }
+            if (videoId != null) {
+                persistProgressAsync(videoId, player.currentPosition, player.duration)
             }
             player.release()
             players[i] = null

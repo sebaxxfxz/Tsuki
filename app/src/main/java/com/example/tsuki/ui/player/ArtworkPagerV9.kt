@@ -334,17 +334,26 @@ fun UnifiedPlayerArtworkHost(
     var targetBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
     var handoffConsumed by remember { mutableStateOf(false) }
 
+    val awaitingSquareRect = isSquare && squareSlotRect == null && modifier == Modifier
+
     LaunchedEffect(targetBoundsInWindow, isSquare) {
         val target = targetBoundsInWindow
         val source = handoff?.sourceBoundsInWindow
         if (isSquare && !handoffConsumed && !reducedMotion && target != null && source != null && handoff.matches(artworkUrl)) {
             handoffConsumed = true
             handoffSourceBounds = source
-            handoffAnim.snapTo(0f)
-            handoffAnim.animateTo(1f, M3MotionTokens.CoverReleaseSpring)
-            handoffSourceBounds = null
+            try {
+                handoffAnim.snapTo(0f)
+                handoffAnim.animateTo(1f, M3MotionTokens.CoverReleaseSpring)
+            } finally {
+                handoffSourceBounds = null
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    handoffAnim.snapTo(1f)
+                }
+            }
         } else if (target != null) {
             handoffConsumed = true
+            handoffSourceBounds = null
         }
     }
 
@@ -415,11 +424,13 @@ fun UnifiedPlayerArtworkHost(
         isImmersive -> modifier
             .fillMaxWidth()
             .fillMaxHeight(immersiveHeroFraction)
-        squareSlotRect != null -> modifier.layout { measurable, _ ->
+        squareSlotRect != null -> modifier.layout { measurable, constraints ->
             val w = squareSlotRect.width.roundToInt().coerceAtLeast(1)
             val h = squareSlotRect.height.roundToInt().coerceAtLeast(1)
             val placeable = measurable.measure(Constraints.fixed(w, h))
-            layout(w, h) {
+            val layoutW = if (constraints.hasBoundedWidth) constraints.maxWidth else w
+            val layoutH = if (constraints.hasBoundedHeight) constraints.maxHeight else h
+            layout(layoutW, layoutH) {
                 placeable.placeRelative(
                     squareSlotRect.left.roundToInt(),
                     squareSlotRect.top.roundToInt()
@@ -431,7 +442,6 @@ fun UnifiedPlayerArtworkHost(
             .aspectRatio(1f, matchHeightConstraintsFirst = true)
     }
 
-    val awaitingSquareRect = isSquare && squareSlotRect == null && modifier == Modifier
     val containerAlpha = if (awaitingSquareRect) 0f else tabAlpha
 
     Box(
@@ -441,7 +451,7 @@ fun UnifiedPlayerArtworkHost(
                 if (w > 1f) swipeState.containerWidthPx = w
             }
             .onGloballyPositioned { coords ->
-                if (isSquare && targetBoundsInWindow == null) {
+                if (isSquare && !awaitingSquareRect && targetBoundsInWindow == null) {
                     val b = coords.boundsInWindow()
                     if (b.width > 1f && b.height > 1f) {
                         targetBoundsInWindow = b

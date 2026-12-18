@@ -75,26 +75,47 @@ object Shazam {
     fun cancelPendingRequests() { queue.clear() }
     fun cleanup() { cancelPendingRequests(); clearCache(); http.close() }
 
-    private suspend fun enqueue(sig: String, dur: Long): Result<RecognitionResult> = gate.withLock {
-        if (queue.size >= MaxQueue) return Result.failure(Exception("Request queue is full. Please wait."))
-        val id = seqId++
-        val req = JobReq(id, sig, dur)
-        queue.offer(req)
-        if (!draining) { draining = true; drain() }
+    private suspend fun enqueue(sig: String, dur: Long): Result<RecognitionResult> {
+        val req = gate.withLock {
+            if (queue.size >= MaxQueue) return Result.failure(Exception("Request queue is full. Please wait."))
+            val id = seqId++
+            val item = JobReq(id, sig, dur)
+            queue.offer(item)
+            if (!draining) {
+                draining = true
+                bgScope.launch { drain() }
+            }
+            item
+        }
         return req.await()
     }
 
     private suspend fun drain() {
-        while (true) {
-            val req = queue.poll() ?: break
-            while (active.get() >= MaxConc) delay(100)
-            active.incrementAndGet()
-            bgScope.launch {
-                try { req.done(execute(req.signature, req.sampleDurationMs)) } catch (e: Exception) { req.done(Result.failure(e)) } finally { active.decrementAndGet() }
+        try {
+            while (true) {
+                val req = queue.poll() ?: break
+                while (active.get() >= MaxConc) delay(100)
+                active.incrementAndGet()
+                bgScope.launch {
+                    try {
+                        req.done(execute(req.signature, req.sampleDurationMs))
+                    } catch (e: Exception) {
+                        req.done(Result.failure(e))
+                    } finally {
+                        active.decrementAndGet()
+                    }
+                }
+                throttle()
             }
-            throttle()
+        } finally {
+            gate.withLock {
+                draining = false
+                if (queue.isNotEmpty()) {
+                    draining = true
+                    bgScope.launch { drain() }
+                }
+            }
         }
-        draining = false
     }
 
     private suspend fun execute(sig: String, dur: Long): Result<RecognitionResult> {

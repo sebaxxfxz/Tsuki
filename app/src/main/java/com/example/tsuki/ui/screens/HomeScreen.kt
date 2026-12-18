@@ -491,8 +491,12 @@ fun HomeScreen(
                                             playCount = entry.playCount,
                                             onResumeClick = {
                                                 viewModel.onTrackClicked(track)
-                                                playerController?.playQueue(listOf(track), 0, playAsVideo = true)
-                                                playerController?.seekTo(entry.watchDurationMs)
+                                                playerController?.playQueue(
+                                                    listOf(track),
+                                                    0,
+                                                    playAsVideo = true,
+                                                    resumePositionMs = entry.watchDurationMs.takeIf { it > 0L } ?: -1L
+                                                )
                                                 onExpandPlayer()
                                             }
                                         )

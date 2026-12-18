@@ -67,6 +67,7 @@ class CrossfadeController(private val context: Context) {
 
     private var job: Job? = null
     private var secondary: ExoPlayer? = null
+    private var secondaryListener: Player.Listener? = null
     @Volatile var isActive: Boolean = false
         private set
     @Volatile var startedAtUptimeMs: Long = 0L
@@ -118,7 +119,7 @@ class CrossfadeController(private val context: Context) {
         }
     }
 
-    fun abortHard(reason: String) {
+    fun abortHard(reason: String, notifyPrimaryEnded: Boolean = true) {
         job?.cancel()
         job = null
         isActive = false
@@ -133,7 +134,7 @@ class CrossfadeController(private val context: Context) {
                     c?.playbackState == Player.STATE_ENDED
                 }.getOrDefault(false)
                 cleanupSecondary()
-                if (ended) h.onCrossfadeAborted(primaryEnded = true)
+                if (ended && notifyPrimaryEnded) h.onCrossfadeAborted(primaryEnded = true)
             }
         }
         Log.d(TAG, "abortHard: $reason")
@@ -280,7 +281,14 @@ class CrossfadeController(private val context: Context) {
             var swapped = false
             try {
                 swapped = withContext(Dispatchers.Main) {
-                    host.onCrossfadeHandoff(secondaryPlayer, next)
+                    secondaryListener?.let { secondaryPlayer.removeListener(it) }
+                    val didSwap = host.onCrossfadeHandoff(secondaryPlayer, next)
+                    if (didSwap) {
+                        secondaryListener = null
+                    } else {
+                        secondaryListener?.let { secondaryPlayer.addListener(it) }
+                    }
+                    didSwap
                 }
                 if (swapped) {
                     secondary = null
@@ -432,9 +440,12 @@ class CrossfadeController(private val context: Context) {
     private fun cleanupSecondary() {
         val player = secondary ?: return
         secondary = null
+        val listener = secondaryListener
+        secondaryListener = null
         AudioEqualizerHelper.releaseSecondaryAudioEffects()
         mainHandler.post {
             runCatching {
+                listener?.let { player.removeListener(it) }
                 player.stop()
                 player.release()
             }
@@ -485,7 +496,7 @@ class CrossfadeController(private val context: Context) {
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
+            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(5000)
             .setSeekForwardIncrementMs(5000)
@@ -497,7 +508,7 @@ class CrossfadeController(private val context: Context) {
         if (primary != null) {
             player.playbackParameters = primary.playbackParameters
         }
-        player.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 if (isActive) cancel("secondary player error: ${error.errorCodeName}")
             }
@@ -505,7 +516,9 @@ class CrossfadeController(private val context: Context) {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 AudioEqualizerHelper.initSecondaryAudioEffects(audioSessionId)
             }
-        })
+        }
+        secondaryListener = listener
+        player.addListener(listener)
         val metadataBuilder = androidx.media3.common.MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artist)

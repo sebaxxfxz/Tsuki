@@ -1073,9 +1073,9 @@ fun MusicScreen(
     selectedAlbum?.let { album ->
         val clearAlbum = { selectedAlbum = null }
         val onAlbumInvalid: () -> Unit = {
+            clearAlbum()
             scope.launch {
                 detailSnack.showSnackbar(context.getString(R.string.common_error))
-                clearAlbum()
             }
         }
         AlbumDetailScreen(
@@ -1134,9 +1134,9 @@ fun MusicScreen(
     selectedArtistId?.let { artistId ->
         val clearDetail = { selectedArtistId = null }
         val onBrowseInvalid: () -> Unit = {
+            clearDetail()
             scope.launch {
                 detailSnack.showSnackbar(context.getString(R.string.common_error))
-                clearDetail()
             }
         }
         ArtistDetailScreen(
@@ -1163,43 +1163,6 @@ fun MusicScreen(
                 selectedArtistChannelSubs = subs
                 selectedArtistChannelAvatar = avatar
             }
-        )
-        playlistTrackTarget?.let { track ->
-            AddToPlaylistSheet(
-                track = track,
-                onDismiss = { playlistTrackTarget = null },
-                onTag = {
-                    tagTrackTarget = playlistTrackTarget
-                    playlistTrackTarget = null
-                }
-            )
-        }
-        tagTrackTarget?.let { track ->
-            TagSongSheet(track = track, onDismiss = { tagTrackTarget = null })
-        }
-        return
-    }
-
-    selectedAlbum?.let { album ->
-        val clearAlbum = { selectedAlbum = null }
-        val onAlbumInvalid: () -> Unit = {
-            scope.launch {
-                detailSnack.showSnackbar(context.getString(R.string.common_error))
-                clearAlbum()
-            }
-        }
-        AlbumDetailScreen(
-            browseId = album.browseId,
-            initial = album,
-            cookie = cookie,
-            visitorData = visitorData,
-            dataSyncId = dataSyncId,
-            playerController = playerController,
-            isOnline = isOnline,
-            onExpandPlayer = onExpandPlayer,
-            onBack = clearAlbum,
-            onTrackMore = { playlistTrackTarget = it },
-            onInvalid = onAlbumInvalid
         )
         playlistTrackTarget?.let { track ->
             AddToPlaylistSheet(
@@ -1271,43 +1234,6 @@ fun MusicScreen(
                     .padding(bottom = 120.dp)
             )
         }
-        playlistTrackTarget?.let { track ->
-            AddToPlaylistSheet(
-                track = track,
-                onDismiss = { playlistTrackTarget = null },
-                onTag = {
-                    tagTrackTarget = playlistTrackTarget
-                    playlistTrackTarget = null
-                }
-            )
-        }
-        tagTrackTarget?.let { track ->
-            TagSongSheet(track = track, onDismiss = { tagTrackTarget = null })
-        }
-        return
-    }
-
-    selectedAlbum?.let { album ->
-        val clearAlbum = { selectedAlbum = null }
-        val onAlbumInvalid: () -> Unit = {
-            scope.launch {
-                detailSnack.showSnackbar(context.getString(R.string.common_error))
-                clearAlbum()
-            }
-        }
-        AlbumDetailScreen(
-            browseId = album.browseId,
-            initial = album,
-            cookie = cookie,
-            visitorData = visitorData,
-            dataSyncId = dataSyncId,
-            playerController = playerController,
-            isOnline = isOnline,
-            onExpandPlayer = onExpandPlayer,
-            onBack = clearAlbum,
-            onTrackMore = { playlistTrackTarget = it },
-            onInvalid = onAlbumInvalid
-        )
         playlistTrackTarget?.let { track ->
             AddToPlaylistSheet(
                 track = track,
@@ -2038,6 +1964,12 @@ fun MusicScreen(
             }
         }
     }
+        SnackbarHost(
+            hostState = detailSnack,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 120.dp)
+        )
     }
     }
 

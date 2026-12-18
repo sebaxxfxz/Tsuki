@@ -176,12 +176,10 @@ class SpotifyAuthManager(context: Context) {
                 val cleanDc = spDc.trim()
                 val cleanKey = spKey.trim()
                 require(cleanDc.isNotBlank()) { "Cookie sp_dc vacía" }
+                val token = fetchInternalToken(cleanDc, cleanKey)
                 dataStore.edit { prefs ->
                     prefs[KEY_SP_DC] = cleanDc
                     prefs[KEY_SP_KEY] = cleanKey
-                }
-                val token = fetchInternalToken(cleanDc, cleanKey)
-                dataStore.edit { prefs ->
                     prefs[KEY_ACCESS_TOKEN] = token.accessToken
                     prefs[KEY_EXPIRES_AT_MS] = token.accessTokenExpirationTimestampMs
                 }

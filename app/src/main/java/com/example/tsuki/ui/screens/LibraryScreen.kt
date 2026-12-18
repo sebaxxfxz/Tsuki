@@ -220,12 +220,13 @@ fun LibraryScreen(
         }
     }
 
-    LaunchedEffect(isLoggedIn, cookie, visitorData, dataSyncId, syncLikedEnabled) {
+    LaunchedEffect(isLoggedIn, cookie, visitorData, dataSyncId, syncLikedEnabled, favVersion) {
         if (syncLikedEnabled && isLoggedIn && !cookie.isNullOrBlank()) {
             isLoadingLiked = true
             val ck = cookie ?: ""
             val fetched = withContext(Dispatchers.IO) {
-                try { TSukiInnerTubeClient.getInstance().fetchLikedMusicTracks(ck, visitorData, dataSyncId) } catch (_: Exception) { emptyList() }
+                val remote = try { TSukiInnerTubeClient.getInstance().fetchLikedMusicTracks(ck, visitorData, dataSyncId) } catch (_: Exception) { emptyList() }
+                if (remote.isNotEmpty()) remote else favManager.getFavoriteTracks()
             }
             likedTracks = fetched
             isLoadingLiked = false
