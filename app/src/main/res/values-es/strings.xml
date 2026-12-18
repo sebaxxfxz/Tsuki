@@ -356,8 +356,8 @@
     <string name="set_hub_sub_library">YouTube Music, sincronización, carpetas y región</string>
     <string name="set_hub_sub_integrations">Spotify, Discord Rich Presence</string>
     <string name="set_hub_sub_storage">Tamaño de caché, borrar historial, respaldo y restauración</string>
-    <string name="set_hub_sub_tools">TSuki Together, estadísticas, personalización</string>
-    <string name="set_hub_sub_advanced">TSuki Together y estadísticas</string>
+    <string name="set_hub_sub_tools">Estadísticas, personalización</string>
+    <string name="set_hub_sub_advanced">Estadísticas</string>
     <string name="set_subgroup_audio_stream">Audio y Transmisión</string>
     <string name="set_subgroup_video">Video</string>
     <string name="set_video_resolution_title">Resolución de video</string>

@@ -603,7 +603,8 @@ fun VideoPlayerScreen(
                                     lastSeekDirection = 1
                                     lastSeekTimeMs = now
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val newPos = minOf(duration, currentPosition + 10000L)
+                                    val targetPos = currentPosition + 10000L
+                                    val newPos = if (duration > 0L) minOf(duration, targetPos) else targetPos
                                     playerController.mediaController?.seekTo(newPos)
                                     seekOverlayText = ">> ${accumulatedSeekSeconds}s"
                                 } else {
@@ -905,7 +906,8 @@ fun VideoPlayerScreen(
 
                                 IconButton(
                                     onClick = {
-                                        val newPos = (currentPosition + 10000L).coerceAtMost(duration)
+                                        val targetPos = currentPosition + 10000L
+                                        val newPos = if (duration > 0L) targetPos.coerceAtMost(duration) else targetPos
                                         playerController.mediaController?.seekTo(newPos)
                                     },
                                     modifier = Modifier

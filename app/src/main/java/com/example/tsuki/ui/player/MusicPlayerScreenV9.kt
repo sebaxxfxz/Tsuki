@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,11 +28,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -488,6 +495,7 @@ fun MusicPlayerScreenV9(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isLandscape = maxWidth > maxHeight
         val useTwoPane = isExpandedWidth || isLandscape
+        val isCompactHeightLandscape = useTwoPane && maxHeight < 500.dp
         val isAodActive = showAodMode || nowPlayingStyle == NowPlayingStyle.AOD
         val artworkPresentation = resolvePlayerArtworkPresentation(
             nowPlayingStyle = nowPlayingStyle,
@@ -528,7 +536,7 @@ fun MusicPlayerScreenV9(
         }
 
         if (!isAodActive) {
-        var rootOriginInWindow by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+        var rootCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
         var squareSlotRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         var canvasActive by remember { mutableStateOf(false) }
         val heroHeightFraction = if (effectiveAnimatedArtwork) {
@@ -542,7 +550,7 @@ fun MusicPlayerScreenV9(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
-                    rootOriginInWindow = coords.positionInWindow()
+                    rootCoords = coords
                 }
         ) {
             PlayerBackgroundV9(
@@ -586,7 +594,14 @@ fun MusicPlayerScreenV9(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .then(
+                        if (isCompactHeightLandscape) {
+                            Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 6.dp)
+                        } else {
+                            Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp)
+                        }
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
@@ -597,7 +612,8 @@ fun MusicPlayerScreenV9(
                     audioOutputDevice = audioOutputDevice,
                     onOutputDeviceClick = { showAudioOutputSheet = true },
                     onDismiss = onDismiss,
-                    onTrackMenu = { showTrackMenu = true }
+                    onTrackMenu = { showTrackMenu = true },
+                    compact = isCompactHeightLandscape
                 )
 
                 val toggleInlineStage: (Int) -> Unit = { targetTab ->
@@ -626,11 +642,16 @@ fun MusicPlayerScreenV9(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            .padding(vertical = if (isCompactHeightLandscape) 4.dp else 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompactHeightLandscape) 24.dp else 28.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .weight(if (isCompactHeightLandscape) 0.44f else 1f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
                             val seekPrefs = remember { com.example.tsuki.data.local.PlayerPreferences(context) }
                             val seekExtra by seekPrefs.seekExtraSeconds.collectAsStateWithLifecycle(initialValue = false)
                             UnifiedPlayerArtworkHost(
@@ -652,7 +673,11 @@ fun MusicPlayerScreenV9(
                                 swipeState = artworkSwipeState,
                                 silkState = silkArtworkState,
                                 crossfadeVisualState = crossfadeVisualState,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = if (isCompactHeightLandscape) {
+                                    Modifier.fillMaxHeight().padding(vertical = 4.dp)
+                                } else {
+                                    Modifier.fillMaxWidth()
+                                }
                             )
                             AnimatedContent(
                                 targetState = selectedTab,
@@ -664,8 +689,11 @@ fun MusicPlayerScreenV9(
                             ) { tab ->
                                 when (tab) {
                                     0 -> Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
+                                        modifier = (if (isCompactHeightLandscape) {
+                                            Modifier.fillMaxHeight().padding(vertical = 4.dp)
+                                        } else {
+                                            Modifier.fillMaxWidth()
+                                        })
                                             .aspectRatio(1f, matchHeightConstraintsFirst = true)
                                             .playerArtworkGestures(
                                                 swipeState = artworkSwipeState,
@@ -703,9 +731,26 @@ fun MusicPlayerScreenV9(
                                 }
                             }
                         }
+                        val rightPaneSpacing = when {
+                            !isCompactHeightLandscape -> 14.dp
+                            playerCustom.showVolumeSlider -> 6.dp
+                            else -> 10.dp
+                        }
+                        val twoPaneControlsHeight = when {
+                            isCompactHeightLandscape && playerCustom.showVolumeSlider -> 46.dp
+                            isCompactHeightLandscape -> 56.dp
+                            playerCustom.showVolumeSlider -> 68.dp
+                            else -> 76.dp
+                        }
                         Column(
-                            modifier = Modifier.weight(0.95f),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier
+                                .weight(if (isCompactHeightLandscape) 0.56f else 0.95f)
+                                .fillMaxHeight()
+                                .then(
+                                    if (isCompactHeightLandscape) Modifier.verticalScroll(rememberScrollState())
+                                    else Modifier
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(rightPaneSpacing, Alignment.CenterVertically),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             PlayerTopActionsV9(
@@ -716,7 +761,8 @@ fun MusicPlayerScreenV9(
                                 onToggleFavorite = toggleFavorite,
                                 onAddToPlaylist = { showAddToPlaylist = true },
                                 alignment = playerCustom.titleAlignment,
-                                controlsStyle = playerCustom.controlsStyle
+                                controlsStyle = playerCustom.controlsStyle,
+                                compact = isCompactHeightLandscape
                             )
                             LivePlayerSliderV9(
                                 playerController = playerController,
@@ -743,14 +789,17 @@ fun MusicPlayerScreenV9(
                                 onPrevious = { playerController.playPrevious() },
                                 onPlayPause = { playerController.togglePlayPause() },
                                 onNext = { playerController.playNext() },
-                                height = if (playerCustom.showVolumeSlider) 68.dp else 76.dp,
+                                height = twoPaneControlsHeight,
                                 colorPlayPause = accentColor,
                                 controlsStyle = playerCustom.controlsStyle
                             )
                             if (playerCustom.showVolumeSlider) {
-                                PlayerVolumeSliderV9(accentColor = accentColor)
+                                PlayerVolumeSliderV9(
+                                    accentColor = accentColor,
+                                    compact = isCompactHeightLandscape
+                                )
                             }
-                            if (playerCustom.bottomLayout == PlayerBottomLayout.COMPACT_ONE_ROW) {
+                            if (isCompactHeightLandscape || playerCustom.bottomLayout == PlayerBottomLayout.COMPACT_ONE_ROW) {
                                 V9CompactBottomBar(
                                     selectedTab = selectedTab,
                                     shuffleEnabled = shuffleEnabled,
@@ -763,7 +812,8 @@ fun MusicPlayerScreenV9(
                                     onToggleLyrics = { toggleInlineStage(1) },
                                     onShuffle = { playerController.toggleShuffle() },
                                     onRepeat = { playerController.toggleRepeat() },
-                                    onSound = { showSoundSheet = true }
+                                    onSound = { showSoundSheet = true },
+                                    compact = isCompactHeightLandscape
                                 )
                             } else {
                                 V9FullTwoRowBottomBar(
@@ -840,8 +890,9 @@ fun MusicPlayerScreenV9(
                                             .aspectRatio(1f, matchHeightConstraintsFirst = true)
                                             .onGloballyPositioned { coords ->
                                                 val sz = coords.size
-                                                if (sz.width > 1 && sz.height > 1) {
-                                                    val pos = coords.positionInWindow() - rootOriginInWindow
+                                                val root = rootCoords
+                                                if (sz.width > 1 && sz.height > 1 && root != null && root.isAttached) {
+                                                    val pos = root.localPositionOf(coords, androidx.compose.ui.geometry.Offset.Zero)
                                                     squareSlotRect = androidx.compose.ui.geometry.Rect(
                                                         offset = pos,
                                                         size = androidx.compose.ui.geometry.Size(
@@ -1279,6 +1330,7 @@ private fun TopBarV9(
     onOutputDeviceClick: () -> Unit,
     onDismiss: () -> Unit,
     onTrackMenu: () -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -1307,10 +1359,16 @@ private fun TopBarV9(
         else -> stringResource(R.string.player_now_playing)
     }
 
+    val barHeight = if (compact) 36.dp else 44.dp
+    val btnSize = if (compact) 36.dp else 42.dp
+    val dismissIconSize = if (compact) 20.dp else 24.dp
+    val menuIconSize = if (compact) 20.dp else 22.dp
+    val pillVertPad = if (compact) 5.dp else 7.dp
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(barHeight)
     ) {
         Surface(
             shape = chrome.compactShape,
@@ -1318,7 +1376,7 @@ private fun TopBarV9(
             border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .size(42.dp)
+                .size(btnSize)
                 .clip(chrome.compactShape)
                 .graphicsLayer {
                     scaleX = dismissScale
@@ -1342,7 +1400,7 @@ private fun TopBarV9(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.common_close),
                     tint = chrome.content,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(dismissIconSize)
                 )
             }
         }
@@ -1360,7 +1418,7 @@ private fun TopBarV9(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = pillVertPad)
                 ) {
                     Icon(
                         imageVector = audioOutputDevice.kind.icon(),
@@ -1399,7 +1457,7 @@ private fun TopBarV9(
             border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .size(42.dp)
+                .size(btnSize)
                 .clip(chrome.compactShape)
                 .graphicsLayer {
                     scaleX = menuScale
@@ -1423,7 +1481,7 @@ private fun TopBarV9(
                     imageVector = Icons.Rounded.MoreHoriz,
                     contentDescription = stringResource(R.string.common_more_options),
                     tint = chrome.content,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(menuIconSize)
                 )
             }
         }
@@ -1787,7 +1845,8 @@ private fun V9CompactBottomBar(
     onToggleLyrics: () -> Unit,
     onShuffle: () -> Unit,
     onRepeat: () -> Unit,
-    onSound: () -> Unit
+    onSound: () -> Unit,
+    compact: Boolean = false
 ) {
     val queueChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 2)
     val lyricsChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 1)
@@ -1796,7 +1855,12 @@ private fun V9CompactBottomBar(
     val repeatActive = repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF
     val repeatChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = repeatActive)
 
-    val sideWidth = if (controlsStyle == PlayerControlsStyle.CIRCULAR) 44.dp else 56.dp
+    val barHeight = if (compact) 38.dp else 44.dp
+    val sideWidth = if (controlsStyle == PlayerControlsStyle.CIRCULAR) barHeight else if (compact) 48.dp else 56.dp
+    val iconSize = if (compact) 19.dp else 20.dp
+    val queueIconSize = if (compact) 19.dp else 21.dp
+    val innerWidth = if (compact) 40.dp else 46.dp
+    val innerHeight = if (compact) 30.dp else 36.dp
 
     Row(
         modifier = Modifier
@@ -1811,13 +1875,13 @@ private fun V9CompactBottomBar(
             active = selectedTab == 2,
             wide = controlsStyle != PlayerControlsStyle.CIRCULAR,
             onClick = onToggleQueue,
-            modifier = Modifier.size(width = sideWidth, height = 44.dp)
+            modifier = Modifier.size(width = sideWidth, height = barHeight)
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
                 contentDescription = stringResource(R.string.common_queue),
                 tint = queueChrome.content,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier.size(queueIconSize)
             )
         }
 
@@ -1832,13 +1896,13 @@ private fun V9CompactBottomBar(
                         accentColor = accentColor,
                         active = sleepActive,
                         onClick = onSound,
-                        modifier = Modifier.size(44.dp)
+                        modifier = Modifier.size(barHeight)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
                             contentDescription = stringResource(R.string.player_sound),
                             tint = soundChrome.content,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(iconSize)
                         )
                     }
                 }
@@ -1847,13 +1911,13 @@ private fun V9CompactBottomBar(
                     accentColor = accentColor,
                     active = shuffleEnabled,
                     onClick = onShuffle,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(barHeight)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Shuffle,
                         contentDescription = stringResource(R.string.common_shuffle),
                         tint = shuffleChrome.content,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(iconSize)
                     )
                 }
                 PlayerStyledActionButton(
@@ -1861,13 +1925,13 @@ private fun V9CompactBottomBar(
                     accentColor = accentColor,
                     active = repeatActive,
                     onClick = onRepeat,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(barHeight)
                 ) {
                     Icon(
                         imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                         contentDescription = stringResource(R.string.player_repeat),
                         tint = repeatChrome.content,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(iconSize)
                     )
                 }
             }
@@ -1878,7 +1942,7 @@ private fun V9CompactBottomBar(
                 shape = dockChrome.wideShape,
                 color = dockChrome.container,
                 border = dockChrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
-                modifier = Modifier.height(44.dp)
+                modifier = Modifier.height(barHeight)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -1888,7 +1952,7 @@ private fun V9CompactBottomBar(
                     if (showSoundButton) {
                         Box(
                             modifier = Modifier
-                                .size(width = 46.dp, height = 36.dp)
+                                .size(width = innerWidth, height = innerHeight)
                                 .clip(innerShape)
                                 .then(if (sleepActive) Modifier.background(soundChrome.container) else Modifier)
                                 .clickable(onClick = onSound),
@@ -1898,13 +1962,13 @@ private fun V9CompactBottomBar(
                                 imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = stringResource(R.string.player_sound),
                                 tint = soundChrome.content,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(iconSize)
                             )
                         }
                     }
                     Box(
                         modifier = Modifier
-                            .size(width = 46.dp, height = 36.dp)
+                            .size(width = innerWidth, height = innerHeight)
                             .clip(innerShape)
                             .then(if (shuffleEnabled) Modifier.background(shuffleChrome.container) else Modifier)
                             .clickable(onClick = onShuffle),
@@ -1914,12 +1978,12 @@ private fun V9CompactBottomBar(
                             imageVector = Icons.Rounded.Shuffle,
                             contentDescription = stringResource(R.string.common_shuffle),
                             tint = shuffleChrome.content,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(iconSize)
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(width = 46.dp, height = 36.dp)
+                            .size(width = innerWidth, height = innerHeight)
                             .clip(innerShape)
                             .then(if (repeatActive) Modifier.background(repeatChrome.container) else Modifier)
                             .clickable(onClick = onRepeat),
@@ -1929,7 +1993,7 @@ private fun V9CompactBottomBar(
                             imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                             contentDescription = stringResource(R.string.player_repeat),
                             tint = repeatChrome.content,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(iconSize)
                         )
                     }
                 }
@@ -1942,13 +2006,13 @@ private fun V9CompactBottomBar(
             active = selectedTab == 1,
             wide = controlsStyle != PlayerControlsStyle.CIRCULAR,
             onClick = onToggleLyrics,
-            modifier = Modifier.size(width = sideWidth, height = 44.dp)
+            modifier = Modifier.size(width = sideWidth, height = barHeight)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Lyrics,
                 contentDescription = stringResource(R.string.player_lyrics_label),
                 tint = lyricsChrome.content,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(iconSize)
             )
         }
     }

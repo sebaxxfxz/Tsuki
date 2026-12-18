@@ -118,6 +118,11 @@ class TSukiPlaybackService : MediaLibraryService() {
         private set
     @Volatile private var currentPreferredAudioPref: AudioOutputPreference? = null
     private var routeDeviceCallback: AudioDeviceCallback? = null
+    @Volatile private var isTransitioningTrack: Boolean = false
+    private val transitionLock = Any()
+    private var transitionWakeLock: android.os.PowerManager.WakeLock? = null
+    private var transitionWifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private val transitionTimeoutRunnable = Runnable { endTrackTransition() }
 
     fun applyAudioOutputPreference(preference: AudioOutputPreference?, persist: Boolean): Boolean {
         val prefs = com.example.tsuki.data.local.PlayerPreferences(this)
@@ -152,7 +157,70 @@ class TSukiPlaybackService : MediaLibraryService() {
         return true
     }
 
+    fun beginTrackTransition(timeoutMs: Long = BackgroundTransitionPolicy.TRANSITION_WAKELOCK_TIMEOUT_MS) {
+        val clampedTimeout = timeoutMs.coerceIn(5_000L, 45_000L)
+        isTransitioningTrack = true
+        serviceMainHandler.removeCallbacks(transitionTimeoutRunnable)
+        serviceMainHandler.postDelayed(transitionTimeoutRunnable, clampedTimeout)
+        synchronized(transitionLock) {
+            runCatching {
+                val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                if (pm != null) {
+                    val wl = transitionWakeLock ?: pm.newWakeLock(
+                        android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                        "tsuki:track_transition"
+                    ).apply {
+                        setReferenceCounted(false)
+                        transitionWakeLock = this
+                    }
+                    wl.acquire(clampedTimeout)
+                }
+            }
+            runCatching {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                if (wm != null) {
+                    val wifiLock = transitionWifiLock ?: wm.createWifiLock(
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                        },
+                        "tsuki:track_transition_wifi"
+                    ).apply {
+                        setReferenceCounted(false)
+                        transitionWifiLock = this
+                    }
+                    if (!wifiLock.isHeld) {
+                        wifiLock.acquire()
+                    }
+                }
+            }
+        }
+        serviceMainHandler.post { repromoteForeground() }
+    }
+
+    fun endTrackTransition() {
+        isTransitioningTrack = false
+        serviceMainHandler.removeCallbacks(transitionTimeoutRunnable)
+        synchronized(transitionLock) {
+            runCatching {
+                val wl = transitionWakeLock
+                if (wl != null && wl.isHeld) {
+                    wl.release()
+                }
+            }
+            runCatching {
+                val wifiLock = transitionWifiLock
+                if (wifiLock != null && wifiLock.isHeld) {
+                    wifiLock.release()
+                }
+            }
+        }
+    }
+
     fun onUserManualPause() {
+        endTrackTransition()
         audioOutputObserver?.coordinator?.onUserManualPause()
     }
 
@@ -160,12 +228,22 @@ class TSukiPlaybackService : MediaLibraryService() {
         audioOutputObserver?.coordinator?.onUserManualPlay()
     }
 
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        super.onUpdateNotification(
+            session,
+            BackgroundTransitionPolicy.shouldKeepForegroundOnNotificationUpdate(
+                startInForegroundRequired = startInForegroundRequired,
+                isTransitioningTrack = isTransitioningTrack
+            )
+        )
+    }
+
     private fun repromoteForeground() {
         val notification = lastMediaNotification ?: return
         if (!::player.isInitialized) return
         try {
             if (player.mediaItemCount == 0) return
-            if (!(player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING))) return
+            if (!(isTransitioningTrack || player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING))) return
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 startForeground(1001, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else {
@@ -190,7 +268,7 @@ class TSukiPlaybackService : MediaLibraryService() {
         }
         val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
             .setAudioOffloadMode(mode)
-            .setIsGaplessSupportRequired(false)
+            .setIsGaplessSupportRequired(true)
             .setIsSpeedChangeSupportRequired(false)
             .build()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -255,7 +333,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             .setMediaSourceFactory(mergedMediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(5000)
             .setSeekForwardIncrementMs(5000)
@@ -285,11 +363,24 @@ class TSukiPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) serviceMainHandler.post { repromoteForeground() }
+                if (isPlaying) {
+                    endTrackTransition()
+                    serviceMainHandler.post { repromoteForeground() }
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_BUFFERING) serviceMainHandler.post { repromoteForeground() }
+                if (playbackState == Player.STATE_ENDED) {
+                    val hasNext = delegatingForwardingPlayer?.hasNextMediaItem() == true
+                    val stopAtEnd = PlayerController.peekInstance()?.isSleepAtSongEnd() == true
+                    if (hasNext && !stopAtEnd) {
+                        beginTrackTransition()
+                    }
+                } else if (playbackState == Player.STATE_BUFFERING) {
+                    serviceMainHandler.post { repromoteForeground() }
+                } else if (playbackState == Player.STATE_READY && !player.playWhenReady) {
+                    endTrackTransition()
+                }
             }
         }
         activePlayerListener = listener
@@ -624,6 +715,7 @@ class TSukiPlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        endTrackTransition()
         if (::player.isInitialized) {
             player.pause()
             player.stop()
@@ -681,6 +773,7 @@ class TSukiPlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        endTrackTransition()
         if (instance === this) {
             instance = null
         }

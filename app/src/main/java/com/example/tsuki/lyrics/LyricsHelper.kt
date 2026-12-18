@@ -162,21 +162,17 @@ class LyricsHelper private constructor(private val context: Context) {
         preferredProvider: String?,
         cacheKey: String
     ): String {
-        if (!forceRefresh) {
-            val cachedDb = db.getCachedLyrics(videoId)
-            if (cachedDb != null && LyricsUtils.hasMeaningfulLyricsContent(cachedDb.raw)) {
-                val isUserEdited = cachedDb.source.equals("USER", ignoreCase = true)
-                val isPreferredMatch = isUserEdited ||
-                    preferredProvider.isNullOrBlank() ||
-                    preferredProvider.equals("Auto", ignoreCase = true) ||
-                    cachedDb.source.equals(preferredProvider, ignoreCase = true)
-                if (isPreferredMatch) {
-                    if (!isUserEdited && !LyricsUtils.hasWordSyncedLyrics(cachedDb.raw)) {
-                        scheduleWordSyncedUpgrade(videoId, title, artist, durationSeconds, preferredProvider)
-                    }
-                    return cachedDb.raw
+        val cachedDb = if (!forceRefresh) db.getCachedLyrics(videoId) else null
+        if (cachedDb != null && LyricsUtils.hasMeaningfulLyricsContent(cachedDb.raw)) {
+            val isUserEdited = cachedDb.source.equals("USER", ignoreCase = true)
+            val isPreferredMatch = isUserEdited ||
+                preferredProvider.isNullOrBlank() ||
+                preferredProvider.equals("Auto", ignoreCase = true) ||
+                cachedDb.source.equals(preferredProvider, ignoreCase = true)
+            if (isPreferredMatch) {
+                if (!isUserEdited && !LyricsUtils.hasWordSyncedLyrics(cachedDb.raw)) {
+                    scheduleWordSyncedUpgrade(videoId, title, artist, durationSeconds, preferredProvider)
                 }
-                scheduleWordSyncedUpgrade(videoId, title, artist, durationSeconds, preferredProvider)
                 return cachedDb.raw
             }
         }
@@ -186,6 +182,10 @@ class LyricsHelper private constructor(private val context: Context) {
         if (result != null && LyricsUtils.hasMeaningfulLyricsContent(result.lyrics)) {
             db.saveLyrics(videoId, title, artist, result.lyrics, providers.getOrNull(result.index)?.name ?: "Cached")
             return result.lyrics
+        }
+
+        if (cachedDb != null && LyricsUtils.hasMeaningfulLyricsContent(cachedDb.raw)) {
+            return cachedDb.raw
         }
 
         android.util.Log.w("LyricsHelper", "All providers exhausted, no lyrics found")

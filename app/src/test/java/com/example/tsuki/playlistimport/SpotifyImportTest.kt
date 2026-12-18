@@ -107,4 +107,36 @@ class SpotifyImportTest {
         )
         assertTrue("Mismatch song should have score < 0.4, was $scoreMismatch", scoreMismatch < 0.4)
     }
+
+    @Test
+    fun parseSongArrayHandlesNestedTrackArtistAndJsonNull() {
+        val json = """
+            [
+                {
+                    "track": {
+                        "name": "Midnight City",
+                        "artist": { "name": "M83" },
+                        "album": null,
+                        "duration_ms": 243000
+                    }
+                },
+                {
+                    "trackName": null,
+                    "name": "Wait",
+                    "artistName": "M83",
+                    "albumName": null
+                }
+            ]
+        """.trimIndent()
+
+        val result = SpotifyPlaylistParser.parse(json, "Nested")
+        assertEquals(2, result.songs.size)
+        assertEquals("Midnight City", result.songs[0].title)
+        assertEquals(listOf("M83"), result.songs[0].artists)
+        assertEquals(null, result.songs[0].album)
+        assertEquals(243000, result.songs[0].durationMs)
+        assertEquals("Wait", result.songs[1].title)
+        assertEquals(listOf("M83"), result.songs[1].artists)
+        assertEquals(null, result.songs[1].album)
+    }
 }

@@ -412,6 +412,35 @@ class DownloadEngine(private val context: Context) {
         }
     }
 
+    private suspend fun finalizeVideoDownload(
+        track: MediaTrack,
+        videoId: String,
+        targetFile: File,
+        streams: com.example.tsuki.network.StreamResult
+    ): MediaTrack {
+        val resolved = writeMeta(
+            track = track,
+            videoId = videoId,
+            targetFile = targetFile,
+            isVideo = true,
+            fallbackTitle = streams.title,
+            fallbackArtist = streams.uploaderName,
+            fallbackArtworkUrl = streams.thumbnailUrl,
+            fallbackDurationMs = streams.durationMs
+        )
+        downloadedIds[videoId] = true
+        return track.copy(
+            title = resolved.title,
+            artist = resolved.artist,
+            artworkUrl = resolved.artworkUrl,
+            durationMs = resolved.durationMs,
+            isLocal = true,
+            streamUrl = android.net.Uri.fromFile(targetFile).toString(),
+            mediaType = MediaType.STREAM_VIDEO,
+            isVideoItem = true
+        )
+    }
+
     suspend fun downloadVideo(
         track: MediaTrack,
         quality: String = "720p",
@@ -455,47 +484,28 @@ class DownloadEngine(private val context: Context) {
                     isMetered = false
                 )
             } else null
-            val qualityMatch = if (isSaver) {
-                saverOption?.url
+            val matchedOption = if (isSaver) {
+                saverOption
             } else {
-                streams.availableQualities.firstOrNull { it.label.contains(quality, ignoreCase = true) }?.url
+                streams.availableQualities.firstOrNull { it.label.contains(quality, ignoreCase = true) }
             }
-            val progressiveUrl = if (isSaver) {
+            val directProgressiveUrl = if (isSaver) {
                 saverOption?.takeIf { !it.isVideoOnly && it.height in 1..480 }?.url
             } else {
-                streams.progressiveVideoUrl
+                matchedOption?.takeIf { !it.isVideoOnly }?.url
             }
-            val videoUrl = qualityMatch ?: if (isSaver) null else streams.videoUrl
+            val fallbackProgressiveUrl = if (isSaver) null else streams.progressiveVideoUrl
+            val videoUrl = matchedOption?.url ?: if (isSaver) null else streams.videoUrl
             val audioUrl = if (isSaver) {
                 streams.resolveAudioChoiceForPolicy()?.url ?: streams.audioUrl ?: streams.aacAudioUrl
             } else {
                 streams.aacAudioUrl ?: streams.audioUrl
             }
 
-            if (progressiveUrl != null) {
-                val downloaded = downloadToFile(progressiveUrl, targetFile, onProgress)
+            if (directProgressiveUrl != null) {
+                val downloaded = downloadToFile(directProgressiveUrl, targetFile, onProgress)
                 if (downloaded) {
-                    val resolved = writeMeta(
-                        track = track,
-                        videoId = videoId,
-                        targetFile = targetFile,
-                        isVideo = true,
-                        fallbackTitle = streams.title,
-                        fallbackArtist = streams.uploaderName,
-                        fallbackArtworkUrl = streams.thumbnailUrl,
-                        fallbackDurationMs = streams.durationMs
-                    )
-                    downloadedIds[videoId] = true
-                    return@withContext track.copy(
-                        title = resolved.title,
-                        artist = resolved.artist,
-                        artworkUrl = resolved.artworkUrl,
-                        durationMs = resolved.durationMs,
-                        isLocal = true,
-                        streamUrl = android.net.Uri.fromFile(targetFile).toString(),
-                        mediaType = MediaType.STREAM_VIDEO,
-                        isVideoItem = true
-                    )
+                    return@withContext finalizeVideoDownload(track, videoId, targetFile, streams)
                 }
             }
 
@@ -517,33 +527,20 @@ class DownloadEngine(private val context: Context) {
                     tempAudio.delete()
                     if (muxSuccess) {
                         onProgress(100)
-                        val resolved = writeMeta(
-                            track = track,
-                            videoId = videoId,
-                            targetFile = targetFile,
-                            isVideo = true,
-                            fallbackTitle = streams.title,
-                            fallbackArtist = streams.uploaderName,
-                            fallbackArtworkUrl = streams.thumbnailUrl,
-                            fallbackDurationMs = streams.durationMs
-                        )
-                        downloadedIds[videoId] = true
-                        return@withContext track.copy(
-                            title = resolved.title,
-                            artist = resolved.artist,
-                            artworkUrl = resolved.artworkUrl,
-                            durationMs = resolved.durationMs,
-                            isLocal = true,
-                            streamUrl = android.net.Uri.fromFile(targetFile).toString(),
-                            mediaType = MediaType.STREAM_VIDEO,
-                            isVideoItem = true
-                        )
+                        return@withContext finalizeVideoDownload(track, videoId, targetFile, streams)
                     } else {
                         targetFile.delete()
                     }
                 } else {
                     tempVideo.delete()
                     tempAudio.delete()
+                }
+            }
+
+            if (fallbackProgressiveUrl != null) {
+                val downloaded = downloadToFile(fallbackProgressiveUrl, targetFile, onProgress)
+                if (downloaded) {
+                    return@withContext finalizeVideoDownload(track, videoId, targetFile, streams)
                 }
             }
 

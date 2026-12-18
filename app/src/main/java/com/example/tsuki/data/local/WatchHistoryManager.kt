@@ -1065,7 +1065,7 @@ class WatchHistoryManager private constructor(context: Context) {
     suspend fun getWeeklyWrapped(weeksCount: Int = 12, topLimit: Int = 5): List<WeeklyWrapped> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val currentWeekStart = startOfWeekLocal(now)
-        val fromTs = currentWeekStart - (weeksCount - 1) * 7L * 24L * 3600L * 1000L
+        val fromTs = weekStartWeeksAgo(currentWeekStart, weeksCount - 1)
         val videoAgg = HashMap<Long, HashMap<String, WeekAgg>>()
         try {
             val db = dbHelper.readableDatabase
@@ -1095,7 +1095,7 @@ class WatchHistoryManager private constructor(context: Context) {
         } catch (_: Exception) {}
         val result = mutableListOf<WeeklyWrapped>()
         for (w in 0 until weeksCount) {
-            val ws = currentWeekStart - w * 7L * 24L * 3600L * 1000L
+            val ws = weekStartWeeksAgo(currentWeekStart, w)
             val songAgg = HashMap<String, WeekAgg>()
             val artistAgg = HashMap<String, WeekAgg>()
             var weekMs = 0L
@@ -1232,6 +1232,22 @@ class WatchHistoryManager private constructor(context: Context) {
         @Volatile
         private var instance: WatchHistoryManager? = null
         private val playEventInsertCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        fun weekStartWeeksAgo(
+            currentWeekStartMs: Long,
+            weeksAgo: Int,
+            timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
+        ): Long {
+            val cal = Calendar.getInstance(timeZone)
+            cal.firstDayOfWeek = Calendar.MONDAY
+            cal.timeInMillis = currentWeekStartMs
+            cal.add(Calendar.WEEK_OF_YEAR, -weeksAgo)
+            cal.set(Calendar.HOUR_OF_DAY, 0)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            return cal.timeInMillis
+        }
 
         fun getInstance(context: Context): WatchHistoryManager {
             return instance ?: synchronized(this) {

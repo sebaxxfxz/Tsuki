@@ -274,10 +274,11 @@ fun PlayerTopActionsV9(
     onCompactPlayPause: (() -> Unit)? = null,
     controlsStyle: PlayerControlsStyle = PlayerControlsStyle.PILL,
     fullscreenContentDescription: String? = null,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    if (alignment == PlayerTitleAlignment.CENTER && !showMiniArtwork) {
+    if (alignment == PlayerTitleAlignment.CENTER && !showMiniArtwork && !compact) {
         Column(
             modifier = modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -376,7 +377,7 @@ fun PlayerTopActionsV9(
         ) {
             FadingMarqueeText(
                 text = title,
-                style = if (showMiniArtwork) {
+                style = if (showMiniArtwork || compact) {
                     MaterialTheme.typography.titleLarge.copy(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.2).sp
@@ -391,7 +392,7 @@ fun PlayerTopActionsV9(
             )
             FadingMarqueeText(
                 text = artist,
-                style = if (showMiniArtwork) {
+                style = if (showMiniArtwork || compact) {
                     MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                 } else {
                     MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium)
@@ -451,19 +452,21 @@ fun PlayerTopActionsV9(
                 }
             }
             if (!showCompactPlayPause) {
+                val actionBtnSize = if (compact) 38.dp else 42.dp
+                val actionIconSize = if (compact) 20.dp else 22.dp
                 if (onAddToPlaylist != null && !showMiniArtwork) {
                     val addChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
                     PlayerStyledActionButton(
                         controlsStyle = controlsStyle,
                         accentColor = accentColor,
                         onClick = onAddToPlaylist,
-                        modifier = Modifier.size(42.dp)
+                        modifier = Modifier.size(actionBtnSize)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                             contentDescription = stringResource(R.string.player_add_to_playlist),
                             tint = addChrome.content,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(actionIconSize)
                         )
                     }
                 }
@@ -475,7 +478,9 @@ fun PlayerTopActionsV9(
                     inactiveColor = favChrome.content,
                     containerColor = favChrome.container,
                     borderColor = favChrome.border,
-                    shape = favChrome.compactShape
+                    shape = favChrome.compactShape,
+                    buttonSize = actionBtnSize,
+                    iconSize = actionIconSize
                 )
             }
         }
@@ -491,7 +496,9 @@ fun V9FavoriteButton(
     inactiveColor: Color = MaterialTheme.colorScheme.onSurface,
     containerColor: Color = Color.Transparent,
     borderColor: Color? = null,
-    shape: Shape = CircleShape
+    shape: Shape = CircleShape,
+    buttonSize: Dp = 42.dp,
+    iconSize: Dp = 22.dp
 ) {
     val haptic = LocalHapticFeedback.current
     val heartScale = remember { Animatable(1f) }
@@ -547,7 +554,7 @@ fun V9FavoriteButton(
 
     Box(
         modifier = modifier
-            .size(42.dp)
+            .size(buttonSize)
             .clip(shape)
             .background(containerColor, shape)
             .then(if (borderColor != null) Modifier.border(1.dp, borderColor, shape) else Modifier)
@@ -591,7 +598,7 @@ fun V9FavoriteButton(
             contentDescription = if (isFavorite) stringResource(R.string.player_remove_fav) else stringResource(R.string.player_add_fav),
             tint = if (isFavorite) activeColor else inactiveColor.copy(alpha = 0.85f),
             modifier = Modifier
-                .size(22.dp)
+                .size(iconSize)
                 .graphicsLayer {
                     scaleX = baseScale * heartScale.value
                     scaleY = baseScale * heartScale.value
@@ -686,16 +693,22 @@ fun V9AnimatedPlaybackControls(
             animationSpec = spring(dampingRatio = 0.62f, stiffness = 600f),
             label = "circNextScale"
         )
+        val compactControls = height <= 58.dp
+        val circularPlaySize = height.coerceAtMost(74.dp)
+        val circularSideSize = (height * 0.78f).coerceAtMost(56.dp)
+        val circularSideIconSize = if (compactControls) 26.dp else 36.dp
+        val circularPlayIconSize = if (compactControls) 28.dp else 38.dp
+        val circularLoadingRingSize = if (compactControls) 32.dp else 42.dp
         Row(
             modifier = modifier
                 .fillMaxWidth()
                 .height(height),
-            horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(if (compactControls) 18.dp else 24.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(circularSideSize)
                     .graphicsLayer {
                         scaleX = prevScale
                         scaleY = prevScale
@@ -715,12 +728,12 @@ fun V9AnimatedPlaybackControls(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = stringResource(R.string.player_previous),
                     tint = tintOtherIcons,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(circularSideIconSize)
                 )
             }
             Box(
                 modifier = Modifier
-                    .size(74.dp)
+                    .size(circularPlaySize)
                     .graphicsLayer {
                         scaleX = playScale
                         scaleY = playScale
@@ -739,7 +752,7 @@ fun V9AnimatedPlaybackControls(
             ) {
                 if (isBuffering) {
                     TsukiWavyLoadingRing(
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(circularLoadingRingSize),
                         color = tintPlayPauseIcon,
                         contentDescription = stringResource(R.string.tsuki_player_loading)
                     )
@@ -748,13 +761,13 @@ fun V9AnimatedPlaybackControls(
                         imageVector = if (playPauseVisualState) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playPauseVisualState) stringResource(R.string.player_pause) else stringResource(R.string.common_play),
                         tint = tintPlayPauseIcon,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(circularPlayIconSize)
                     )
                 }
             }
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(circularSideSize)
                     .graphicsLayer {
                         scaleX = nextScale
                         scaleY = nextScale
@@ -774,12 +787,17 @@ fun V9AnimatedPlaybackControls(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = stringResource(R.string.common_next),
                     tint = tintOtherIcons,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(circularSideIconSize)
                 )
             }
         }
         return
     }
+
+    val compactControls = height <= 58.dp
+    val sideIconSize = if (compactControls) 24.dp else 32.dp
+    val playIconSize = if (compactControls) 28.dp else 38.dp
+    val loadingRingSize = if (compactControls) 32.dp else 44.dp
 
     val isGlass = controlsStyle == PlayerControlsStyle.GLASS
     val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
@@ -853,7 +871,7 @@ fun V9AnimatedPlaybackControls(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = stringResource(R.string.player_previous),
                     tint = tintOtherIcons,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(sideIconSize)
                 )
             }
 
@@ -926,7 +944,7 @@ fun V9AnimatedPlaybackControls(
                 ) { buffering ->
                     if (buffering) {
                         TsukiWavyLoadingRing(
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(loadingRingSize),
                             color = effectivePlayTint,
                             contentDescription = stringResource(R.string.tsuki_player_loading)
                         )
@@ -952,7 +970,7 @@ fun V9AnimatedPlaybackControls(
                                 contentDescription = if (playing) stringResource(R.string.player_pause) else stringResource(R.string.common_play),
                                 tint = effectivePlayTint,
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(playIconSize)
                                     .graphicsLayer {
                                         rotationZ = if (playing) (playPauseRotation - 90f) else playPauseRotation
                                     }
@@ -1001,7 +1019,7 @@ fun V9AnimatedPlaybackControls(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = stringResource(R.string.common_next),
                     tint = tintOtherIcons,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(sideIconSize)
                 )
             }
         }
@@ -1270,6 +1288,7 @@ private fun formatTimeV9(ms: Long): String {
 @Composable
 fun PlayerVolumeSliderV9(
     accentColor: Color,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1313,7 +1332,7 @@ fun PlayerVolumeSliderV9(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(if (compact) 28.dp else 34.dp)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)

@@ -2071,25 +2071,32 @@ class TSukiInnerTubeClient private constructor() {
     }
 
     private fun extractCommentText(props: JsonObject?): String? {
-        val content = props?.get("content")?.jsonObject ?: return null
+        val content = props?.get("content") as? JsonObject ?: return null
         val ct = content["contentText"] ?: return null
         return when (ct) {
-            is kotlinx.serialization.json.JsonPrimitive -> ct.content.takeIf { it.isNotBlank() }
+            is kotlinx.serialization.json.JsonPrimitive -> ct.contentOrNull?.takeIf { it.isNotBlank() }
             is JsonObject -> {
-                ct["runs"]?.jsonArray?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.content ?: "" }?.takeIf { it.isNotBlank() }
-                    ?: ct["simpleText"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-                    ?: ct.jsonPrimitive.content.takeIf { it.isNotBlank() }
+                (ct["runs"] as? JsonArray)?.joinToString("") { elem ->
+                    ((elem as? JsonObject)?.get("text") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: ""
+                }?.takeIf { it.isNotBlank() }
+                    ?: (ct["simpleText"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             }
-            is JsonArray -> ct.joinToString("") { (it as? JsonObject)?.get("text")?.jsonPrimitive?.content ?: (it as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "" }.takeIf { it.isNotBlank() }
+            is JsonArray -> ct.joinToString("") { elem ->
+                ((elem as? JsonObject)?.get("text") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    ?: (elem as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    ?: ""
+            }.takeIf { it.isNotBlank() }
         }
     }
 
     private fun extractPublishedText(props: JsonObject?): String? {
         val raw = props?.get("publishedTimeText") ?: return null
         return when (raw) {
-            is kotlinx.serialization.json.JsonPrimitive -> raw.content.takeIf { it.isNotBlank() }
-            is JsonObject -> raw["runs"]?.jsonArray?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.content ?: "" }?.takeIf { it.isNotBlank() }
-                ?: raw["simpleText"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            is kotlinx.serialization.json.JsonPrimitive -> raw.contentOrNull?.takeIf { it.isNotBlank() }
+            is JsonObject -> (raw["runs"] as? JsonArray)?.joinToString("") { elem ->
+                ((elem as? JsonObject)?.get("text") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: ""
+            }?.takeIf { it.isNotBlank() }
+                ?: (raw["simpleText"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             else -> null
         }
     }
