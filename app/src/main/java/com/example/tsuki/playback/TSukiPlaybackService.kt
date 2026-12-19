@@ -3,10 +3,24 @@ package com.example.tsuki.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
+import androidx.core.graphics.drawable.toBitmap
+import androidx.media3.common.util.BitmapLoader
+import coil3.BitmapImage
+import coil3.DrawableImage
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -59,26 +73,49 @@ class TSukiPlaybackService : MediaLibraryService() {
             private set
 
         fun createMergedMediaSourceFactory(
-            cacheDataSourceFactory: CacheDataSource.Factory
+            cacheDataSourceFactory: CacheDataSource.Factory,
+            directDataSourceFactory: androidx.media3.datasource.DataSource.Factory? = null
         ): androidx.media3.exoplayer.source.MediaSource.Factory {
-            val defaultMediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
+            val loadErrorPolicy = YouTubeLoadErrorHandlingPolicy()
+            val cachedMediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            val directMediaSourceFactory = directDataSourceFactory
+                ?.let { DefaultMediaSourceFactory(it).setLoadErrorHandlingPolicy(loadErrorPolicy) }
+                ?: cachedMediaSourceFactory
             return object : androidx.media3.exoplayer.source.MediaSource.Factory {
-                override fun setDrmSessionManagerProvider(drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider) = this
-                override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy) = this
-                override fun getSupportedTypes(): IntArray = defaultMediaSourceFactory.supportedTypes
+                override fun setDrmSessionManagerProvider(drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider): androidx.media3.exoplayer.source.MediaSource.Factory {
+                    cachedMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                    if (directMediaSourceFactory !== cachedMediaSourceFactory) {
+                        directMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                    }
+                    return this
+                }
+
+                override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy): androidx.media3.exoplayer.source.MediaSource.Factory {
+                    cachedMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                    if (directMediaSourceFactory !== cachedMediaSourceFactory) {
+                        directMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                    }
+                    return this
+                }
+
+                override fun getSupportedTypes(): IntArray = cachedMediaSourceFactory.supportedTypes
 
                 override fun createMediaSource(mediaItem: MediaItem): androidx.media3.exoplayer.source.MediaSource {
-                    val audioUrl = mediaItem.mediaMetadata.extras?.getString("audio_stream_url")
-                    val mainSource = defaultMediaSourceFactory.createMediaSource(mediaItem)
+                    val extras = mediaItem.mediaMetadata.extras
+                    val audioUrl = extras?.getString("audio_stream_url")
+                    val isVideoStream = extras?.getBoolean("is_video_stream", false) == true || !audioUrl.isNullOrEmpty()
+                    val targetFactory = if (isVideoStream) directMediaSourceFactory else cachedMediaSourceFactory
+                    val mainSource = targetFactory.createMediaSource(mediaItem)
                     if (!audioUrl.isNullOrEmpty()) {
-                        val audioCacheKey = mediaItem.mediaMetadata.extras?.getString("audio_cache_key")
+                        val audioCacheKey = extras?.getString("audio_cache_key")
                             ?.takeIf { it.isNotBlank() }
                             ?: "${mediaItem.mediaId}_audio_${audioUrl.hashCode()}"
                         val audioItem = MediaItem.Builder()
                             .setUri(audioUrl)
                             .setCustomCacheKey(audioCacheKey)
                             .build()
-                        val audioSource = defaultMediaSourceFactory.createMediaSource(audioItem)
+                        val audioSource = targetFactory.createMediaSource(audioItem)
                         return androidx.media3.exoplayer.source.MergingMediaSource(
                             true,
                             true,
@@ -229,13 +266,24 @@ class TSukiPlaybackService : MediaLibraryService() {
     }
 
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        super.onUpdateNotification(
-            session,
-            BackgroundTransitionPolicy.shouldKeepForegroundOnNotificationUpdate(
-                startInForegroundRequired = startInForegroundRequired,
-                isTransitioningTrack = isTransitioningTrack
-            )
+        val requireForeground = BackgroundTransitionPolicy.shouldKeepForegroundOnNotificationUpdate(
+            startInForegroundRequired = startInForegroundRequired,
+            isTransitioningTrack = isTransitioningTrack
         )
+        try {
+            super.onUpdateNotification(session, requireForeground)
+        } catch (_: IllegalStateException) {
+            endTrackTransition()
+            val fallbackNotif = lastMediaNotification
+            if (fallbackNotif != null) {
+                runCatching {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                    nm?.notify(1001, fallbackNotif)
+                }
+            } else {
+                runCatching { super.onUpdateNotification(session, false) }
+            }
+        }
     }
 
     private fun repromoteForeground() {
@@ -284,14 +332,14 @@ class TSukiPlaybackService : MediaLibraryService() {
 
         playerCache = PlayerCacheProvider.get(this)
 
+        val upstreamFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(requireNotNull(playerCache))
-            .setUpstreamDataSourceFactory(
-                DefaultDataSource.Factory(this, httpDataSourceFactory)
-            )
+            .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        val mergedMediaSourceFactory = createMergedMediaSourceFactory(cacheDataSourceFactory)
+        val mergedMediaSourceFactory = createMergedMediaSourceFactory(cacheDataSourceFactory, upstreamFactory)
 
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -299,14 +347,15 @@ class TSukiPlaybackService : MediaLibraryService() {
             .build()
 
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, 64 * 1024))
+            .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
             .setBufferDurationsMs(
                 15_000,
-                45_000,
-                500,
-                1_500
+                30_000,
+                1_500,
+                3_000
             )
-            .setBackBuffer(5_000, true)
+            .setTargetBufferBytes(32 * 1024 * 1024)
+            .setBackBuffer(3_000, false)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -327,7 +376,7 @@ class TSukiPlaybackService : MediaLibraryService() {
                     )
                     .build()
             }
-        }
+        }.setEnableDecoderFallback(true)
 
         player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mergedMediaSourceFactory)
@@ -504,6 +553,7 @@ class TSukiPlaybackService : MediaLibraryService() {
 
         mediaLibrarySession = MediaLibrarySession.Builder(this, forwarding, callback)
             .setSessionActivity(sessionActivityPendingIntent)
+            .setBitmapLoader(CoilMediaBitmapLoader(applicationContext, cbScope))
             .build()
 
         val observer = com.example.tsuki.playback.audio.AudioOutputObserver(
@@ -584,11 +634,22 @@ class TSukiPlaybackService : MediaLibraryService() {
                 actionFactory: MediaNotification.ActionFactory,
                 onNotificationChangedCallback: MediaNotification.Provider.Callback
             ): MediaNotification {
+                val safeCallback = MediaNotification.Provider.Callback { updated ->
+                    lastMediaNotification = updated.notification
+                    try {
+                        onNotificationChangedCallback.onNotificationChanged(updated)
+                    } catch (_: IllegalStateException) {
+                        runCatching {
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                            nm?.notify(updated.notificationId, updated.notification)
+                        }
+                    }
+                }
                 return notificationProvider.createNotification(
                     session,
                     mediaButtonPreferences,
                     actionFactory,
-                    onNotificationChangedCallback
+                    safeCallback
                 ).also { lastMediaNotification = it.notification }
             }
 
@@ -774,6 +835,13 @@ class TSukiPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         endTrackTransition()
+        serviceMainHandler.removeCallbacksAndMessages(null)
+        activePlayerListener?.let { listener ->
+            if (::player.isInitialized) {
+                runCatching { player.removeListener(listener) }
+            }
+        }
+        activePlayerListener = null
         if (instance === this) {
             instance = null
         }
@@ -798,5 +866,82 @@ class TSukiPlaybackService : MediaLibraryService() {
             mediaLibrarySession = null
         }
         super.onDestroy()
+    }
+
+    private class CoilMediaBitmapLoader(
+        private val appContext: Context,
+        private val scope: CoroutineScope
+    ) : BitmapLoader {
+        override fun supportsMimeType(mimeType: String): Boolean =
+            mimeType.startsWith("image/", ignoreCase = true)
+
+        override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
+            val future = SettableFuture.create<Bitmap>()
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
+                    if (bmp != null) future.set(bmp)
+                    else future.setException(IllegalArgumentException("Could not decode image bytes"))
+                } catch (e: Exception) {
+                    future.setException(e)
+                }
+            }
+            return future
+        }
+
+        override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+            val future = SettableFuture.create<Bitmap>()
+            val isSaver = com.example.tsuki.network.AudioQualityPolicy.isActive()
+            val targetPx = if (isSaver) com.example.tsuki.ui.components.DATA_SAVER_LIST_ARTWORK_PX else 512
+            val rawUrl = uri.toString()
+            val resolvedUrl = if (isSaver) {
+                com.example.tsuki.ui.components.optimizeListThumbnail(rawUrl, dataSaver = true) ?: rawUrl
+            } else {
+                rawUrl
+            }
+            val loader = SingletonImageLoader.get(appContext)
+            val memHit = loader.memoryCache?.get(coil3.memory.MemoryCache.Key("${resolvedUrl}_$targetPx"))
+            val memBmp = memHit?.let { v ->
+                when (val img = v.image) {
+                    is BitmapImage -> img.bitmap
+                    is DrawableImage -> (img.drawable as? BitmapDrawable)?.bitmap
+                        ?: runCatching { img.drawable.toBitmap() }.getOrNull()
+                    else -> null
+                }
+            }
+            if (memBmp != null) {
+                future.set(memBmp)
+                return future
+            }
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val req = ImageRequest.Builder(appContext)
+                        .data(resolvedUrl)
+                        .diskCacheKey(resolvedUrl)
+                        .size(targetPx, targetPx)
+                        .allowHardware(false)
+                        .build()
+                    val result = loader.execute(req)
+                    if (result is SuccessResult) {
+                        val bmp = when (val img = result.image) {
+                            is BitmapImage -> img.bitmap
+                            is DrawableImage -> (img.drawable as? BitmapDrawable)?.bitmap
+                                ?: runCatching { img.drawable.toBitmap() }.getOrNull()
+                            else -> null
+                        }
+                        if (bmp != null) {
+                            future.set(bmp)
+                        } else {
+                            future.setException(IllegalStateException("Null bitmap from Coil"))
+                        }
+                    } else {
+                        future.setException(IllegalStateException("Coil image load failed for $resolvedUrl"))
+                    }
+                } catch (e: Exception) {
+                    future.setException(e)
+                }
+            }
+            return future
+        }
     }
 }

@@ -38,12 +38,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -66,10 +72,18 @@ import com.example.tsuki.ui.theme.CardHeroShape
 import com.example.tsuki.ui.theme.LocalThumbCornerDp
 
 const val HI_RES_ARTWORK_PX = 1200
-const val DATA_SAVER_ARTWORK_PX = 544
+const val HERO_ARTWORK_PX = 640
+const val DATA_SAVER_ARTWORK_PX = 360
 const val COMPACT_ARTWORK_PX = 360
 const val LIST_ARTWORK_PX = 320
+const val DATA_SAVER_LIST_ARTWORK_PX = 200
 const val AVATAR_ARTWORK_PX = 160
+val LocalDataSaverActive = staticCompositionLocalOf { false }
+private val playlistCoverExistsCache = ConcurrentHashMap<String, Boolean>()
+
+fun invalidatePlaylistCoverCache(playlistId: String) {
+    playlistCoverExistsCache.remove(playlistId)
+}
 private val ytimgLowResPattern = Regex("/(default|mqdefault)\\.jpg")
 private val ytimgAnyThumbPattern = Regex("/(default|mqdefault|hqdefault|sddefault|maxresdefault)\\.(jpg|webp)(\\?.*)?$")
 private val gcuSizePattern = Regex("=w(\\d+)-h(\\d+)")
@@ -79,10 +93,13 @@ fun upgradeImageUrl(
     url: String?,
     targetPx: Int = HI_RES_ARTWORK_PX
 ): String? {
-    if (url.isNullOrBlank()) return url
-    var result = url
+    var result = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(url) ?: return null
     if (result.contains("i.ytimg.com/vi/")) {
-        result = result.replace(ytimgLowResPattern, "/hqdefault.jpg")
+        result = if (targetPx <= DATA_SAVER_ARTWORK_PX) {
+            result.replace(ytThumbRegex, "/mqdefault.jpg")
+        } else {
+            result.replace(ytimgLowResPattern, "/hqdefault.jpg")
+        }
     }
     if (result.contains("googleusercontent.com") || result.contains("ggpht.com")) {
         result = result.replace(gcuSizePattern) { match ->
@@ -110,44 +127,59 @@ fun upgradeImageUrl(
     return result
 }
 
-fun artworkCandidateUrls(url: String?): List<String> {
-    if (url.isNullOrBlank()) return emptyList()
-    if (url.contains("i.ytimg.com/vi/") || url.contains("i.ytimg.com/vi_webp/")) {
-        val match = ytimgAnyThumbPattern.find(url)
+fun artworkCandidateUrls(
+    url: String?,
+    dataSaver: Boolean = com.example.tsuki.network.AudioQualityPolicy.isActive()
+): List<String> {
+    val normalized = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(url) ?: return emptyList()
+    if (dataSaver) {
+        if (normalized.contains("i.ytimg.com/vi/") || normalized.contains("i.ytimg.com/vi_webp/")) {
+            val match = ytimgAnyThumbPattern.find(normalized)
+            if (match != null) {
+                val ext = match.groupValues[2]
+                return listOf(
+                    normalized.replace(ytimgAnyThumbPattern, "/mqdefault.$ext"),
+                    normalized
+                ).distinct()
+            }
+        }
+        return listOfNotNull(upgradeImageUrl(normalized, DATA_SAVER_ARTWORK_PX), normalized).distinct()
+    }
+    if (normalized.contains("i.ytimg.com/vi/") || normalized.contains("i.ytimg.com/vi_webp/")) {
+        val match = ytimgAnyThumbPattern.find(normalized)
         if (match != null) {
             val ext = match.groupValues[2]
             return listOf(
-                url.replace(ytimgAnyThumbPattern, "/maxresdefault.$ext"),
-                url.replace(ytimgAnyThumbPattern, "/sddefault.$ext"),
-                url.replace(ytimgAnyThumbPattern, "/hqdefault.$ext"),
-                url
+                normalized.replace(ytimgAnyThumbPattern, "/maxresdefault.$ext"),
+                normalized.replace(ytimgAnyThumbPattern, "/sddefault.$ext"),
+                normalized.replace(ytimgAnyThumbPattern, "/hqdefault.$ext"),
+                normalized
             ).distinct()
         }
     }
-    return listOfNotNull(upgradeImageUrl(url, HI_RES_ARTWORK_PX), url).distinct()
+    return listOfNotNull(upgradeImageUrl(normalized, HI_RES_ARTWORK_PX), normalized).distinct()
 }
 
 private val ytThumbRegex = Regex("/(hqdefault|sddefault|maxresdefault)\\.jpg")
 private val playlistSafeIdRegex = Regex("[^A-Za-z0-9_-]")
 
-fun optimizeListThumbnail(url: String?): String? {
-    if (url.isNullOrBlank()) return url
-    var result = url
+fun optimizeListThumbnail(url: String?, dataSaver: Boolean = false): String? {
+    var result = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(url) ?: return null
     if (result.contains("i.ytimg.com/vi/")) {
         result = result.replace(ytThumbRegex, "/mqdefault.jpg")
     }
     if (result.contains("googleusercontent.com") || result.contains("ggpht.com")) {
-        result = result.replace(gcuSizePattern, "=w320-h320")
-        result = result.replace(gcuSquarePattern, "=s320")
+        val px = if (dataSaver) DATA_SAVER_LIST_ARTWORK_PX else LIST_ARTWORK_PX
+        result = result.replace(gcuSizePattern, "=w$px-h$px")
+        result = result.replace(gcuSquarePattern, "=s$px")
     }
     return result
 }
 
-fun listImageDiskCacheKey(url: String?): String? = optimizeListThumbnail(url) ?: url
+fun listImageDiskCacheKey(url: String?): String? = optimizeListThumbnail(url) ?: com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(url)
 
 fun optimizeAvatarThumbnail(url: String?): String? {
-    if (url.isNullOrBlank()) return url
-    var result = url
+    var result = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(url) ?: return null
     if (result.contains("i.ytimg.com/vi/")) {
         result = result.replace(ytThumbRegex, "/mqdefault.jpg")
     }
@@ -163,9 +195,16 @@ fun buildHiResImageRequest(
     url: String,
     compact: Boolean = false,
     dataSaver: Boolean = com.example.tsuki.network.AudioQualityPolicy.dataSaverActive,
-    crossfadeMs: Int = if (compact) 0 else 120
+    crossfadeMs: Int = if (compact) 0 else 120,
+    maxPx: Int? = null
 ): ImageRequest {
-    val targetPx = if (compact) COMPACT_ARTWORK_PX else HI_RES_ARTWORK_PX
+    val targetPx = when {
+        dataSaver && compact -> DATA_SAVER_LIST_ARTWORK_PX
+        dataSaver -> DATA_SAVER_ARTWORK_PX
+        maxPx != null -> maxPx
+        compact -> COMPACT_ARTWORK_PX
+        else -> HI_RES_ARTWORK_PX
+    }
     val upgraded = upgradeImageUrl(url, targetPx)
     return ImageRequest.Builder(context)
         .data(upgraded)
@@ -180,18 +219,21 @@ fun buildHiResImageRequest(
 fun rememberHiResImageModel(
     url: String?,
     compact: Boolean = false,
-    crossfadeMs: Int = if (compact) 0 else 120
+    crossfadeMs: Int = if (compact) 0 else 120,
+    maxPx: Int? = null
 ): Any? {
     val context = LocalContext.current
-    val dataSaver by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
-    return remember(url, compact, dataSaver, crossfadeMs) {
-        if (url.isNullOrBlank()) null
+    val dataSaver = LocalDataSaverActive.current
+    return remember(url, compact, dataSaver, crossfadeMs, maxPx) {
+        val normalized = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(url)
+        if (normalized == null) null
         else buildHiResImageRequest(
             context = context,
-            url = url,
+            url = normalized,
             compact = compact,
             dataSaver = dataSaver,
-            crossfadeMs = crossfadeMs
+            crossfadeMs = crossfadeMs,
+            maxPx = maxPx
         )
     }
 }
@@ -204,27 +246,37 @@ fun playlistCoverFile(context: android.content.Context, playlistId: String): jav
 @Composable
 fun rememberPlaylistCoverModel(playlistId: String, thumbnailUrl: String?): Any? {
     val context = LocalContext.current
-    val custom = remember(playlistId) {
-        playlistCoverFile(context, playlistId).takeIf { it.exists() }
+    val file = remember(playlistId) { playlistCoverFile(context, playlistId) }
+    val cachedExists = playlistCoverExistsCache[playlistId]
+    val customFile by produceState<java.io.File?>(
+        initialValue = if (cachedExists == true) file else null,
+        key1 = playlistId,
+        key2 = cachedExists
+    ) {
+        if (cachedExists == null) {
+            val exists = withContext(Dispatchers.IO) { file.exists() }
+            playlistCoverExistsCache[playlistId] = exists
+            value = if (exists) file else null
+        }
     }
-    val remote = rememberHiResImageModel(thumbnailUrl)
-    return custom ?: remote
+    val remote = rememberHiResImageModel(thumbnailUrl, compact = true)
+    return customFile ?: remote
 }
 
 @Composable
 fun rememberListImageModel(url: String?): Any? {
     val context = LocalContext.current
-    val dataSaver by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
+    val dataSaver = LocalDataSaverActive.current
     return remember(url, dataSaver) {
         if (url.isNullOrBlank()) null
         else {
-            val optimized = optimizeListThumbnail(url) ?: url
-            val tier = if (dataSaver) "ds" else "std"
+            val targetPx = if (dataSaver) DATA_SAVER_LIST_ARTWORK_PX else LIST_ARTWORK_PX
+            val optimized = optimizeListThumbnail(url, dataSaver) ?: url
             ImageRequest.Builder(context)
                 .data(optimized)
-                .size(LIST_ARTWORK_PX, LIST_ARTWORK_PX)
-                .memoryCacheKey("${optimized}_${LIST_ARTWORK_PX}_$tier")
-                .diskCacheKey(listImageDiskCacheKey(url))
+                .size(targetPx, targetPx)
+                .memoryCacheKey("${optimized}_$targetPx")
+                .diskCacheKey(optimized)
                 .crossfade(120)
                 .build()
         }
@@ -234,16 +286,53 @@ fun rememberListImageModel(url: String?): Any? {
 @Composable
 fun rememberAvatarImageModel(url: String?): Any? {
     val context = LocalContext.current
-    val dataSaver by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
-    return remember(url, dataSaver) {
-        if (url.isNullOrBlank()) null
+    return remember(url) {
+        val optimized = optimizeAvatarThumbnail(url)
+        if (optimized == null) null
         else {
-            val optimized = optimizeAvatarThumbnail(url) ?: url
-            val tier = if (dataSaver) "ds" else "std"
             ImageRequest.Builder(context)
                 .data(optimized)
                 .size(AVATAR_ARTWORK_PX, AVATAR_ARTWORK_PX)
-                .memoryCacheKey("${optimized}_${AVATAR_ARTWORK_PX}_$tier")
+                .memoryCacheKey("${optimized}_${AVATAR_ARTWORK_PX}")
+                .diskCacheKey(optimized)
+                .crossfade(120)
+                .build()
+        }
+    }
+}
+
+@Composable
+fun rememberVideoCardImageModel(url: String?): Any? {
+    val context = LocalContext.current
+    val dataSaver = LocalDataSaverActive.current
+    return remember(url, dataSaver) {
+        val optimized = com.example.tsuki.network.ImageUrlPolicy.optimizeVideoCardThumbnail(url, dataSaver)
+        if (optimized == null) null
+        else {
+            val w = if (dataSaver) 360 else 640
+            val h = if (dataSaver) 202 else 360
+            ImageRequest.Builder(context)
+                .data(optimized)
+                .size(w, h)
+                .memoryCacheKey("${optimized}_${w}x$h")
+                .diskCacheKey(optimized)
+                .crossfade(120)
+                .build()
+        }
+    }
+}
+
+@Composable
+fun rememberBannerImageModel(url: String?): Any? {
+    val context = LocalContext.current
+    return remember(url) {
+        val optimized = com.example.tsuki.network.ImageUrlPolicy.optimizeBannerUrl(url)
+        if (optimized == null) null
+        else {
+            ImageRequest.Builder(context)
+                .data(optimized)
+                .size(1280, 320)
+                .memoryCacheKey("${optimized}_banner")
                 .diskCacheKey(optimized)
                 .crossfade(120)
                 .build()
@@ -254,7 +343,7 @@ fun rememberAvatarImageModel(url: String?): Any? {
 @Composable
 fun MusicHomeSkeleton(modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "music_skeleton")
-    val pulse by transition.animateFloat(
+    val pulseState = transition.animateFloat(
         initialValue = 0.38f,
         targetValue = 0.9f,
         animationSpec = infiniteRepeatable(tween(M3MotionTokens.DurationExtraLong2), RepeatMode.Reverse),
@@ -269,8 +358,9 @@ fun MusicHomeSkeleton(modifier: Modifier = Modifier) {
                 Box(
                     Modifier
                         .size(width = 92.dp, height = 32.dp)
+                        .graphicsLayer { alpha = pulseState.value }
                         .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = pulse))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 )
             }
         }
@@ -279,28 +369,31 @@ fun MusicHomeSkeleton(modifier: Modifier = Modifier) {
             Modifier
                 .padding(horizontal = 16.dp)
                 .size(width = 160.dp, height = 18.dp)
+                .graphicsLayer { alpha = pulseState.value }
                 .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = pulse))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
         )
         Spacer(Modifier.height(10.dp))
         Box(
             Modifier
                 .padding(horizontal = 16.dp)
                 .size(width = 220.dp, height = 28.dp)
+                .graphicsLayer { alpha = pulseState.value * 0.85f }
                 .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = pulse * 0.85f))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
         )
         Spacer(Modifier.height(16.dp))
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            items(3) { _ ->
+            items(3, contentType = { "skeleton_hero" }) { _ ->
                 Box(
                     Modifier
                         .size(width = 260.dp, height = 340.dp)
+                        .graphicsLayer { alpha = pulseState.value }
                         .clip(CardHeroShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = pulse))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 )
             }
         }
@@ -309,19 +402,21 @@ fun MusicHomeSkeleton(modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(4) { _ ->
+            items(4, contentType = { "skeleton_card" }) { _ ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(
                         Modifier
                             .size(148.dp)
+                            .graphicsLayer { alpha = pulseState.value * 0.9f }
                             .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = pulse * 0.9f))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     )
                     Box(
                         Modifier
                             .size(width = 110.dp, height = 12.dp)
+                            .graphicsLayer { alpha = pulseState.value * 0.7f }
                             .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = pulse * 0.7f))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
                     )
                 }
             }

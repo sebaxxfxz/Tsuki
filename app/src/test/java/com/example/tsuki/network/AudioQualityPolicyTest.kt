@@ -115,23 +115,44 @@ class AudioQualityPolicyTest {
     }
 
     @Test
-    fun `saver forces low on unmetered and prefers 70k opus under ceiling`() {
+    fun `saver forces low on unmetered and prefers 50k opus under saver ceiling`() {
         AudioQualityPolicy.setDataSaverActive(true)
         AudioQualityPolicy.effectiveQuality = AudioQualityPolicy.computeEffective(
             userQuality = PlayerPreferences.AUDIO_QUALITY_HIGH,
             dataSaver = true,
             metered = false
         )
-        val candidates = listOf(
+        val candidatesWith50k = listOf(
             FakeCodecStream(256_000, isOpus = true),
             FakeCodecStream(128_000, isOpus = false),
             FakeCodecStream(70_000, isOpus = true),
+            FakeCodecStream(50_000, isOpus = true),
             FakeCodecStream(48_000, isOpus = false)
         )
-        val picked = AudioQualityPolicy.selectStream(candidates, { it.bitrate }, { it.isOpus })
-        assertEquals(70_000, picked?.bitrate)
-        assertEquals(true, picked?.isOpus)
+        val picked50k = AudioQualityPolicy.selectStream(candidatesWith50k, { it.bitrate }, { it.isOpus })
+        assertEquals(50_000, picked50k?.bitrate)
+        assertEquals(true, picked50k?.isOpus)
         assertEquals(true, AudioQualityPolicy.isActive())
+
+        val candidatesWithOpus249 = listOf(
+            FakeCodecStream(256_000, isOpus = true),
+            FakeCodecStream(128_000, isOpus = false),
+            FakeCodecStream(70_000, isOpus = true),
+            FakeCodecStream(57_000, isOpus = true),
+            FakeCodecStream(48_000, isOpus = false)
+        )
+        val pickedOpus249 = AudioQualityPolicy.selectStream(candidatesWithOpus249, { it.bitrate }, { it.isOpus })
+        assertEquals(57_000, pickedOpus249?.bitrate)
+        assertEquals(true, pickedOpus249?.isOpus)
+
+        val candidatesNo50k = listOf(
+            FakeCodecStream(256_000, isOpus = true),
+            FakeCodecStream(128_000, isOpus = false),
+            FakeCodecStream(70_000, isOpus = true)
+        )
+        val pickedFallback = AudioQualityPolicy.selectStream(candidatesNo50k, { it.bitrate }, { it.isOpus })
+        assertEquals(70_000, pickedFallback?.bitrate)
+        assertEquals(true, pickedFallback?.isOpus)
     }
 
     @Test

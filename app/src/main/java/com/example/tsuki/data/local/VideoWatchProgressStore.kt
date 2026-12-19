@@ -272,9 +272,7 @@ fun WatchProgressSaveEffect(
             val pos = currentPositionProvider()
             val dur = durationProvider()
             if (pos > 0L) {
-                CoroutineScope(Dispatchers.IO).launch {
-                    store.saveProgress(videoId, pos, dur)
-                }
+                store.saveProgressAsync(videoId, pos, dur)
             }
         }
     }

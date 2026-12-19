@@ -158,7 +158,10 @@ private suspend fun fetchCommentsFallbackNewPipe(videoId: String): List<VideoCom
                 val author = item.uploaderName?.takeIf { it.isNotBlank() }
                     ?: item.name?.takeIf { it.isNotBlank() }
                     ?: "Anonymous"
-                val avatar = item.uploaderAvatars?.firstOrNull()?.url ?: item.thumbnails?.firstOrNull()?.url
+                val avatar = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(
+                    item.uploaderAvatars?.maxByOrNull { it.height }?.url
+                        ?: item.thumbnails?.maxByOrNull { it.height }?.url
+                )
                 val id = item.commentId?.takeIf { it.isNotBlank() }
                     ?: item.url?.ifBlank { null }
                     ?: (author + text).hashCode().toString()
@@ -673,10 +676,12 @@ private fun parseCommentViewModel(
     val authorName = resolvedAuthor?.get("displayName").asString()
         ?: author?.get("displayName").asString()
         ?: "Anonymous"
-    val avatar = resolvedAuthor?.get("avatar")?.asObject()?.extractBestThumbnail()
-        ?: resolvedAuthor?.get("avatarThumbnailUrl").asString()
-        ?: author?.get("avatarThumbnailUrl").asString()
-        ?: payload["avatar"]?.asObject()?.get("image").extractBestThumbnail()
+    val avatar = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(
+        resolvedAuthor?.get("avatar")?.asObject()?.extractBestThumbnail()
+            ?: resolvedAuthor?.get("avatarThumbnailUrl").asString()
+            ?: author?.get("avatarThumbnailUrl").asString()
+            ?: payload["avatar"]?.asObject()?.get("image").extractBestThumbnail()
+    )
 
     val toolbarStateKey = viewModel["toolbarStateKey"].asString()
     val toolbarSurfaceKey = viewModel["toolbarSurfaceKey"].asString()

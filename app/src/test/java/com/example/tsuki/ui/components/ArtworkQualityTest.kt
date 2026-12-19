@@ -64,23 +64,37 @@ class ArtworkQualityTest {
     }
 
     @Test
-    fun artworkCandidateUrlsKeepsHiResCandidatesEvenWhenDataSaverActive() {
+    fun artworkCandidateUrlsUsesCompactCandidatesWhenDataSaverActive() {
         AudioQualityPolicy.setDataSaverActive(true)
         val ytOriginal = "https://i.ytimg.com/vi/4NRXx6U8ABQ/hqdefault.jpg?sqp=-oaymwEc&rs=ABC"
         assertEquals(
             listOf(
-                "https://i.ytimg.com/vi/4NRXx6U8ABQ/maxresdefault.jpg",
-                "https://i.ytimg.com/vi/4NRXx6U8ABQ/sddefault.jpg",
-                "https://i.ytimg.com/vi/4NRXx6U8ABQ/hqdefault.jpg",
+                "https://i.ytimg.com/vi/4NRXx6U8ABQ/mqdefault.jpg",
                 ytOriginal
             ),
             artworkCandidateUrls(ytOriginal)
         )
 
-        val gcuSmall = "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj"
+        val gcuSmall = "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj"
         assertEquals(
-            "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj",
+            "https://lh3.googleusercontent.com/abc=w360-h360-l90-rj",
             artworkCandidateUrls(gcuSmall).first()
+        )
+    }
+
+    @Test
+    fun optimizeListThumbnailCapsTo200InDataSaverAndUpgradeDowngradesYtThumb() {
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc=w200-h200-l90-rj",
+            optimizeListThumbnail("https://lh3.googleusercontent.com/abc=w544-h544-l90-rj", dataSaver = true)
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc=s200-c-k",
+            optimizeListThumbnail("https://lh3.googleusercontent.com/abc=s544-c-k", dataSaver = true)
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/4NRXx6U8ABQ/mqdefault.jpg",
+            upgradeImageUrl("https://i.ytimg.com/vi/4NRXx6U8ABQ/maxresdefault.jpg", DATA_SAVER_ARTWORK_PX)
         )
     }
 

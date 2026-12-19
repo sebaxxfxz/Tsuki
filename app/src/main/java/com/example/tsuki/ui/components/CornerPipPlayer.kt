@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,9 +28,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +48,44 @@ import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.playback.PlayerController
 import kotlin.math.roundToInt
 
+internal data class PipDragBounds(
+    val minX: Float,
+    val maxX: Float,
+    val minY: Float,
+    val maxY: Float
+)
+
+internal fun computeCornerPipBounds(
+    containerWidthPx: Float,
+    containerHeightPx: Float,
+    pipWidthPx: Float,
+    pipHeightPx: Float,
+    leftInsetPx: Float,
+    topInsetPx: Float,
+    rightInsetPx: Float,
+    bottomInsetPx: Float,
+    edgeMarginPx: Float,
+    bottomClearancePx: Float
+): PipDragBounds {
+    val minX = leftInsetPx + edgeMarginPx
+    val maxX = (containerWidthPx - rightInsetPx - edgeMarginPx - pipWidthPx).coerceAtLeast(minX)
+    val minY = topInsetPx + edgeMarginPx
+    val maxY = (containerHeightPx - bottomInsetPx - bottomClearancePx - pipHeightPx).coerceAtLeast(minY)
+    return PipDragBounds(minX = minX, maxX = maxX, minY = minY, maxY = maxY)
+}
+
+internal fun resolvePipPosition(
+    bounds: PipDragBounds,
+    fractionX: Float,
+    fractionY: Float
+): Pair<Float, Float> {
+    val fx = fractionX.coerceIn(0f, 1f)
+    val fy = fractionY.coerceIn(0f, 1f)
+    val x = bounds.minX + (bounds.maxX - bounds.minX) * fx
+    val y = bounds.minY + (bounds.maxY - bounds.minY) * fy
+    return x to y
+}
+
 @UnstableApi
 @Composable
 fun CornerPipPlayer(
@@ -62,34 +101,69 @@ fun CornerPipPlayer(
 ) {
     if (track == null) return
 
-    var offsetX by remember { mutableStateOf(0f) }
-    var offsetY by remember { mutableStateOf(0f) }
-    val density = LocalDensity.current
-    val config = LocalConfiguration.current
+    var fractionX by rememberSaveable { mutableFloatStateOf(1f) }
+    var fractionY by rememberSaveable { mutableFloatStateOf(1f) }
 
-    val screenWidthPx = with(density) { config.screenWidthDp.dp.toPx() }
-    val screenHeightPx = with(density) { config.screenHeightDp.dp.toPx() }
-    val pipWidthPx = with(density) { 260.dp.toPx() }
-    val maxDragX = (screenWidthPx - pipWidthPx).coerceAtLeast(0f)
-    val minDragX = -maxDragX
-    val minDragY = -(screenHeightPx * 0.7f)
-    val maxDragY = screenHeightPx * 0.2f
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val containerWidthPx = with(density) { maxWidth.toPx() }
+        val containerHeightPx = with(density) { maxHeight.toPx() }
+        val isCompactHeight = maxHeight < 500.dp
+        val pipWidthDp = if (isCompactHeight) 208.dp else 252.dp
+        val pipWidthPx = with(density) { pipWidthDp.toPx() }
+        var pipHeightPx by remember(pipWidthDp) { mutableFloatStateOf(0f) }
+        val effectivePipHeightPx = if (pipHeightPx > 0f) {
+            pipHeightPx
+        } else {
+            (pipWidthPx * 9f / 16f) + with(density) { 64.dp.toPx() }
+        }
+        val safeInsets = WindowInsets.safeDrawing
+        val leftInsetPx = safeInsets.getLeft(density, layoutDirection).toFloat()
+        val topInsetPx = safeInsets.getTop(density).toFloat()
+        val rightInsetPx = safeInsets.getRight(density, layoutDirection).toFloat()
+        val bottomInsetPx = safeInsets.getBottom(density).toFloat()
+        val edgeMarginPx = with(density) { 12.dp.toPx() }
+        val bottomClearancePx = with(density) { (if (isCompactHeight) 74.dp else 80.dp).toPx() }
+        val bounds = computeCornerPipBounds(
+            containerWidthPx = containerWidthPx,
+            containerHeightPx = containerHeightPx,
+            pipWidthPx = pipWidthPx,
+            pipHeightPx = effectivePipHeightPx,
+            leftInsetPx = leftInsetPx,
+            topInsetPx = topInsetPx,
+            rightInsetPx = rightInsetPx,
+            bottomInsetPx = bottomInsetPx,
+            edgeMarginPx = edgeMarginPx,
+            bottomClearancePx = bottomClearancePx
+        )
+        val latestBounds by rememberUpdatedState(bounds)
 
-    Box(
-        modifier = modifier
-            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-            .pointerInput(density, config) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    offsetX = (offsetX + dragAmount.x).coerceIn(minDragX, maxDragX)
-                    offsetY = (offsetY + dragAmount.y).coerceIn(minDragY, maxDragY)
+        Box(
+            modifier = Modifier
+                .offset {
+                    val (px, py) = resolvePipPosition(bounds, fractionX, fractionY)
+                    IntOffset(px.roundToInt(), py.roundToInt())
                 }
-            }
-            .shadow(12.dp, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .width(260.dp)
-    ) {
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val b = latestBounds
+                        val (curX, curY) = resolvePipPosition(b, fractionX, fractionY)
+                        val nextX = (curX + dragAmount.x).coerceIn(b.minX, b.maxX)
+                        val nextY = (curY + dragAmount.y).coerceIn(b.minY, b.maxY)
+                        val spanX = b.maxX - b.minX
+                        val spanY = b.maxY - b.minY
+                        fractionX = if (spanX > 1f) ((nextX - b.minX) / spanX).coerceIn(0f, 1f) else 1f
+                        fractionY = if (spanY > 1f) ((nextY - b.minY) / spanY).coerceIn(0f, 1f) else 1f
+                    }
+                }
+                .onSizeChanged { if (it.height > 0) pipHeightPx = it.height.toFloat() }
+                .shadow(12.dp, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .width(pipWidthDp)
+        ) {
         Column {
             Box(
                 modifier = Modifier
@@ -234,5 +308,6 @@ fun CornerPipPlayer(
                 }
             }
         }
+    }
     }
 }

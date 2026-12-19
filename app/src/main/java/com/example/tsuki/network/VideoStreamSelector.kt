@@ -182,6 +182,24 @@ object VideoStreamSelector {
         return "${height}p$fpsPart$hdrPart"
     }
 
+    fun codecPriority(codec: String?): Int {
+        val c = codec?.lowercase(Locale.ROOT) ?: return 1
+        return when {
+            c.contains("avc1") || c.contains("h264") || c.contains("avc") -> 3
+            c.contains("vp9") || c.contains("vp09") -> 2
+            c.contains("av01") || c.contains("av1") -> 0
+            else -> 1
+        }
+    }
+
+    fun pickPreferredStreamForLabel(candidates: List<QualityOption>): QualityOption? {
+        if (candidates.isEmpty()) return null
+        return candidates.maxWithOrNull(
+            compareBy<QualityOption> { codecPriority(it.codec) }
+                .thenBy { it.bitrate }
+        )
+    }
+
     fun selectQualityOption(
         qualities: List<QualityOption>,
         preferredLabel: String,
@@ -213,9 +231,15 @@ object VideoStreamSelector {
         }
         if (preferredLabel.equals("Auto", ignoreCase = true)) {
             val maxHeight = if (isMetered) 720 else 1080
-            return qualities
-                .filter { it.height in 1..maxHeight }
-                .maxWithOrNull(compareBy<QualityOption> { it.height }.thenBy { it.fps }.thenBy { it.bitrate })
+            val pool = qualities.filter { it.height in 1..maxHeight }
+            val sdrPool = pool.filter { !it.isHdr }.ifEmpty { pool }
+            return sdrPool
+                .maxWithOrNull(
+                    compareBy<QualityOption> { it.height }
+                        .thenBy { it.fps }
+                        .thenBy { codecPriority(it.codec) }
+                        .thenBy { it.bitrate }
+                )
                 ?: qualities.minByOrNull { if (it.height > 0) it.height else Int.MAX_VALUE }
         }
 

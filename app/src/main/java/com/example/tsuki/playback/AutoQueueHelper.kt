@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.TSukiInnerTubeClient
+import com.example.tsuki.network.video.fetchRelatedPage
+import com.example.tsuki.network.video.toMediaTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -26,12 +28,35 @@ class AutoQueueHelper private constructor(private val client: TSukiInnerTubeClie
     suspend fun extendQueue(
         current: MediaTrack,
         existingQueue: List<MediaTrack> = emptyList(),
-        userLibraryPool: List<MediaTrack> = emptyList()
+        userLibraryPool: List<MediaTrack> = emptyList(),
+        forVideo: Boolean = current.isVideoItem,
+        cookie: String? = null,
+        visitorData: String? = null,
+        dataSyncId: String? = null
     ): List<MediaTrack> = withContext(Dispatchers.IO) {
         try {
             if (current.isLocal) return@withContext emptyList()
             val videoId = current.videoId ?: current.id
             if (videoId.length != 11) return@withContext emptyList()
+
+            val existingIds = existingQueue.mapNotNull { it.videoId ?: it.id }.toSet() + videoId
+
+            if (forVideo) {
+                val page = fetchRelatedPage(
+                    videoId = videoId,
+                    continuation = null,
+                    cookie = cookie,
+                    visitorData = visitorData,
+                    dataSyncId = dataSyncId
+                )
+                val selected = page.videos
+                    .map { it.toMediaTrack() }
+                    .distinctBy { it.videoId ?: it.id }
+                    .filter { (it.videoId ?: it.id) !in existingIds }
+                    .take(MAX_AUTO_QUEUE_ITEMS)
+                Log.d(TAG, "Auto-extended video queue with ${selected.size} tracks for $videoId")
+                return@withContext selected
+            }
 
             val related = client.fetchRelatedTracks(videoId).orEmpty()
             if (related.isEmpty() && userLibraryPool.isEmpty()) {
@@ -39,7 +64,6 @@ class AutoQueueHelper private constructor(private val client: TSukiInnerTubeClie
                 return@withContext emptyList()
             }
 
-            val existingIds = existingQueue.mapNotNull { it.videoId ?: it.id }.toSet() + videoId
             val selected = (related + userLibraryPool)
                 .distinctBy { it.videoId ?: it.id }
                 .filter { (it.videoId ?: it.id) !in existingIds }

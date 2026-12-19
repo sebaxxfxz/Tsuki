@@ -358,7 +358,7 @@ fun ChannelScreen(
     val effectiveName = if (rawName.isBlank() || isRawNameInvalid) {
         if (metadata != null || !isLoadingVideos) "Canal" else ""
     } else rawName
-    val effectiveAvatar = metadata?.avatarUrl ?: avatarUrl
+    val effectiveAvatar = metadata?.avatarUrl?.takeIf { it.isNotBlank() } ?: avatarUrl?.takeIf { it.isNotBlank() }
     val effectiveSubs = metadata?.subscriberText ?: subscriberText ?: ""
     val banner = metadata?.bannerUrl
     val mergedAboutDescription = aboutDetails?.description?.takeIf { it.isNotBlank() } ?: metadata?.description
@@ -469,7 +469,7 @@ fun ChannelScreen(
                     ) {
                         if (!banner.isNullOrBlank()) {
                             AsyncImage(
-                                model = com.example.tsuki.ui.components.rememberHiResImageModel(banner),
+                                model = com.example.tsuki.ui.components.rememberBannerImageModel(banner),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -497,29 +497,11 @@ fun ChannelScreen(
                             .padding(horizontal = 16.dp)
                             .offset(y = (-24).dp)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(72.dp)
-                        ) {
-                            if (!effectiveAvatar.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = com.example.tsuki.ui.components.rememberAvatarImageModel(effectiveAvatar),
-                                    contentDescription = effectiveName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                    Text(
-                                        text = effectiveName.trim().firstOrNull()?.uppercase() ?: "C",
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                        }
+                        com.example.tsuki.ui.components.ChannelAvatar(
+                            avatarUrl = effectiveAvatar,
+                            channelName = effectiveName,
+                            size = 72.dp
+                        )
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                             Text(
                                 text = effectiveName,
@@ -711,7 +693,7 @@ fun ChannelScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(videoSortChips, key = { it.title }) { chip ->
+                                itemsIndexed(videoSortChips, key = { idx, chip -> "${chip.title}_$idx" }) { _, chip ->
                                     FilterChip(
                                         selected = selectedVideoSort == chip.title,
                                         onClick = { selectVideoSort(chip) },
@@ -883,7 +865,7 @@ fun ChannelScreen(
                             }
                         }
                     } else {
-                        items(playlists, key = { "pl_${it.id}" }) { playlist ->
+                        itemsIndexed(playlists, key = { idx, pl -> "pl_${pl.id}_$idx" }) { _, playlist ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1164,7 +1146,7 @@ private fun ChannelPlaylistSheet(
                     modifier = Modifier.heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(tracks, key = { it.id }) { video ->
+                    itemsIndexed(tracks, key = { idx, track -> "${track.id}_$idx" }) { _, video ->
                         ChannelVideoRow(video = video, onClick = {
                             playerController?.playQueue(tracks, tracks.indexOf(video).coerceAtLeast(0), true)
                             onDismiss()

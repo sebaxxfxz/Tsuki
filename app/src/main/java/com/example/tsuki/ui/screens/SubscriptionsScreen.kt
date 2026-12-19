@@ -177,9 +177,9 @@ fun SubscriptionsScreen(
             val parts = entry.split("|")
             if (parts.isEmpty() || parts[0].isBlank()) null
             else TSukiChannelSubscription(
-                channelId = parts[0],
-                channelName = parts.getOrNull(1) ?: parts[0],
-                channelThumbnail = parts.getOrNull(2) ?: ""
+                channelId = com.example.tsuki.network.ImageUrlPolicy.unescapeSubscriptionField(parts[0]),
+                channelName = com.example.tsuki.network.ImageUrlPolicy.unescapeSubscriptionField(parts.getOrNull(1) ?: parts[0]),
+                channelThumbnail = com.example.tsuki.network.ImageUrlPolicy.unescapeSubscriptionField(parts.getOrNull(2) ?: "")
             )
         }
         val distinct = list.distinctBy { it.channelId }
@@ -385,7 +385,7 @@ fun SubscriptionsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                itemsIndexed(displaySubs, key = { index, sub -> "${sub.channelId}_$index" }) { _, sub ->
+                itemsIndexed(displaySubs, key = { _, sub -> sub.channelId }) { _, sub ->
                     val isSelected = selectedChannelId == sub.channelId
                     val isMuted = sub.channelId in blockedChannels
                     val isFav = favChannels.any { it.substringBefore("|") == sub.channelId }
@@ -403,18 +403,14 @@ fun SubscriptionsScreen(
                             )
                     ) {
                         Box(contentAlignment = Alignment.BottomEnd) {
-                            AsyncImage(
-                                model = com.example.tsuki.ui.components.rememberAvatarImageModel(sub.channelThumbnail),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .then(
-                                        if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                        else Modifier
-                                    )
+                            com.example.tsuki.ui.components.ChannelAvatar(
+                                avatarUrl = sub.channelThumbnail,
+                                channelName = sub.channelName,
+                                size = 56.dp,
+                                modifier = Modifier.then(
+                                    if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                    else Modifier
+                                )
                             )
                             if (isFav) {
                                 Surface(
@@ -608,11 +604,10 @@ fun SubscriptionsScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            AsyncImage(
-                                                model = com.example.tsuki.ui.components.rememberAvatarImageModel(sub?.channelThumbnail),
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
+                                            com.example.tsuki.ui.components.ChannelAvatar(
+                                                avatarUrl = sub?.channelThumbnail,
+                                                channelName = sub?.channelName ?: groupVideos.firstOrNull()?.artist,
+                                                size = 28.dp
                                             )
                                             Text(
                                                 sub?.channelName ?: groupVideos.firstOrNull()?.artist.orEmpty(),
@@ -630,9 +625,10 @@ fun SubscriptionsScreen(
                                         }
                                     }
                                 }
+                                val uniqueGroupVideos = groupVideos.distinctBy { it.id }
                                 itemsIndexed(
-                                    items = groupVideos,
-                                    key = { index, track -> "g_${channelId}_${track.id}_$index" }
+                                    items = uniqueGroupVideos,
+                                    key = { _, track -> "g_${channelId}_${track.id}" }
                                 ) { _, track ->
                                     val playIndex = filtered.indexOf(track)
                                     VideoCardEnhanced(
@@ -667,14 +663,15 @@ fun SubscriptionsScreen(
                             contentPadding = PaddingValues(bottom = 120.dp, top = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val uniqueFiltered = filtered.distinctBy { it.id }
                             itemsIndexed(
-                                items = filtered,
-                                key = { index, track -> "${track.id}_$index" }
+                                items = uniqueFiltered,
+                                key = { _, track -> track.id }
                             ) { index, track ->
                                 VideoCardEnhanced(
                                     video = track,
                                     onClick = {
-                                        playerController?.playQueue(filtered, index, playAsVideo = true)
+                                        playerController?.playQueue(uniqueFiltered, index, playAsVideo = true)
                                         onExpandPlayer()
                                     },
                                     onChannelClick = { openChannelFromTrack(track) }
@@ -714,11 +711,10 @@ fun SubscriptionsScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
                     ) {
-                        AsyncImage(
-                            model = com.example.tsuki.ui.components.rememberAvatarImageModel(channel.channelThumbnail),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
+                        com.example.tsuki.ui.components.ChannelAvatar(
+                            avatarUrl = channel.channelThumbnail,
+                            channelName = channel.channelName,
+                            size = 56.dp
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -753,7 +749,10 @@ fun SubscriptionsScreen(
                                     val entry = try { favChannels.first { it.substringBefore("|") == channel.channelId } } catch (_: Exception) { null }
                                     if (entry != null) homePrefs.removeFavoriteChannel(entry)
                                 } else {
-                                    homePrefs.addFavoriteChannel("${channel.channelId}|${channel.channelName}|${channel.channelThumbnail}")
+                                    val safeId = com.example.tsuki.network.ImageUrlPolicy.escapeSubscriptionField(channel.channelId)
+                                    val safeName = com.example.tsuki.network.ImageUrlPolicy.escapeSubscriptionField(channel.channelName)
+                                    val safeThumb = com.example.tsuki.network.ImageUrlPolicy.escapeSubscriptionField(channel.channelThumbnail)
+                                    homePrefs.addFavoriteChannel("$safeId|$safeName|$safeThumb")
                                 }
                             }
                             Toast.makeText(context, if (isFav) context.getString(R.string.subs_unfav_done) else context.getString(R.string.subs_fav_done), Toast.LENGTH_SHORT).show()

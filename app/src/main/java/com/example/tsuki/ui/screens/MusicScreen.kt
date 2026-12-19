@@ -4,6 +4,8 @@ import com.example.tsuki.ui.components.TrackCard
 import com.example.tsuki.ui.components.TrackListItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -118,6 +120,9 @@ import com.example.tsuki.ui.components.TagSongSheet
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.data.local.TsukiQuickPicksProvider
 import com.example.tsuki.data.local.SearchHistoryStore
+import com.example.tsuki.data.recommendation.MusicTasteEngine
+import com.example.tsuki.data.recommendation.MusicTasteRepository
+import com.example.tsuki.domain.model.MediaType
 import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.ShimmerChipRow
 import com.example.tsuki.ui.components.ShimmerTrackListRows
@@ -141,15 +146,57 @@ private data class TSukiPersonalizedCache(
     val likedTracks: List<MediaTrack> = emptyList(),
     val communityPlaylists: List<CommunityPlaylistEntry> = emptyList(),
     val featuredArtists: List<MusicArtistItem> = emptyList(),
-    val featuredAlbums: List<MusicAlbumItem> = emptyList()
+    val featuredAlbums: List<MusicAlbumItem> = emptyList(),
+    val quickPicks: List<MediaTrack> = emptyList()
 )
 
+internal object MusicFeedReloadPolicy {
+    fun shouldReloadPrimary(
+        sessionLoadedAccountId: String?,
+        currentAccountId: String,
+        lastHandledRefreshSignal: Int,
+        refreshSignal: Int
+    ): Boolean {
+        if (sessionLoadedAccountId != currentAccountId) return true
+        if (refreshSignal != lastHandledRefreshSignal) return true
+        return false
+    }
+
+    fun shouldReloadSecondary(
+        loadedAccountId: String?,
+        currentAccountId: String,
+        loadedSignal: Int,
+        refreshSignal: Int
+    ): Boolean {
+        if (loadedAccountId != currentAccountId) return true
+        if (refreshSignal != loadedSignal) return true
+        return false
+    }
+}
+
 internal object MusicHomeMemory {
-    private const val MAX_AGE_MS = 5 * 60_000L
     const val DISCOVERY_MAX_AGE_MS = 30 * 60_000L
 
     @Volatile var savedAt = 0L
     @Volatile var accountId = ""
+    @Volatile var sessionLoadedAccountId: String? = null
+    @Volatile var lastHandledRefreshSignal: Int = -1
+    @Volatile var quickPicksLoadedAccountId: String? = null
+    @Volatile var quickPicksLoadedSignal: Int = -1
+    @Volatile var discoveryLoadedAccountId: String? = null
+    @Volatile var discoveryLoadedSignal: Int = -1
+    @Volatile var adaptiveLoadedAccountId: String? = null
+    @Volatile var adaptiveLoadedSignal: Int = -1
+    @Volatile var similarLoadedAccountId: String? = null
+    @Volatile var similarLoadedSignal: Int = -1
+    @Volatile var forgottenLoadedAccountId: String? = null
+    @Volatile var forgottenLoadedSignal: Int = -1
+    @Volatile var accountInfoFetchedKey: String? = null
+    @Volatile var weeklyLoadedAccountId: String? = null
+    @Volatile var weeklyLoadedSignal: Int = -1
+    @Volatile var headerWeeklyReport: com.example.tsuki.data.local.WrappedPeriodReport? = null
+    @Volatile var weeklySongsCount: Int = 0
+    @Volatile var sessionSeed: Long = System.currentTimeMillis() / (15L * 60_000L)
     @Volatile var discoverySavedAt = 0L
     @Volatile var discoverySeedKey = ""
     @Volatile var sections: List<TSukiFeedSection> = emptyList()
@@ -161,9 +208,20 @@ internal object MusicHomeMemory {
     @Volatile var communityPlaylists: List<CommunityPlaylistEntry> = emptyList()
     @Volatile var featuredArtists: List<MusicArtistItem> = emptyList()
     @Volatile var featuredAlbums: List<MusicAlbumItem> = emptyList()
+    @Volatile var quickPicks: List<MediaTrack> = emptyList()
+    @Volatile var forgottenTracks: List<MediaTrack> = emptyList()
+    @Volatile var localHistorySnapshot: List<MediaTrack> = emptyList()
+    @Volatile var homeCommunityPlaylists: List<TSukiPlaylist> = emptyList()
+    @Volatile var homeArtists: List<MusicArtistItem> = emptyList()
+    @Volatile var homeAlbums: List<MusicAlbumItem> = emptyList()
 
     fun isFresh(currentAccountId: String = accountId): Boolean =
-        System.currentTimeMillis() - savedAt < MAX_AGE_MS && sections.isNotEmpty() && accountId == currentAccountId
+        !MusicFeedReloadPolicy.shouldReloadPrimary(
+            sessionLoadedAccountId = sessionLoadedAccountId,
+            currentAccountId = currentAccountId,
+            lastHandledRefreshSignal = lastHandledRefreshSignal,
+            refreshSignal = MusicRefreshBus.refreshFlow.value
+        )
 
     fun isDiscoveryFresh(seedKey: String): Boolean =
         System.currentTimeMillis() - discoverySavedAt < DISCOVERY_MAX_AGE_MS &&
@@ -176,6 +234,20 @@ internal object MusicHomeMemory {
     fun invalidateDiscovery() {
         discoverySavedAt = 0L
         discoverySeedKey = ""
+    }
+
+    fun prepareForManualRefresh() {
+        sessionLoadedAccountId = null
+        lastHandledRefreshSignal = -1
+        quickPicksLoadedSignal = -1
+        discoveryLoadedSignal = -1
+        adaptiveLoadedSignal = -1
+        similarLoadedSignal = -1
+        forgottenLoadedSignal = -1
+        weeklyLoadedSignal = -1
+        discoverySavedAt = 0L
+        discoverySeedKey = ""
+        sessionSeed = System.currentTimeMillis() / (15L * 60_000L)
     }
 
     fun store(s: List<TSukiFeedSection>, p: List<TSukiPlaylist>, h: List<MediaTrack>) {
@@ -195,6 +267,24 @@ internal object MusicHomeMemory {
     fun invalidate() {
         savedAt = 0L
         accountId = ""
+        sessionLoadedAccountId = null
+        lastHandledRefreshSignal = -1
+        quickPicksLoadedAccountId = null
+        quickPicksLoadedSignal = -1
+        discoveryLoadedAccountId = null
+        discoveryLoadedSignal = -1
+        adaptiveLoadedAccountId = null
+        adaptiveLoadedSignal = -1
+        similarLoadedAccountId = null
+        similarLoadedSignal = -1
+        forgottenLoadedAccountId = null
+        forgottenLoadedSignal = -1
+        accountInfoFetchedKey = null
+        weeklyLoadedAccountId = null
+        weeklyLoadedSignal = -1
+        headerWeeklyReport = null
+        weeklySongsCount = 0
+        sessionSeed = System.currentTimeMillis() / (15L * 60_000L)
         discoverySavedAt = 0L
         discoverySeedKey = ""
         sections = emptyList()
@@ -206,6 +296,14 @@ internal object MusicHomeMemory {
         communityPlaylists = emptyList()
         featuredArtists = emptyList()
         featuredAlbums = emptyList()
+        quickPicks = emptyList()
+        forgottenTracks = emptyList()
+        localHistorySnapshot = emptyList()
+        homeCommunityPlaylists = emptyList()
+        homeArtists = emptyList()
+        homeAlbums = emptyList()
+        MusicAdaptiveMemory.cacheKey = ""
+        MusicAdaptiveMemory.sections = emptyList()
     }
 }
 
@@ -232,8 +330,10 @@ private fun dedupeFeedSections(sections: List<TSukiFeedSection>): List<TSukiFeed
     }
 }
 
+private val normalizeFeedKeyRegex = Regex("[^\\p{L}\\p{N}]+")
+
 private fun normalizeFeedKey(text: String): String =
-    text.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    text.lowercase().replace(normalizeFeedKeyRegex, " ").trim()
 
 private fun diversifyCommunityPlaylists(
     homePlaylists: List<TSukiPlaylist>,
@@ -320,10 +420,13 @@ fun MusicScreen(
     LaunchedEffect(currentAccountId, cookie) {
         val c = cookie
         if (!c.isNullOrBlank() && currentAccountId.isNotBlank()) {
+            val fetchKey = "$currentAccountId:${c.hashCode()}"
+            if (MusicHomeMemory.accountInfoFetchedKey == fetchKey) return@LaunchedEffect
             val fresh = withContext(Dispatchers.IO) {
                 innerTubeClient.fetchAccountInfo(c, visitorData)
             }
             if (fresh != null) {
+                MusicHomeMemory.accountInfoFetchedKey = fetchKey
                 authManager.updateActiveAccountInfo(fresh)
             }
         }
@@ -339,57 +442,82 @@ fun MusicScreen(
     var selectedArtistChannelAvatar by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAlbum by remember { mutableStateOf<MusicAlbumItem?>(null) }
     val detailSnack = remember { SnackbarHostState() }
-    val playerState = playerController?.uiState?.collectAsStateWithLifecycle()?.value
 
-    var personalizedSections by remember { mutableStateOf<List<TSukiFeedSection>>(emptyList()) }
+    var personalizedSections by remember { mutableStateOf(MusicHomeMemory.sections) }
     var isPersonalizedLoading by remember { mutableStateOf(false) }
-    var userPlaylists by remember { mutableStateOf<List<TSukiPlaylist>>(emptyList()) }
-    var personalizedContinuation by remember { mutableStateOf<String?>(null) }
-    var similarSections by remember { mutableStateOf<List<TSukiFeedSection>>(emptyList()) }
-    var likedTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    var userPlaylists by remember { mutableStateOf(MusicHomeMemory.playlists) }
+    var personalizedContinuation by remember { mutableStateOf(MusicHomeMemory.continuation) }
+    var similarSections by remember { mutableStateOf(MusicHomeMemory.similarSections) }
+    var likedTracks by remember { mutableStateOf(MusicHomeMemory.likedTracks) }
     var isSessionExpired by remember { mutableStateOf(false) }
     val historyManager = remember { WatchHistoryManager.getInstance(context) }
-    val historyVersion by historyManager.historyVersion.collectAsStateWithLifecycle()
     val refreshSignal by MusicRefreshBus.refreshFlow.collectAsStateWithLifecycle(initialValue = 0)
-    val localRecentTracksFlow = remember(historyManager) { historyManager.recentTracksFlow(limit = 20, audioOnly = true) }
-    val localRecentTracks by localRecentTracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    var localHistorySnapshot by remember { mutableStateOf(MusicHomeMemory.localHistorySnapshot) }
     var cloudHistoryTracks by remember { mutableStateOf(MusicHomeMemory.history) }
-    val effectiveHistoryTracks = remember(localRecentTracks, cloudHistoryTracks) {
-        (localRecentTracks + cloudHistoryTracks).distinctBy { it.videoId ?: it.id }
+    val effectiveHistoryTracks = remember(localHistorySnapshot, cloudHistoryTracks) {
+        (localHistorySnapshot + cloudHistoryTracks).distinctBy { it.videoId ?: it.id }
     }
-    val historyBucket = historyVersion / 3L
-    val sessionRotationSeed = remember { System.currentTimeMillis() / (15L * 60_000L) }
+    val sessionRotationSeed = MusicHomeMemory.sessionSeed
     val quickPicksProvider = remember(innerTubeClient, dataSaverActive) {
         TsukiQuickPicksProvider(context, if (dataSaverActive) null else innerTubeClient)
     }
-    var quickPicksTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
+    var quickPicksTracks by remember { mutableStateOf(MusicHomeMemory.quickPicks) }
     var adaptiveSections by remember { mutableStateOf(MusicAdaptiveMemory.sections) }
-    var lastSimilarSeedsKey by remember { mutableStateOf<String?>(null) }
-    var homeCommunityPlaylists by remember { mutableStateOf<List<TSukiPlaylist>>(emptyList()) }
+    var homeCommunityPlaylists by remember { mutableStateOf(MusicHomeMemory.homeCommunityPlaylists) }
     var communityPlaylists by remember { mutableStateOf(MusicHomeMemory.communityPlaylists) }
-    var homeArtists by remember { mutableStateOf<List<MusicArtistItem>>(emptyList()) }
-    var homeAlbums by remember { mutableStateOf<List<MusicAlbumItem>>(emptyList()) }
+    var homeArtists by remember { mutableStateOf(MusicHomeMemory.homeArtists) }
+    var homeAlbums by remember { mutableStateOf(MusicHomeMemory.homeAlbums) }
     var featuredArtists by remember { mutableStateOf(MusicHomeMemory.featuredArtists) }
     var featuredAlbums by remember { mutableStateOf(MusicHomeMemory.featuredAlbums) }
-    var forgottenTracks by remember { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var primaryFeedReady by remember { mutableStateOf(MusicHomeMemory.isFresh(currentAccountId)) }
-    var cacheHydrated by remember { mutableStateOf(false) }
+    var forgottenTracks by remember { mutableStateOf(MusicHomeMemory.forgottenTracks) }
+    var primaryFeedReady by remember {
+        mutableStateOf(
+            !MusicFeedReloadPolicy.shouldReloadPrimary(
+                sessionLoadedAccountId = MusicHomeMemory.sessionLoadedAccountId,
+                currentAccountId = currentAccountId,
+                lastHandledRefreshSignal = MusicHomeMemory.lastHandledRefreshSignal,
+                refreshSignal = refreshSignal
+            )
+        )
+    }
+    var cacheHydrated by remember { mutableStateOf(MusicHomeMemory.sessionLoadedAccountId == currentAccountId) }
     var diskCacheValidForSaver by remember { mutableStateOf(false) }
 
-    LaunchedEffect(historyVersion, cloudHistoryTracks, likedTracks, visitorData, refreshSignal) {
+    LaunchedEffect(primaryFeedReady, refreshSignal, currentAccountId, dataSaverActive) {
+        if (!primaryFeedReady) return@LaunchedEffect
+        if (!MusicFeedReloadPolicy.shouldReloadSecondary(
+                loadedAccountId = MusicHomeMemory.quickPicksLoadedAccountId,
+                currentAccountId = currentAccountId,
+                loadedSignal = MusicHomeMemory.quickPicksLoadedSignal,
+                refreshSignal = refreshSignal
+            )
+        ) {
+            if (quickPicksTracks.isEmpty() && MusicHomeMemory.quickPicks.isNotEmpty()) {
+                quickPicksTracks = MusicHomeMemory.quickPicks
+            }
+            return@LaunchedEffect
+        }
         val likedIds = likedTracks.mapNotNull { it.videoId ?: it.id }.toSet()
         val dynamicSeed = TsukiQuickPicksProvider.currentDailySeed() * 31L +
             sessionRotationSeed * 17L +
-            refreshSignal * 997L +
-            historyVersion
+            refreshSignal * 997L
+        val extraCandidates = personalizedSections.flatMap { it.tracks }.take(30) +
+            cloudHistoryTracks.take(20) +
+            likedTracks.take(20)
         val picks = quickPicksProvider.getQuickPicks(
             likedTrackIds = likedIds,
             visitorData = visitorData,
             targetCount = 20,
             seed = dynamicSeed,
-            extraCandidates = cloudHistoryTracks + likedTracks.take(20)
+            extraCandidates = extraCandidates
         )
-        quickPicksTracks = picks
+        if (picks.isNotEmpty() || quickPicksTracks.isEmpty()) {
+            quickPicksTracks = picks
+            MusicHomeMemory.quickPicks = picks
+        }
+        MusicHomeMemory.quickPicksLoadedAccountId = currentAccountId
+        MusicHomeMemory.quickPicksLoadedSignal = refreshSignal
     }
 
     val playerPrefs = remember { com.example.tsuki.data.local.PlayerPreferences(context) }
@@ -409,7 +537,7 @@ fun MusicScreen(
     val scope = rememberCoroutineScope()
     val extractor = remember { YouTubeExtractor() }
     val focusManager = LocalFocusManager.current
-    var headerWeeklyReport by remember { mutableStateOf<com.example.tsuki.data.local.WrappedPeriodReport?>(null) }
+    var headerWeeklyReport by remember { mutableStateOf(MusicHomeMemory.headerWeeklyReport) }
     var openedWrappedReport by remember { mutableStateOf<com.example.tsuki.data.local.WrappedPeriodReport?>(null) }
     var dismissedWrappedWeekStart by remember { mutableStateOf<Long?>(null) }
     val showWrappedOverlay = openedWrappedReport != null
@@ -435,16 +563,37 @@ fun MusicScreen(
             onDismiss = { openedWrappedReport = null }
         )
     }
-    var weeklySongsCount: Int by remember { mutableIntStateOf(0) }
+    var weeklySongsCount: Int by remember { mutableIntStateOf(MusicHomeMemory.weeklySongsCount) }
 
-    LaunchedEffect(refreshSignal, historyVersion) {
+    LaunchedEffect(refreshSignal, currentAccountId) {
         if (showWrappedOverlay) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            val closedWeek = historyManager.getWeeklyWrappedReport(inProgress = false)
-            val currentWeek = historyManager.getWeeklyWrappedReport(inProgress = true)
-            headerWeeklyReport = closedWeek
-            weeklySongsCount = currentWeek?.plays ?: closedWeek?.plays ?: 0
+        if (!MusicFeedReloadPolicy.shouldReloadSecondary(
+                loadedAccountId = MusicHomeMemory.weeklyLoadedAccountId,
+                currentAccountId = currentAccountId,
+                loadedSignal = MusicHomeMemory.weeklyLoadedSignal,
+                refreshSignal = refreshSignal
+            )
+        ) {
+            if (headerWeeklyReport == null && MusicHomeMemory.headerWeeklyReport != null) {
+                headerWeeklyReport = MusicHomeMemory.headerWeeklyReport
+            }
+            if (weeklySongsCount == 0 && MusicHomeMemory.weeklySongsCount > 0) {
+                weeklySongsCount = MusicHomeMemory.weeklySongsCount
+            }
+            return@LaunchedEffect
         }
+        val (closedWeek, currentWeek) = withContext(Dispatchers.IO) {
+            val closed = historyManager.getWeeklyWrappedReport(inProgress = false)
+            val current = historyManager.getWeeklyWrappedReport(inProgress = true)
+            closed to current
+        }
+        val count = currentWeek?.plays ?: closedWeek?.plays ?: 0
+        headerWeeklyReport = closedWeek
+        weeklySongsCount = count
+        MusicHomeMemory.headerWeeklyReport = closedWeek
+        MusicHomeMemory.weeklySongsCount = count
+        MusicHomeMemory.weeklyLoadedAccountId = currentAccountId
+        MusicHomeMemory.weeklyLoadedSignal = refreshSignal
     }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -471,7 +620,8 @@ fun MusicScreen(
                             likedTracks = likedTracks.take(60),
                             communityPlaylists = communityPlaylists,
                             featuredArtists = featuredArtists,
-                            featuredAlbums = featuredAlbums
+                            featuredAlbums = featuredAlbums,
+                            quickPicks = quickPicksTracks.take(20)
                         )
                     )
                 )
@@ -480,6 +630,10 @@ fun MusicScreen(
     }
 
     LaunchedEffect(currentAccountId) {
+        if (MusicHomeMemory.sessionLoadedAccountId == currentAccountId) {
+            cacheHydrated = true
+            return@LaunchedEffect
+        }
         diskCacheValidForSaver = false
         val cached = withContext(Dispatchers.IO) {
             try {
@@ -507,6 +661,10 @@ fun MusicScreen(
                 likedTracks = cached.likedTracks
                 MusicHomeMemory.likedTracks = cached.likedTracks
             }
+            if (quickPicksTracks.isEmpty() && cached.quickPicks.isNotEmpty()) {
+                quickPicksTracks = cached.quickPicks
+                MusicHomeMemory.quickPicks = cached.quickPicks
+            }
             val discoveryAge = System.currentTimeMillis() - (if (cached.discoverySavedAt > 0L) cached.discoverySavedAt else cached.savedAt)
             if (communityPlaylists.isEmpty() && cached.communityPlaylists.isNotEmpty()) {
                 communityPlaylists = cached.communityPlaylists
@@ -531,16 +689,41 @@ fun MusicScreen(
         cacheHydrated = true
     }
 
-    LaunchedEffect(historyVersion, refreshSignal) {
-        forgottenTracks = withContext(Dispatchers.IO) {
+    LaunchedEffect(refreshSignal, currentAccountId) {
+        if (!MusicFeedReloadPolicy.shouldReloadSecondary(
+                loadedAccountId = MusicHomeMemory.forgottenLoadedAccountId,
+                currentAccountId = currentAccountId,
+                loadedSignal = MusicHomeMemory.forgottenLoadedSignal,
+                refreshSignal = refreshSignal
+            )
+        ) {
+            if (forgottenTracks.isEmpty() && MusicHomeMemory.forgottenTracks.isNotEmpty()) {
+                forgottenTracks = MusicHomeMemory.forgottenTracks
+            }
+            return@LaunchedEffect
+        }
+        val loadedForgotten = withContext(Dispatchers.IO) {
             runCatching { historyManager.getForgottenFavorites(limit = 12) }.getOrDefault(emptyList())
         }
+        forgottenTracks = loadedForgotten
+        MusicHomeMemory.forgottenTracks = loadedForgotten
+        MusicHomeMemory.forgottenLoadedAccountId = currentAccountId
+        MusicHomeMemory.forgottenLoadedSignal = refreshSignal
     }
 
-    LaunchedEffect(isOnline, primaryFeedReady, refreshSignal, historyBucket, cloudHistoryTracks.size, dataSaverActive) {
+    LaunchedEffect(isOnline, primaryFeedReady, refreshSignal, dataSaverActive, currentAccountId) {
         if (dataSaverActive || !isOnline || !primaryFeedReady) return@LaunchedEffect
+        if (!MusicFeedReloadPolicy.shouldReloadSecondary(
+                loadedAccountId = MusicHomeMemory.discoveryLoadedAccountId,
+                currentAccountId = currentAccountId,
+                loadedSignal = MusicHomeMemory.discoveryLoadedSignal,
+                refreshSignal = refreshSignal
+            )
+        ) {
+            return@LaunchedEffect
+        }
 
-        val discoverySeedKey = "${historyBucket}_${cloudHistoryTracks.firstOrNull()?.id.orEmpty()}_${likedTracks.firstOrNull()?.id.orEmpty()}"
+        val discoverySeedKey = "${cloudHistoryTracks.firstOrNull()?.id.orEmpty()}_${likedTracks.firstOrNull()?.id.orEmpty()}"
         val discoveryStale = !MusicHomeMemory.isDiscoveryFresh(discoverySeedKey)
         val needCommunity = refreshSignal > 0 ||
             discoveryStale ||
@@ -548,10 +731,14 @@ fun MusicScreen(
             communityPlaylists.none { it.previewTracks.size >= 3 }
         val needArtists = refreshSignal > 0 || discoveryStale || featuredArtists.isEmpty()
         val needAlbums = refreshSignal > 0 || discoveryStale || featuredAlbums.isEmpty()
-        if (!needCommunity && !needArtists && !needAlbums) return@LaunchedEffect
+        if (!needCommunity && !needArtists && !needAlbums) {
+            MusicHomeMemory.discoveryLoadedAccountId = currentAccountId
+            MusicHomeMemory.discoveryLoadedSignal = refreshSignal
+            return@LaunchedEffect
+        }
 
         val rotationRng = java.util.Random(
-            sessionRotationSeed * 31L + refreshSignal * 997L + historyBucket * 53L + System.currentTimeMillis() / (15L * 60_000L)
+            sessionRotationSeed * 31L + refreshSignal * 997L
         )
 
         val seedArtists = withContext(Dispatchers.IO) {
@@ -562,7 +749,7 @@ fun MusicScreen(
                     .map { it.artist.trim() }
                     .filter { it.isNotBlank() }
             }.getOrDefault(emptyList())
-            val fromRecent = (localRecentTracks.take(15) + cloudHistoryTracks.take(15))
+            val fromRecent = (localHistorySnapshot.take(15) + cloudHistoryTracks.take(15))
                 .mapNotNull { t ->
                     com.example.tsuki.data.local.ArtistNameNormalizer
                         .extractPrimaryArtist(t.artist, t.album)
@@ -587,7 +774,7 @@ fun MusicScreen(
                     .takeIf { it.isNotBlank() }
             }
             val seen = mutableSetOf<String>()
-            val userPool = (fromRecent + tasteArtists + fromHistory + fromAccount)
+            val userPool = (tasteArtists + fromHistory + fromAccount + fromRecent)
                 .filter { name ->
                     val key = normalizeFeedKey(name)
                     key.isNotBlank() && seen.add(key)
@@ -619,7 +806,7 @@ fun MusicScreen(
                         val jobs: List<kotlinx.coroutines.Deferred<Pair<String, List<TSukiPlaylist>>>> =
                             seedArtists.take(5).mapIndexed { idx, seed ->
                                 async {
-                                    val suffix = queryModifiers[(idx + refreshSignal + historyBucket.toInt()).let { Math.floorMod(it, queryModifiers.size) }]
+                                    val suffix = queryModifiers[(idx + refreshSignal + sessionRotationSeed.toInt()).let { Math.floorMod(it, queryModifiers.size) }]
                                     val list = runCatching {
                                         innerTubeClient.searchCommunityPlaylists(
                                             query = (seed + suffix).trim(),
@@ -637,12 +824,14 @@ fun MusicScreen(
                 emptyList()
             }
 
-            val foundPlaylists = diversifyCommunityPlaylists(
-                homePlaylists = fromHome,
-                seedBuckets = seedBuckets,
-                excludedIds = userPlaylistIds,
-                targetCount = 9
-            )
+            val foundPlaylists = withContext(Dispatchers.Default) {
+                diversifyCommunityPlaylists(
+                    homePlaylists = fromHome,
+                    seedBuckets = seedBuckets,
+                    excludedIds = userPlaylistIds,
+                    targetCount = 9
+                )
+            }
 
             if (foundPlaylists.isNotEmpty()) {
                 if (communityPlaylists.isEmpty()) {
@@ -658,7 +847,7 @@ fun MusicScreen(
                             firstBatch.map { pl ->
                                 async {
                                     val tracks = runCatching {
-                                        innerTubeClient.fetchPlaylistTracks(pl.id, cookieVal, visitorData, dataSyncId).take(5)
+                                        innerTubeClient.fetchPlaylistTracks(pl.id, cookieVal, visitorData, dataSyncId, maxTracks = 5).take(5)
                                     }.getOrDefault(emptyList())
                                     CommunityPlaylistEntry(
                                         playlist = pl.copy(thumbnailUrl = pl.thumbnailUrl ?: tracks.firstOrNull()?.artworkUrl),
@@ -681,7 +870,7 @@ fun MusicScreen(
                                 secondBatch.map { pl ->
                                     async {
                                         val tracks = runCatching {
-                                            innerTubeClient.fetchPlaylistTracks(pl.id, cookieVal, visitorData, dataSyncId).take(5)
+                                            innerTubeClient.fetchPlaylistTracks(pl.id, cookieVal, visitorData, dataSyncId, maxTracks = 5).take(5)
                                         }.getOrDefault(emptyList())
                                         CommunityPlaylistEntry(
                                             playlist = pl.copy(thumbnailUrl = pl.thumbnailUrl ?: tracks.firstOrNull()?.artworkUrl),
@@ -774,12 +963,26 @@ fun MusicScreen(
 
         MusicHomeMemory.discoverySavedAt = System.currentTimeMillis()
         MusicHomeMemory.discoverySeedKey = discoverySeedKey
+        MusicHomeMemory.discoveryLoadedAccountId = currentAccountId
+        MusicHomeMemory.discoveryLoadedSignal = refreshSignal
         persistHomeCache()
     }
 
-    LaunchedEffect(isOnline, primaryFeedReady, historyBucket, refreshSignal, similarSections, dataSaverActive) {
+    LaunchedEffect(isOnline, primaryFeedReady, refreshSignal, dataSaverActive, currentAccountId) {
         if (dataSaverActive || !isOnline || !primaryFeedReady) return@LaunchedEffect
-        val similarSeedIds = similarSections.flatMap { it.tracks }.map { it.id }.toSet()
+        if (!MusicFeedReloadPolicy.shouldReloadSecondary(
+                loadedAccountId = MusicHomeMemory.adaptiveLoadedAccountId,
+                currentAccountId = currentAccountId,
+                loadedSignal = MusicHomeMemory.adaptiveLoadedSignal,
+                refreshSignal = refreshSignal
+            )
+        ) {
+            if (adaptiveSections.isEmpty() && MusicAdaptiveMemory.sections.isNotEmpty()) {
+                adaptiveSections = MusicAdaptiveMemory.sections
+            }
+            return@LaunchedEffect
+        }
+        val similarSeedIds = MusicHomeMemory.similarSections.flatMap { it.tracks }.map { it.id }.toSet()
         val built = withContext(Dispatchers.IO) {
             runCatching {
                 buildMusicAdaptiveSections(
@@ -793,16 +996,48 @@ fun MusicScreen(
         if (built.isNotEmpty()) {
             adaptiveSections = built
         }
+        MusicHomeMemory.adaptiveLoadedAccountId = currentAccountId
+        MusicHomeMemory.adaptiveLoadedSignal = refreshSignal
     }
 
-    LaunchedEffect(isOnline, primaryFeedReady, historyBucket, refreshSignal, cloudHistoryTracks.size, likedTracks.size, dataSaverActive) {
+    LaunchedEffect(isOnline, primaryFeedReady, refreshSignal, dataSaverActive, currentAccountId) {
         if (dataSaverActive || !isOnline || !primaryFeedReady) return@LaunchedEffect
-        val rng = java.util.Random(sessionRotationSeed * 19L + refreshSignal * 313L + historyBucket * 41L)
-        val pool = (effectiveHistoryTracks.take(10) + likedTracks.take(10)).distinctBy { it.id }
-        val seedsForSimilar = if (pool.size <= 3) pool else (pool.take(1) + pool.drop(1).shuffled(rng).take(2))
-        val seedsKey = "${refreshSignal}_${seedsForSimilar.joinToString(",") { it.id }}"
-        if (seedsForSimilar.isNotEmpty() && seedsKey != lastSimilarSeedsKey) {
-            lastSimilarSeedsKey = seedsKey
+        if (!MusicFeedReloadPolicy.shouldReloadSecondary(
+                loadedAccountId = MusicHomeMemory.similarLoadedAccountId,
+                currentAccountId = currentAccountId,
+                loadedSignal = MusicHomeMemory.similarLoadedSignal,
+                refreshSignal = refreshSignal
+            )
+        ) {
+            return@LaunchedEffect
+        }
+        val rng = java.util.Random(sessionRotationSeed * 19L + refreshSignal * 313L)
+        val seedsForSimilar = withContext(Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
+            val tasteTracks = runCatching {
+                val repo = MusicTasteRepository.getInstance(context)
+                MusicTasteEngine.trackCandidates(repo.snapshot(), nowMs).map { c ->
+                    MediaTrack(
+                        id = c.videoId,
+                        title = c.title,
+                        artist = c.artist,
+                        artworkUrl = null,
+                        isLocal = false,
+                        mediaType = MediaType.STREAM_AUDIO,
+                        videoId = c.videoId,
+                        isVideoItem = false
+                    )
+                }
+            }.getOrDefault(emptyList())
+            val sustainedTracks = runCatching {
+                historyManager.getSustainedAudioTracks(limit = 12)
+            }.getOrDefault(emptyList())
+            val pool = (tasteTracks + sustainedTracks + likedTracks.take(15) + cloudHistoryTracks.take(10))
+                .filter { !it.isVideoItem }
+                .distinctBy { it.videoId ?: it.id }
+            pool.shuffled(rng).take(3)
+        }
+        if (seedsForSimilar.isNotEmpty()) {
             val mapped = withContext(Dispatchers.IO) {
                 runCatching {
                     innerTubeClient.fetchSimilarBlocks(seedsForSimilar, visitorData, 1, 8)
@@ -816,24 +1051,46 @@ fun MusicScreen(
                 persistHomeCache()
             }
         }
+        MusicHomeMemory.similarLoadedAccountId = currentAccountId
+        MusicHomeMemory.similarLoadedSignal = refreshSignal
     }
 
-    LaunchedEffect(isLoggedIn, cookie, refreshSignal, cacheHydrated, dataSaverActive, currentAccountId) {
+    LaunchedEffect(isLoggedIn, cookie, refreshSignal, cacheHydrated, dataSaverActive, currentAccountId, isOnline) {
         if (!cacheHydrated) return@LaunchedEffect
+        val needsReload = MusicFeedReloadPolicy.shouldReloadPrimary(
+            sessionLoadedAccountId = MusicHomeMemory.sessionLoadedAccountId,
+            currentAccountId = currentAccountId,
+            lastHandledRefreshSignal = MusicHomeMemory.lastHandledRefreshSignal,
+            refreshSignal = refreshSignal
+        )
+        if (!needsReload) {
+            personalizedSections = MusicHomeMemory.sections
+            userPlaylists = MusicHomeMemory.playlists
+            personalizedContinuation = MusicHomeMemory.continuation
+            similarSections = MusicHomeMemory.similarSections
+            if (MusicHomeMemory.likedTracks.isNotEmpty()) likedTracks = MusicHomeMemory.likedTracks
+            if (MusicHomeMemory.quickPicks.isNotEmpty()) quickPicksTracks = MusicHomeMemory.quickPicks
+            isPersonalizedLoading = false
+            primaryFeedReady = true
+            isPullRefreshing = false
+            return@LaunchedEffect
+        }
+
+        val snapshotHistory = withContext(Dispatchers.IO) {
+            runCatching { historyManager.getRecentTracks(20).filter { !it.isVideoItem } }.getOrDefault(emptyList())
+        }
+        localHistorySnapshot = snapshotHistory
+        MusicHomeMemory.localHistorySnapshot = snapshotHistory
+
         if (isLoggedIn && !cookie.isNullOrBlank()) {
-            if (dataSaverActive && diskCacheValidForSaver && personalizedSections.isNotEmpty() && refreshSignal == 0) {
+            if (dataSaverActive && diskCacheValidForSaver && personalizedSections.isNotEmpty() && !isPullRefreshing && refreshSignal == 0) {
+                MusicHomeMemory.accountId = currentAccountId
+                MusicHomeMemory.sessionLoadedAccountId = currentAccountId
+                MusicHomeMemory.lastHandledRefreshSignal = refreshSignal
+                MusicHomeMemory.storeAdvanced(personalizedSections, userPlaylists, cloudHistoryTracks, personalizedContinuation, similarSections)
                 isPersonalizedLoading = false
                 primaryFeedReady = true
-                return@LaunchedEffect
-            }
-            if (MusicHomeMemory.isFresh(currentAccountId) && refreshSignal == 0) {
-                personalizedSections = MusicHomeMemory.sections
-                userPlaylists = MusicHomeMemory.playlists
-                personalizedContinuation = MusicHomeMemory.continuation
-                similarSections = MusicHomeMemory.similarSections
-                if (MusicHomeMemory.likedTracks.isNotEmpty()) likedTracks = MusicHomeMemory.likedTracks
-                isPersonalizedLoading = false
-                primaryFeedReady = true
+                isPullRefreshing = false
                 return@LaunchedEffect
             }
 
@@ -843,6 +1100,7 @@ fun MusicScreen(
             val loadedSignature = (personalizedSections.flatMap { it.tracks } + similarSections.flatMap { it.tracks }).joinToString(",") { it.id }
 
             val ck = cookie ?: ""
+            var fetchSucceeded = false
             try {
                 if (dataSaverActive) {
                     val localPlaylists = withContext(Dispatchers.IO) {
@@ -867,16 +1125,24 @@ fun MusicScreen(
                     val feed = withContext(Dispatchers.IO) {
                         innerTubeClient.fetchMusicPersonalizedFeed(ck, visitorData, dataSyncId, null)
                     }
-                    if (feed.communityPlaylists.isNotEmpty()) homeCommunityPlaylists = feed.communityPlaylists
-                    if (feed.artists.isNotEmpty()) homeArtists = feed.artists
-                    if (feed.albums.isNotEmpty()) homeAlbums = feed.albums
+                    if (feed.communityPlaylists.isNotEmpty()) {
+                        homeCommunityPlaylists = feed.communityPlaylists
+                        MusicHomeMemory.homeCommunityPlaylists = feed.communityPlaylists
+                    }
+                    if (feed.artists.isNotEmpty()) {
+                        homeArtists = feed.artists
+                        MusicHomeMemory.homeArtists = feed.artists
+                    }
+                    if (feed.albums.isNotEmpty()) {
+                        homeAlbums = feed.albums
+                        MusicHomeMemory.homeAlbums = feed.albums
+                    }
                     if (feed.sections.isNotEmpty()) {
-                        personalizedSections = dedupeFeedSections(feed.sections)
+                        personalizedSections = withContext(Dispatchers.Default) { dedupeFeedSections(feed.sections) }
                         personalizedContinuation = feed.continuation
                         diskCacheValidForSaver = true
+                        fetchSucceeded = true
                     }
-                    isPersonalizedLoading = false
-                    primaryFeedReady = true
                     isSessionExpired = false
                 } else {
                     coroutineScope {
@@ -928,15 +1194,28 @@ fun MusicScreen(
                         }
 
                         val feed = feedDeferred.await()
-                        if (feed.communityPlaylists.isNotEmpty()) homeCommunityPlaylists = feed.communityPlaylists
-                        if (feed.artists.isNotEmpty()) homeArtists = feed.artists
-                        if (feed.albums.isNotEmpty()) homeAlbums = feed.albums
+                        if (feed.communityPlaylists.isNotEmpty()) {
+                            homeCommunityPlaylists = feed.communityPlaylists
+                            MusicHomeMemory.homeCommunityPlaylists = feed.communityPlaylists
+                        }
+                        if (feed.artists.isNotEmpty()) {
+                            homeArtists = feed.artists
+                            MusicHomeMemory.homeArtists = feed.artists
+                        }
+                        if (feed.albums.isNotEmpty()) {
+                            homeAlbums = feed.albums
+                            MusicHomeMemory.homeAlbums = feed.albums
+                        }
                         if (feed.sections.isNotEmpty()) {
-                            personalizedSections = dedupeFeedSections(feed.sections)
+                            personalizedSections = withContext(Dispatchers.Default) { dedupeFeedSections(feed.sections) }
                             personalizedContinuation = feed.continuation
+                            fetchSucceeded = true
                         } else {
                             val fallback = innerTubeClient.fetchPersonalizedHomeFeed(ck, visitorData, dataSyncId)
-                            personalizedSections = dedupeFeedSections(fallback.sections)
+                            if (fallback.sections.isNotEmpty()) {
+                                personalizedSections = withContext(Dispatchers.Default) { dedupeFeedSections(fallback.sections) }
+                                fetchSucceeded = true
+                            }
                         }
                         isPersonalizedLoading = false
                         primaryFeedReady = true
@@ -948,10 +1227,16 @@ fun MusicScreen(
                 }
             } catch (e: Exception) {
                 if (e.message?.contains("401") == true || e.message?.contains("403") == true) isSessionExpired = true
+            } finally {
+                isPersonalizedLoading = false
+                isPullRefreshing = false
+                primaryFeedReady = true
             }
-            isPersonalizedLoading = false
-            primaryFeedReady = true
             MusicHomeMemory.accountId = currentAccountId
+            if (isOnline && fetchSucceeded) {
+                MusicHomeMemory.sessionLoadedAccountId = currentAccountId
+                MusicHomeMemory.lastHandledRefreshSignal = refreshSignal
+            }
             MusicHomeMemory.storeAdvanced(personalizedSections, userPlaylists, cloudHistoryTracks, personalizedContinuation, similarSections)
             val freshSignature = (personalizedSections.flatMap { it.tracks } + similarSections.flatMap { it.tracks }).joinToString(",") { it.id }
             if (freshSignature != loadedSignature || communityPlaylists.isNotEmpty()) {
@@ -973,8 +1258,15 @@ fun MusicScreen(
                     )
                 }
                 likedTracks = withContext(Dispatchers.IO) { favManager.getFavoriteTracks() }
-            } catch (_: Exception) {}
-            primaryFeedReady = true
+            } catch (_: Exception) {} finally {
+                MusicHomeMemory.accountId = currentAccountId
+                MusicHomeMemory.playlists = userPlaylists
+                MusicHomeMemory.likedTracks = likedTracks
+                MusicHomeMemory.sessionLoadedAccountId = currentAccountId
+                MusicHomeMemory.lastHandledRefreshSignal = refreshSignal
+                primaryFeedReady = true
+                isPullRefreshing = false
+            }
         }
     }
 
@@ -1269,6 +1561,12 @@ fun MusicScreen(
                         userPlaylists = emptyList()
                         likedTracks = emptyList()
                         similarSections = emptyList()
+                        quickPicksTracks = emptyList()
+                        adaptiveSections = emptyList()
+                        forgottenTracks = emptyList()
+                        communityPlaylists = emptyList()
+                        featuredArtists = emptyList()
+                        featuredAlbums = emptyList()
                         personalizedContinuation = null
                         MusicRefreshBus.trigger()
                         if (!targetLabel.isNullOrBlank()) {
@@ -1293,6 +1591,12 @@ fun MusicScreen(
                     userPlaylists = emptyList()
                     likedTracks = emptyList()
                     similarSections = emptyList()
+                    quickPicksTracks = emptyList()
+                    adaptiveSections = emptyList()
+                    forgottenTracks = emptyList()
+                    communityPlaylists = emptyList()
+                    featuredArtists = emptyList()
+                    featuredAlbums = emptyList()
                     personalizedContinuation = null
                     MusicRefreshBus.trigger()
                 }
@@ -1300,88 +1604,59 @@ fun MusicScreen(
         )
     }
 
-    var isPullRefreshing by remember { mutableStateOf(false) }
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(
         isRefreshing = isPullRefreshing,
         onRefresh = {
+            if (dataSaverActive && (!isLoggedIn || cookie.isNullOrBlank())) {
+                isPullRefreshing = false
+                return@PullToRefreshBox
+            }
+            isPullRefreshing = true
+            MusicHomeMemory.prepareForManualRefresh()
+            MusicAdaptiveMemory.cacheKey = ""
             scope.launch {
-                val ck = cookie
-                if (dataSaverActive) {
-                    if (!isLoggedIn || ck.isNullOrBlank()) {
-                        isPullRefreshing = false
-                        return@launch
-                    }
-                    isPullRefreshing = true
-                    isPersonalizedLoading = true
-                    try {
-                        val feed = withContext(Dispatchers.IO) { innerTubeClient.fetchMusicPersonalizedFeed(ck, visitorData, dataSyncId, null) }
-                        if (feed.communityPlaylists.isNotEmpty()) homeCommunityPlaylists = feed.communityPlaylists
-                        if (feed.artists.isNotEmpty()) homeArtists = feed.artists
-                        if (feed.albums.isNotEmpty()) homeAlbums = feed.albums
-                        if (feed.sections.isNotEmpty()) {
-                            personalizedSections = dedupeFeedSections(feed.sections)
-                            personalizedContinuation = feed.continuation
-                            MusicHomeMemory.accountId = currentAccountId
-                            MusicHomeMemory.storeAdvanced(personalizedSections, userPlaylists, cloudHistoryTracks, personalizedContinuation, similarSections)
-                            diskCacheValidForSaver = true
-                            persistHomeCache()
-                        }
-                    } catch (_: Exception) {} finally {
-                        isPersonalizedLoading = false
-                        isPullRefreshing = false
-                    }
-                    return@launch
+                withContext(Dispatchers.IO) {
+                    try { personalCacheFile.delete() } catch (_: Exception) {}
                 }
-                MusicHomeMemory.invalidateDiscovery()
-                MusicAdaptiveMemory.cacheKey = ""
-                if (!isLoggedIn || ck.isNullOrBlank()) {
-                    isPullRefreshing = true
-                    try {
-                        withContext(Dispatchers.IO) {
-                            try { personalCacheFile.delete() } catch (_: Exception) {}
-                        }
-                        MusicRefreshBus.trigger()
-                    } catch (_: Exception) {} finally {
-                        isPullRefreshing = false
-                    }
-                    return@launch
-                }
-                isPullRefreshing = true
-                isPersonalizedLoading = true
-                try {
-                    val feed = withContext(Dispatchers.IO) { innerTubeClient.fetchMusicPersonalizedFeed(ck, visitorData, dataSyncId, null) }
-                    if (feed.communityPlaylists.isNotEmpty()) {
-                        homeCommunityPlaylists = feed.communityPlaylists
-                    }
-                    if (feed.artists.isNotEmpty()) {
-                        homeArtists = feed.artists
-                    }
-                    if (feed.albums.isNotEmpty()) {
-                        homeAlbums = feed.albums
-                    }
-                    if (syncHistoryEnabled) {
-                        val remoteHistory = withContext(Dispatchers.IO) {
-                            runCatching { innerTubeClient.fetchMusicHistory(ck, visitorData, dataSyncId) }.getOrDefault(emptyList())
-                        }
-                        if (remoteHistory.isNotEmpty()) {
-                            cloudHistoryTracks = remoteHistory
-                            MusicHomeMemory.history = remoteHistory
-                        }
-                    }
-                    if (feed.sections.isNotEmpty()) {
-                        personalizedSections = dedupeFeedSections(feed.sections)
-                        personalizedContinuation = feed.continuation
-                        MusicHomeMemory.storeAdvanced(personalizedSections, userPlaylists, cloudHistoryTracks, personalizedContinuation, similarSections)
-                    }
-                    withContext(Dispatchers.IO) {
-                        try { personalCacheFile.delete() } catch (_: Exception) {}
-                    }
-                    MusicRefreshBus.trigger()
-                } catch (_: Exception) {} finally { isPersonalizedLoading = false; isPullRefreshing = false }
+                MusicRefreshBus.trigger()
             }
         },
         modifier = modifier.fillMaxSize()
     ) {
+    val heroTracks = remember(quickPicksTracks, effectiveHistoryTracks, trendingMusic) {
+        when {
+            quickPicksTracks.isNotEmpty() -> quickPicksTracks
+            effectiveHistoryTracks.isNotEmpty() -> effectiveHistoryTracks.take(20)
+            else -> trendingMusic.take(20)
+        }
+    }
+    val hasQuickPicks = quickPicksTracks.isNotEmpty() || effectiveHistoryTracks.isNotEmpty()
+    val restSections = remember(personalizedSections) { personalizedSections.take(2) }
+    val extraPersonalized = remember(personalizedSections) { personalizedSections.drop(2).take(2) }
+    val rediscoverTracks = remember(
+        heroTracks,
+        forgottenTracks,
+        effectiveHistoryTracks,
+        likedTracks,
+        sessionRotationSeed,
+        refreshSignal
+    ) {
+        val heroTopIds = heroTracks.take(8).map { it.id }.toSet()
+        val rediscoverRng = java.util.Random(sessionRotationSeed * 29L + refreshSignal * 617L)
+        (
+            forgottenTracks.shuffled(rediscoverRng) +
+                (effectiveHistoryTracks + likedTracks)
+                    .distinctBy { it.id }
+                    .filterNot { it.id in heroTopIds }
+                    .shuffled(rediscoverRng)
+            ).distinctBy { it.id }.take(12)
+    }
+    val guestHeroTracks = remember(effectiveHistoryTracks, recommendations) {
+        if (effectiveHistoryTracks.isNotEmpty()) effectiveHistoryTracks else recommendations
+    }
+    val guestHeroSlice = remember(guestHeroTracks) { guestHeroTracks.take(12) }
+    val trendingSlice = remember(trendingMusic) { trendingMusic.take(20) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         com.example.tsuki.ui.components.HomeRadialBackdrop(modifier = Modifier.align(Alignment.TopCenter))
         LazyColumn(
@@ -1536,14 +1811,14 @@ fun MusicScreen(
             }
 
 
-            val heroTracks = when {
-                quickPicksTracks.isNotEmpty() -> quickPicksTracks
-                effectiveHistoryTracks.isNotEmpty() -> effectiveHistoryTracks.take(20)
-                else -> trendingMusic.take(20)
-            }
-            val hasQuickPicks = quickPicksTracks.isNotEmpty() || effectiveHistoryTracks.isNotEmpty()
             if (heroTracks.isNotEmpty()) {
                 item(key = "quick_picks_hero_carousel", contentType = "quick_picks") {
+                    val playbackPairFlow = remember(playerController) {
+                        playerController?.uiState
+                            ?.map { (it.currentTrack?.let { t -> t.videoId ?: t.id }) to it.isPlaying }
+                            ?.distinctUntilChanged()
+                    }
+                    val playbackPair = playbackPairFlow?.collectAsStateWithLifecycle(initialValue = null to false)?.value
                     Column(modifier = Modifier.padding(bottom = 20.dp)) {
                         MusicSectionHeader(
                             label = stringResource(R.string.music_for_you),
@@ -1558,8 +1833,8 @@ fun MusicScreen(
                         )
                         QuickPicksHeroSection(
                             tracks = heroTracks,
-                            currentTrackId = playerState?.currentTrack?.let { it.videoId ?: it.id },
-                            isPlaying = playerState?.isPlaying == true,
+                            currentTrackId = playbackPair?.first,
+                            isPlaying = playbackPair?.second == true,
                             onPlay = { track ->
                                 if (playerController != null) {
                                     playerController.playWithRadio(track, false)
@@ -1631,16 +1906,19 @@ fun MusicScreen(
 
             if (likedTracks.isNotEmpty() || userPlaylists.isNotEmpty()) {
                 item(key = "account_playlists", contentType = "account_playlists") {
-                    val displayPlaylists = buildList {
-                        if (likedTracks.isNotEmpty()) add(
-                            TSukiPlaylist(
-                                id = "LM",
-                                title = stringResource(R.string.auto_favorites),
-                                subtitle = if (syncLikedEnabled && isLoggedIn) context.getString(R.string.music_subtitle_source, context.getString(R.string.music_source_ytm), context.resources.getQuantityString(R.plurals.songs_count, likedTracks.size, likedTracks.size)) else context.getString(R.string.music_subtitle_source, context.getString(R.string.music_source_local_items), context.resources.getQuantityString(R.plurals.songs_count, likedTracks.size, likedTracks.size)),
-                                thumbnailUrl = likedTracks.firstOrNull()?.artworkUrl
+                    val favTitle = stringResource(R.string.auto_favorites)
+                    val displayPlaylists = remember(likedTracks, userPlaylists, syncLikedEnabled, isLoggedIn, favTitle) {
+                        buildList {
+                            if (likedTracks.isNotEmpty()) add(
+                                TSukiPlaylist(
+                                    id = "LM",
+                                    title = favTitle,
+                                    subtitle = if (syncLikedEnabled && isLoggedIn) context.getString(R.string.music_subtitle_source, context.getString(R.string.music_source_ytm), context.resources.getQuantityString(R.plurals.songs_count, likedTracks.size, likedTracks.size)) else context.getString(R.string.music_subtitle_source, context.getString(R.string.music_source_local_items), context.resources.getQuantityString(R.plurals.songs_count, likedTracks.size, likedTracks.size)),
+                                    thumbnailUrl = likedTracks.firstOrNull()?.artworkUrl
+                                )
                             )
-                        )
-                        addAll(userPlaylists)
+                            addAll(userPlaylists)
+                        }
                     }
                     Column(modifier = Modifier.padding(bottom = 20.dp)) {
                         AccountPlaylistsHeader(
@@ -1652,7 +1930,7 @@ fun MusicScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            itemsIndexed(displayPlaylists, key = { pIdx, playlist -> "pl_${playlist.id}_$pIdx" }) { _, playlist ->
+                            itemsIndexed(displayPlaylists, key = { pIdx, playlist -> "pl_${playlist.id}_$pIdx" }, contentType = { _, _ -> "playlist_card" }) { _, playlist ->
                                 PlaylistCard(
                                     playlist = playlist,
                                     onClick = { openPlaylist = playlist }
@@ -1679,7 +1957,6 @@ fun MusicScreen(
                 }
             }
 
-            val restSections = personalizedSections.take(2)
             itemsIndexed(restSections, key = { rIdx, section -> "pers_${section.title}_$rIdx" }, contentType = { _, _ -> "pers_section" }) { rIdx, section ->
                 Column(modifier = Modifier.padding(bottom = 20.dp)) {
                     MusicSectionHeader(label = "YouTube Music", title = section.title, count = section.tracks.size, onClick = {
@@ -1698,15 +1975,6 @@ fun MusicScreen(
                 }
             }
 
-            val heroTopIds = heroTracks.take(8).map { it.id }.toSet()
-            val rediscoverRng = java.util.Random(sessionRotationSeed * 29L + refreshSignal * 617L + historyBucket * 13L)
-            val rediscoverTracks = (
-                forgottenTracks.shuffled(rediscoverRng) +
-                    (effectiveHistoryTracks + likedTracks)
-                        .distinctBy { it.id }
-                        .filterNot { it.id in heroTopIds }
-                        .shuffled(rediscoverRng)
-                ).distinctBy { it.id }.take(12)
             if (rediscoverTracks.size >= 2) {
                 item(key = "forgotten_or_rediscover", contentType = "tracks_row") {
                     val useForgottenLabels = forgottenTracks.isNotEmpty()
@@ -1740,8 +2008,7 @@ fun MusicScreen(
                 }
             }
 
-            val extraPersonalized = personalizedSections.drop(2).take(2)
-            itemsIndexed(extraPersonalized, key = { eIdx, section -> "pers_extra_${section.title}_$eIdx" }) { eIdx, section ->
+            itemsIndexed(extraPersonalized, key = { eIdx, section -> "pers_extra_${section.title}_$eIdx" }, contentType = { _, _ -> "pers_section" }) { eIdx, section ->
                 Column(modifier = Modifier.padding(bottom = 20.dp)) {
                     MusicSectionHeader(label = "YouTube Music", title = section.title, count = section.tracks.size, onClick = {
                         if (playerController != null) { playerController.playQueue(section.tracks, 0, false, queueTitle = section.title); onExpandPlayer() }
@@ -1750,7 +2017,7 @@ fun MusicScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(section.tracks, key = { tIdx, track -> "pers_ex_${section.title}_${track.id}_${eIdx}_$tIdx" }) { _, track ->
+                        itemsIndexed(section.tracks, key = { tIdx, track -> "pers_ex_${section.title}_${track.id}_${eIdx}_$tIdx" }, contentType = { _, _ -> "track_card" }) { _, track ->
                             TrackCard(track = track, onClick = {
                                 if (playerController != null) { playerController.playWithRadio(track, false); onExpandPlayer() } else onTrackClick(track)
                             })
@@ -1760,13 +2027,13 @@ fun MusicScreen(
             }
 
             if (adaptiveSections.isNotEmpty()) {
-                itemsIndexed(adaptiveSections, key = { aIdx, section -> "adapt_${section.title}_$aIdx" }) { aIdx, section ->
+                itemsIndexed(adaptiveSections, key = { aIdx, section -> "adapt_${section.title}_$aIdx" }, contentType = { _, _ -> "adaptive_section" }) { aIdx, section ->
                     Column(modifier = Modifier.padding(bottom = 20.dp)) {
                         MusicSectionHeader(label = stringResource(R.string.music_for_you), title = section.title, count = section.tracks.size, onClick = {
                             if (playerController != null) { playerController.playQueue(section.tracks, 0, false, queueTitle = section.title); onExpandPlayer() }
                         })
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            itemsIndexed(section.tracks, key = { tIdx, track -> "adapt_${aIdx}_${track.id}_$tIdx" }) { _, track ->
+                            itemsIndexed(section.tracks, key = { tIdx, track -> "adapt_${aIdx}_${track.id}_$tIdx" }, contentType = { _, _ -> "track_card" }) { _, track ->
                                 TrackCard(
                                     track = track,
                                     onClick = {
@@ -1792,7 +2059,7 @@ fun MusicScreen(
                             if (playerController != null) { playerController.playQueue(section.tracks, 0, false, queueTitle = section.title); onExpandPlayer() }
                         })
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            itemsIndexed(section.tracks, key = { tIdx, track -> "sim_${section.title}_${track.id}_$tIdx" }) { _, track ->
+                            itemsIndexed(section.tracks, key = { tIdx, track -> "sim_${section.title}_${track.id}_$tIdx" }, contentType = { _, _ -> "track_card" }) { _, track ->
                                 TrackCard(
                                     track = track,
                                     onClick = {
@@ -1812,7 +2079,6 @@ fun MusicScreen(
         }
 
         if (!isLoggedIn) {
-            val guestHeroTracks = if (effectiveHistoryTracks.isNotEmpty()) effectiveHistoryTracks else recommendations
             if (guestHeroTracks.isNotEmpty()) {
                 item(key = "guest_hero", contentType = "hero") {
                     val guestHeroTitle = if (effectiveHistoryTracks.isNotEmpty()) stringResource(R.string.music_recently_played) else stringResource(R.string.music_made_for_you)
@@ -1824,9 +2090,8 @@ fun MusicScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            itemsIndexed(guestHeroTracks.take(12), key = { i, track -> "ghero_${track.id}_$i" }) { _, track ->
+                            itemsIndexed(guestHeroSlice, key = { i, track -> "ghero_${track.id}_$i" }, contentType = { _, _ -> "hero_card" }) { _, track ->
                                 MusicHeroCard(track = track, onClick = {
-                                    val idx = guestHeroTracks.indexOfFirst { t -> t.id == track.id }.coerceAtLeast(0)
                                     if (playerController != null) { playerController.playWithRadio(track, false); onExpandPlayer() } else onTrackClick(track)
                                 })
                             }
@@ -1923,13 +2188,13 @@ fun MusicScreen(
                 }
             }
             if (adaptiveSections.isNotEmpty()) {
-                itemsIndexed(adaptiveSections, key = { aIdx, section -> "guest_adapt_${section.title}_$aIdx" }) { aIdx, section ->
+                itemsIndexed(adaptiveSections, key = { aIdx, section -> "guest_adapt_${section.title}_$aIdx" }, contentType = { _, _ -> "adaptive_section" }) { aIdx, section ->
                     Column(modifier = Modifier.padding(bottom = 20.dp)) {
                         MusicSectionHeader(label = stringResource(R.string.music_for_you), title = section.title, count = section.tracks.size, onClick = {
                             if (playerController != null) { playerController.playQueue(section.tracks, 0, false, queueTitle = section.title); onExpandPlayer() }
                         })
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            itemsIndexed(section.tracks, key = { tIdx, track -> "gadapt_${aIdx}_${track.id}_$tIdx" }) { _, track ->
+                            itemsIndexed(section.tracks, key = { tIdx, track -> "gadapt_${aIdx}_${track.id}_$tIdx" }, contentType = { _, _ -> "track_card" }) { _, track ->
                                 TrackCard(
                                     track = track,
                                     onClick = {
@@ -1953,9 +2218,8 @@ fun MusicScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(trendingMusic.take(20), key = { i, track -> "trend_${track.id}_$i" }) { _, track ->
+                        itemsIndexed(trendingSlice, key = { i, track -> "trend_${track.id}_$i" }, contentType = { _, _ -> "track_card" }) { _, track ->
                             TrackCard(track = track, onClick = {
-                                val idx = trendingMusic.indexOfFirst { t -> t.id == track.id }.coerceAtLeast(0)
                                 if (playerController != null) { playerController.playWithRadio(track, false); onExpandPlayer() } else onTrackClick(track)
                             })
                         }

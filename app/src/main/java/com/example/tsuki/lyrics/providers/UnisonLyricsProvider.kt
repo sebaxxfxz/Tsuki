@@ -15,6 +15,9 @@ object UnisonLyricsProvider : LyricsProvider {
 
     override val name: String = "Unison"
 
+    @Volatile
+    private var searchEndpointDisabled: Boolean = false
+
     private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -38,6 +41,7 @@ object UnisonLyricsProvider : LyricsProvider {
                 httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@use
                     val body = response.body?.string() ?: return@use
+                    if (!body.trimStart().startsWith("{")) return@use
                     val json = JSONObject(body)
                     val data = json.optJSONObject("data")
                     val lyrics = data?.optString("lyrics", "").takeIf { !it.isNullOrBlank() }
@@ -48,6 +52,10 @@ object UnisonLyricsProvider : LyricsProvider {
                 }
             }
 
+
+            if (searchEndpointDisabled) {
+                return@withContext Result.failure(Exception("Unison search disabled"))
+            }
 
             val cleanTitle = LyricsSanitizer.cleanTitle(title)
             val cleanArtist = LyricsSanitizer.cleanArtist(artist)
@@ -64,6 +72,10 @@ object UnisonLyricsProvider : LyricsProvider {
                 if (!response.isSuccessful) return@withContext Result.failure(Exception("Unison search HTTP ${response.code}"))
                 response.body?.string()
             } ?: return@withContext Result.failure(Exception("Empty body"))
+            if (!body.trimStart().startsWith("{")) {
+                searchEndpointDisabled = true
+                return@withContext Result.failure(Exception("Unison search non-JSON response"))
+            }
             val json = JSONObject(body)
             val data = json.optJSONObject("data") ?: json
             val lyrics = data.optString("lyrics", "").takeIf { it.isNotBlank() }

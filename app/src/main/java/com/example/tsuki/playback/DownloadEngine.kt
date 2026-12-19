@@ -94,9 +94,7 @@ class DownloadEngine(private val context: Context) {
                         async(Dispatchers.IO) {
                             val start = i * sizePer
                             val end = if (i == segments - 1) total - 1 else (i + 1) * sizePer - 1
-                            val req = Request.Builder().url(url)
-                                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                                .addHeader("Range", "bytes=$start-$end").build()
+                            val req = buildYouTubeDownloadRequest(url, rangeHeader = "bytes=$start-$end")
                             httpClient.newCall(req).execute().use { resp ->
                                 if (resp.code != 206) throw java.io.IOException("range unsupported:${resp.code}")
                                 val b = resp.body ?: throw java.io.IOException("empty segment")
@@ -145,11 +143,40 @@ class DownloadEngine(private val context: Context) {
         } catch (_: Exception) { false }
     }
 
+    private fun buildYouTubeDownloadRequest(url: String, rangeHeader: String? = null): Request {
+        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
+        val clientParam = uri?.getQueryParameter("c")
+        val ua = YouTubeStreamRequestPolicy.resolveUserAgentForClient(
+            clientParam = clientParam,
+            fallbackUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+            androidUa = {
+                runCatching { org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getAndroidUserAgent(null) }
+                    .getOrDefault("com.google.android.youtube/21.03.36 (Linux; U; Android 15; US) gzip")
+            },
+            iosUa = {
+                runCatching { org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getIosUserAgent(null) }
+                    .getOrDefault("com.google.ios.youtube/21.03.2(iPhone16,2; U; CPU iOS 18_7_2 like Mac OS X; US)")
+            },
+            visionOsUa = {
+                runCatching { org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent(null) }
+                    .getOrDefault("com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)")
+            }
+        )
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", ua)
+        for ((k, v) in YouTubeStreamRequestPolicy.headersForClient(clientParam)) {
+            builder.header(k, v)
+        }
+        if (rangeHeader != null) {
+            builder.header("Range", rangeHeader)
+        }
+        return builder.build()
+    }
+
     private fun probeContentLength(url: String): Long? {
         return try {
-            val req = Request.Builder().url(url)
-                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .addHeader("Range", "bytes=0-0").build()
+            val req = buildYouTubeDownloadRequest(url, rangeHeader = "bytes=0-0")
             httpClient.newCall(req).execute().use { resp ->
                 if (resp.code != 206) return null
                 val cr = resp.header("Content-Range") ?: return null
@@ -323,9 +350,10 @@ class DownloadEngine(private val context: Context) {
             downloadedIds[videoId] = true
             return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(it).toString(), mediaType = MediaType.LOCAL_AUDIO, isVideoItem = false)
         }
+        val downloadKey = "$videoId:audio"
         val currentJob = coroutineContext[kotlinx.coroutines.Job]
         if (currentJob != null) {
-            val busy = activeDownloads.putIfAbsent(videoId, currentJob)
+            val busy = activeDownloads.putIfAbsent(downloadKey, currentJob)
             if (busy != null) {
                 try {
                     kotlinx.coroutines.withTimeoutOrNull(60_000L) { busy.join() }
@@ -397,7 +425,7 @@ class DownloadEngine(private val context: Context) {
             File(downloadDir, "$videoId.m4a.part").delete()
             File(downloadDir, "$videoId.webm.part").delete()
             File(downloadDir, "$videoId.tmp").delete()
-            activeDownloads.remove(videoId)
+            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
             throw e
         } catch (e: Exception) {
             val fallbackId = track.videoId ?: track.id
@@ -405,10 +433,10 @@ class DownloadEngine(private val context: Context) {
             File(downloadDir, "$fallbackId.m4a.part").delete()
             File(downloadDir, "$fallbackId.webm.part").delete()
             File(downloadDir, "$fallbackId.tmp").delete()
-            activeDownloads.remove(videoId)
+            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
             return@withContext null
         } finally {
-            activeDownloads.remove(videoId)
+            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
         }
     }
 
@@ -455,9 +483,10 @@ class DownloadEngine(private val context: Context) {
             downloadedIds[videoId] = true
             return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(it).toString(), mediaType = MediaType.STREAM_VIDEO, isVideoItem = true)
         }
+        val downloadKey = "$videoId:video"
         val currentJob = coroutineContext[kotlinx.coroutines.Job]
         if (currentJob != null) {
-            val busy = activeDownloads.putIfAbsent(videoId, currentJob)
+            val busy = activeDownloads.putIfAbsent(downloadKey, currentJob)
             if (busy != null) {
                 try {
                     kotlinx.coroutines.withTimeoutOrNull(90_000L) { busy.join() }
@@ -554,7 +583,7 @@ class DownloadEngine(private val context: Context) {
             File(downloadDir, "$cancelId.mp4.part").delete()
             File(downloadDir, "$cancelId.video.tmp").delete()
             File(downloadDir, "$cancelId.audio.tmp").delete()
-            activeDownloads.remove(cancelId)
+            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "downloadVideo failed for ${track.videoId ?: track.id}", e)
@@ -562,19 +591,16 @@ class DownloadEngine(private val context: Context) {
             File(downloadDir, "$failId.mp4.part").delete()
             File(downloadDir, "$failId.video.tmp").delete()
             File(downloadDir, "$failId.audio.tmp").delete()
-            activeDownloads.remove(failId)
+            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
             return@withContext null
         } finally {
-            activeDownloads.remove(track.videoId ?: track.id)
+            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
         }
     }
 
     private fun downloadToFile(url: String, file: File, onProgress: (Int) -> Unit = {}): Boolean {
         try {
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .build()
+            val request = buildYouTubeDownloadRequest(url)
 
             return httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use false

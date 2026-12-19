@@ -32,6 +32,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -135,6 +136,8 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var playerController: PlayerController
     private var activeRefreshRateMode: RefreshRateMode? = null
+    @Volatile internal var allowAutoSystemPip: Boolean = false
+    internal val isInSystemPipFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
     companion object {
         val pendingWidgetIntent = kotlinx.coroutines.flow.MutableStateFlow<Intent?>(null)
     }
@@ -171,13 +174,17 @@ class MainActivity : ComponentActivity() {
             val darkModeSetting by appearancePreferences.darkMode.collectAsStateWithLifecycle(initialValue = com.example.tsuki.data.local.DarkModeSetting.SYSTEM)
             val pureBlack by appearancePreferences.pureBlack.collectAsStateWithLifecycle(initialValue = false)
             val thumbCornerDp by appearancePreferences.thumbCornerDp.collectAsStateWithLifecycle(initialValue = com.example.tsuki.data.local.AppearancePreferences.THUMB_CORNER_DEFAULT)
+            val dataSaverActive by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
             val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
             val darkTheme = when (darkModeSetting) {
                 com.example.tsuki.data.local.DarkModeSetting.LIGHT -> false
                 com.example.tsuki.data.local.DarkModeSetting.DARK -> true
                 else -> isSystemDark
             }
-            CompositionLocalProvider(LocalThumbCornerDp provides thumbCornerDp) {
+            CompositionLocalProvider(
+                LocalThumbCornerDp provides thumbCornerDp,
+                com.example.tsuki.ui.components.LocalDataSaverActive provides dataSaverActive
+            ) {
                 val accentColor by appearancePreferences.accentColor.collectAsStateWithLifecycle(initialValue = com.example.tsuki.data.local.AppearancePreferences.ACCENT_AUTO)
                 val artworkUrlFlow = remember(playerController) {
                     playerController.uiState
@@ -197,8 +204,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val fixedAccentColors = if (accentColor != com.example.tsuki.data.local.AppearancePreferences.ACCENT_AUTO) {
-                    val seed = Color(android.graphics.Color.parseColor("#$accentColor".replace("0x", "")))
-                    Pair(seed, seed)
+                    runCatching {
+                        val seed = Color(android.graphics.Color.parseColor("#$accentColor".replace("0x", "")))
+                        Pair(seed, seed)
+                    }.getOrNull()
                 } else null
                 TSukiTheme(
                     darkTheme = darkTheme,
@@ -278,54 +287,66 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInSystemPipFlow.value = isInPictureInPictureMode
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val state = playerController.uiState.value
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
+            allowAutoSystemPip &&
             state.playerMode is PlayerMode.VideoExpanded &&
             state.isPlaying
         ) {
-            val builder = PictureInPictureParams.Builder()
-            val videoSize = playerController.mediaController?.videoSize
-            val rational = if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
-                val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat()).coerceIn(1f / 2.39f, 2.39f)
-                Rational((ratio * 10000).toInt(), 10000)
-            } else {
-                Rational(16, 9)
-            }
-            builder.setAspectRatio(rational)
-            val actions = mutableListOf<android.app.RemoteAction>()
-            val playPauseIcon = android.graphics.drawable.Icon.createWithResource(
-                this,
-                if (state.isPlaying) R.drawable.widget_ic_pause else R.drawable.widget_ic_play
-            )
-            val playPauseDesc = if (state.isPlaying) "Pausar" else "Reproducir"
-            val playPauseIntent = Intent(this, com.example.tsuki.ui.widget.TSukiWidgetActionReceiver::class.java).apply {
-                action = com.example.tsuki.ui.widget.TSukiWidgetActionReceiver.ACTION_PLAY_PAUSE
-            }
-            val playPausePending = android.app.PendingIntent.getBroadcast(
-                this,
-                101,
-                playPauseIntent,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-            )
-            actions.add(android.app.RemoteAction(playPauseIcon, playPauseDesc, playPauseDesc, playPausePending))
-            if (state.queue.isNotEmpty() && state.queueIndex < state.queue.size - 1) {
-                val nextIcon = android.graphics.drawable.Icon.createWithResource(this, R.drawable.widget_ic_next)
-                val nextDesc = "Siguiente"
-                val nextIntent = Intent(this, com.example.tsuki.ui.widget.TSukiWidgetActionReceiver::class.java).apply {
-                    action = com.example.tsuki.ui.widget.TSukiWidgetActionReceiver.ACTION_NEXT
+            runCatching {
+                val builder = PictureInPictureParams.Builder()
+                val videoSize = playerController.mediaController?.videoSize
+                val rational = if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat()).coerceIn(1f / 2.39f, 2.39f)
+                    Rational((ratio * 10000).toInt(), 10000)
+                } else {
+                    Rational(16, 9)
                 }
-                val nextPending = android.app.PendingIntent.getBroadcast(
+                builder.setAspectRatio(rational)
+                val actions = mutableListOf<android.app.RemoteAction>()
+                val playPauseIcon = android.graphics.drawable.Icon.createWithResource(
                     this,
-                    102,
-                    nextIntent,
+                    if (state.isPlaying) R.drawable.widget_ic_pause else R.drawable.widget_ic_play
+                )
+                val playPauseDesc = if (state.isPlaying) "Pausar" else "Reproducir"
+                val playPauseIntent = Intent(this, com.example.tsuki.ui.widget.TSukiWidgetActionReceiver::class.java).apply {
+                    action = com.example.tsuki.ui.widget.TSukiWidgetActionReceiver.ACTION_PLAY_PAUSE
+                }
+                val playPausePending = android.app.PendingIntent.getBroadcast(
+                    this,
+                    101,
+                    playPauseIntent,
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
                 )
-                actions.add(android.app.RemoteAction(nextIcon, nextDesc, nextDesc, nextPending))
+                actions.add(android.app.RemoteAction(playPauseIcon, playPauseDesc, playPauseDesc, playPausePending))
+                if (state.queue.isNotEmpty() && state.queueIndex < state.queue.size - 1) {
+                    val nextIcon = android.graphics.drawable.Icon.createWithResource(this, R.drawable.widget_ic_next)
+                    val nextDesc = "Siguiente"
+                    val nextIntent = Intent(this, com.example.tsuki.ui.widget.TSukiWidgetActionReceiver::class.java).apply {
+                        action = com.example.tsuki.ui.widget.TSukiWidgetActionReceiver.ACTION_NEXT
+                    }
+                    val nextPending = android.app.PendingIntent.getBroadcast(
+                        this,
+                        102,
+                        nextIntent,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                    )
+                    actions.add(android.app.RemoteAction(nextIcon, nextDesc, nextDesc, nextPending))
+                }
+                builder.setActions(actions)
+                enterPictureInPictureMode(builder.build())
             }
-            builder.setActions(actions)
-            enterPictureInPictureMode(builder.build())
         }
     }
 
@@ -437,8 +458,11 @@ fun TSukiMainScreen(playerController: PlayerController) {
     val effectiveDestination = if (musicOnly && (currentDestination == TSukiDestination.HOME || currentDestination == TSukiDestination.SUBSCRIPTIONS)) TSukiDestination.MUSIC else currentDestination
 
     fun enterSystemPip() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
+        val targetContext = activity ?: context
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            targetContext.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            runCatching {
                 val state = playerController.uiState.value
                 val builder = PictureInPictureParams.Builder()
                 val videoSize = playerController.mediaController?.videoSize
@@ -449,7 +473,6 @@ fun TSukiMainScreen(playerController: PlayerController) {
                     Rational(16, 9)
                 }
                 builder.setAspectRatio(rational)
-                val targetContext = activity ?: context
                 val actions = mutableListOf<android.app.RemoteAction>()
                 val playPauseIcon = android.graphics.drawable.Icon.createWithResource(
                     targetContext,
@@ -482,8 +505,6 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 }
                 builder.setActions(actions)
                 activity?.enterPictureInPictureMode(builder.build())
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
         }
     }
@@ -573,18 +594,8 @@ fun TSukiMainScreen(playerController: PlayerController) {
     val isVideoPlaying = isVideoPlayingNav
     val isMusicPlaying = isMusicPlayingNav
 
-    val configuration = LocalConfiguration.current
-    val screenHeight = configuration.screenHeightDp.dp
     val windowSizeClass = activity?.let { calculateWindowSizeClass(it) }
-
     val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val totalCollapsedBound = navBottomInset + 148.dp
-
-    val playerSheetState = rememberPlayerSheetState(
-        dismissedBound = 0.dp,
-        collapsedBound = totalCollapsedBound,
-        expandedBound = screenHeight
-    )
     val playerCustom by context.playerCustomizationFlow.collectAsStateWithLifecycle(
         initialValue = com.example.tsuki.ui.player.PlayerCustomizationConfig()
     )
@@ -593,6 +604,16 @@ fun TSukiMainScreen(playerController: PlayerController) {
     var feedScrolledDownPx by remember { mutableFloatStateOf(0f) }
     var awaitingFurtherScrollDown by remember { mutableStateOf(false) }
     var furtherScrollDownPx by remember { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val screenHeight = maxHeight
+    val totalCollapsedBound = (navBottomInset + 148.dp).coerceAtMost(screenHeight)
+
+    val playerSheetState = rememberPlayerSheetState(
+        dismissedBound = 0.dp,
+        collapsedBound = totalCollapsedBound,
+        expandedBound = screenHeight
+    )
     LaunchedEffect(isMusicPlaying, playerState.currentTrack) {
         if (!isMusicPlaying || playerState.currentTrack == null) {
             if (!playerSheetState.isDismissed) playerSheetState.dismiss()
@@ -661,7 +682,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        return
+        return@BoxWithConstraints
     }
     if (onboardingDone == false) {
         OnboardingScreen(onComplete = {
@@ -670,7 +691,45 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 homeViewModel.loadFeed()
             }
         })
-        return
+        return@BoxWithConstraints
+    }
+
+    val mainActivity = activity as? MainActivity
+    val isInSystemPip by (mainActivity?.isInSystemPipFlow ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) })
+        .collectAsStateWithLifecycle()
+    androidx.compose.runtime.SideEffect {
+        mainActivity?.allowAutoSystemPip = isPlayerExpanded && isVideoPlayingNav && !showShorts
+    }
+
+    if (isInSystemPip && isVideoPlayingNav) {
+        val pipController by playerController.mediaControllerFlow.collectAsStateWithLifecycle()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { ctx ->
+                    androidx.media3.ui.PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShowBuffering(androidx.media3.ui.PlayerView.SHOW_BUFFERING_NEVER)
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        player = playerController.mediaController
+                    }
+                },
+                update = { view ->
+                    if (view.player != pipController) {
+                        view.player = pipController
+                    }
+                },
+                onRelease = { view ->
+                    if (view.player != null) view.player = null
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return@BoxWithConstraints
     }
 
     Box(
@@ -733,7 +792,9 @@ fun TSukiMainScreen(playerController: PlayerController) {
                         available: androidx.compose.ui.geometry.Offset,
                         source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
                     ): androidx.compose.ui.geometry.Offset {
-                        if (latestAutoMin && latestMusicPlaying && !latestExpanded) {
+                        if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput &&
+                            latestAutoMin && latestMusicPlaying && !latestExpanded
+                        ) {
                             val minThresholdPx = with(density) { 108.dp.toPx() }
                             val restoreThresholdPx = with(density) { 24.dp.toPx() }
                             val reMinimizeThresholdPx = with(density) { 48.dp.toPx() }
@@ -947,10 +1008,13 @@ fun TSukiMainScreen(playerController: PlayerController) {
 
         val isPillHidden = isOverlayOpen
         if (!isPillHidden) {
-            val scrimAlpha = remember {
+            val scrimAlpha = remember(playerSheetState) {
                 derivedStateOf { (1f - (playerSheetState.progress * 3.5f)).coerceIn(0f, 1f) }
             }
-            if (scrimAlpha.value > 0.01f) {
+            val showScrim = remember(scrimAlpha) {
+                derivedStateOf { scrimAlpha.value > 0.01f }
+            }
+            if (showScrim.value) {
                 val bgColor = MaterialTheme.colorScheme.background
                 val scrimHeight = if (isMusicPlaying && !isMiniPlayerMinimized) {
                     navBottomInset + 160.dp
@@ -1048,7 +1112,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
         }
 
         if (!isPillHidden) {
-            val bottomBarVisibility = remember {
+            val bottomBarVisibility = remember(playerSheetState) {
                 derivedStateOf { (1f - (playerSheetState.progress * 3.5f)).coerceIn(0f, 1f) }
             }
             val showBottomBar = remember {
@@ -1139,19 +1203,10 @@ fun TSukiMainScreen(playerController: PlayerController) {
         }
 
         AnimatedVisibility(
-            visible = isVideoPlaying && isCornerPip && !isPlayerExpanded && !showPersonalization && !showShorts,
-            enter = scaleIn(
-                animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
-                initialScale = 0.8f
-            ) + fadeIn(),
-            exit = scaleOut(
-                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-                targetScale = 0.8f
-            ) + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(bottom = 80.dp, end = 12.dp)
+            visible = !isInSystemPip && isVideoPlaying && isCornerPip && !isPlayerExpanded && !isOverlayOpen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
         ) {
             CornerPipPlayer(
                 track = playerState.currentTrack,
@@ -1161,12 +1216,12 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 onExpand = { expandFromCornerPip() },
                 onClose = { closeCornerPip() },
                 onEnterSystemPip = { enterSystemPip() },
-                attachVideoSurface = isVideoPlaying && isCornerPip && !isPlayerExpanded && !showPersonalization && !showShorts
+                attachVideoSurface = !isInSystemPip && isVideoPlaying && isCornerPip && !isPlayerExpanded && !isOverlayOpen
             )
         }
 
         AnimatedVisibility(
-            visible = isPlayerExpanded && isVideoPlaying,
+            visible = !isInSystemPip && isPlayerExpanded && isVideoPlaying,
             enter = slideInVertically(
                 animationSpec = tween(
                     durationMillis = M3MotionTokens.DurationLong2,
@@ -1192,14 +1247,11 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 )
             )
         ) {
-            val tick by playerController.playbackTick.collectAsStateWithLifecycle()
             PlayerScreen(
                 track = playerState.currentTrack,
                 isPlaying = playerState.isPlaying,
                 isBuffering = playerState.isBuffering,
                 isVideoMode = true,
-                currentPosition = tick.positionMs,
-                duration = tick.durationMs,
                 shuffleEnabled = playerState.shuffleEnabled,
                 repeatMode = playerState.repeatMode,
                 playerController = playerController,
@@ -1212,7 +1264,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 },
                 onMinimizeToPip = { minimizeToCornerPip() },
                 onEnterSystemPip = { enterSystemPip() },
-                attachVideoSurface = isPlayerExpanded && isVideoPlaying
+                attachVideoSurface = !isInSystemPip && isPlayerExpanded && isVideoPlaying
             )
         }
 
@@ -1252,5 +1304,6 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 onDismiss = { showStartupRationale = false }
             )
         }
+    }
     }
 }

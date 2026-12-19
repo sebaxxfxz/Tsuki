@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -75,30 +74,29 @@ fun CommunityPlaylistsCarousel(
     val distinctEntries = remember(entries) { entries.distinctBy { it.playlist.id } }
     if (distinctEntries.isEmpty()) return
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val heroHeight = 472.dp
-        val heroMaxWidth = (maxWidth - 36.dp)
-            .coerceAtLeast(304.dp)
-            .coerceAtMost(444.dp)
+    val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val heroHeight = 472.dp
+    val heroMaxWidth = (screenWidth - 36.dp)
+        .coerceAtLeast(304.dp)
+        .coerceAtMost(444.dp)
 
-        HorizontalCenteredHeroCarousel(
-            state = rememberCarouselState { distinctEntries.size },
-            maxItemWidth = heroMaxWidth,
-            itemSpacing = 10.dp,
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heroHeight)
-        ) { index ->
-            val entry = distinctEntries[index]
-            CommunityPlaylistHeroCard(
-                entry = entry,
-                onOpenPlaylist = { onOpenPlaylist(entry.playlist) },
-                onPlayPlaylist = { onPlayPlaylist(entry) },
-                onPlayRadio = { onPlayRadio(entry) },
-                onPlayTrack = { track -> onPlayTrack(track, entry.previewTracks) }
-            )
-        }
+    HorizontalCenteredHeroCarousel(
+        state = rememberCarouselState { distinctEntries.size },
+        maxItemWidth = heroMaxWidth,
+        itemSpacing = 10.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heroHeight)
+    ) { index ->
+        val entry = distinctEntries[index]
+        CommunityPlaylistHeroCard(
+            entry = entry,
+            onOpenPlaylist = { onOpenPlaylist(entry.playlist) },
+            onPlayPlaylist = { onPlayPlaylist(entry) },
+            onPlayRadio = { onPlayRadio(entry) },
+            onPlayTrack = { track -> onPlayTrack(track, entry.previewTracks) }
+        )
     }
 }
 
@@ -124,7 +122,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
-                model = rememberHiResImageModel(coverUrl),
+                model = rememberHiResImageModel(coverUrl, maxPx = HERO_ARTWORK_PX),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

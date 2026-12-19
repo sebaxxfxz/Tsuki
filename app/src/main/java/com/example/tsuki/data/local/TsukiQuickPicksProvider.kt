@@ -19,7 +19,8 @@ class TsukiQuickPicksProvider(
     private val context: Context,
     private val innerTubeClient: TSukiInnerTubeClient? = null
 ) {
-    private val dbHelper = WatchHistoryDbHelper(context.applicationContext)
+    private val dbHelper: WatchHistoryDbHelper
+        get() = WatchHistoryManager.getInstance(context).dbHelper
 
     suspend fun getQuickPicks(
         likedTrackIds: Set<String> = emptySet(),
@@ -30,15 +31,17 @@ class TsukiQuickPicksProvider(
         extraCandidates: List<MediaTrack> = emptyList()
     ): List<MediaTrack> = withContext(Dispatchers.IO) {
         val localCandidates = queryLocalCandidates()
-        val candidates = (localCandidates + extraCandidates.filter { !it.isVideoItem })
-            .distinctBy { it.videoId ?: it.id }
+        val ytCandidates = extraCandidates.filter { !it.isVideoItem }.distinctBy { it.videoId ?: it.id }
+        val candidates = (localCandidates + ytCandidates).distinctBy { it.videoId ?: it.id }
         if (candidates.isEmpty()) return@withContext emptyList()
 
         val rng = Random(seed)
-        val topSeeds = buildList {
-            candidates.firstOrNull()?.let { add(it) }
-            addAll(candidates.drop(1).take(12).shuffled(rng).take(2))
-        }.distinctBy { it.videoId ?: it.id }
+        val topSeeds = selectQuickPickSeeds(
+            sustainedLocal = localCandidates,
+            youtubeCandidates = ytCandidates,
+            rng = rng,
+            maxSeeds = 3
+        )
         val relatedCandidates = mutableListOf<MediaTrack>()
         if (innerTubeClient != null &&
             !com.example.tsuki.network.AudioQualityPolicy.isActive() &&
@@ -85,9 +88,11 @@ class TsukiQuickPicksProvider(
         val results = mutableListOf<MediaTrack>()
         try {
             val db = dbHelper.readableDatabase
-            results.addAll(queryRecentHistory(db, 40))
             results.addAll(queryTopListeningTime(db, 25))
             results.addAll(queryTopPlays(db, 30))
+            if (results.size < 6) {
+                results.addAll(queryRecentHistory(db, 15))
+            }
         } catch (_: Exception) {}
         return results.filter { !it.isVideoItem }.distinctBy { it.videoId ?: it.id }
     }
@@ -176,11 +181,11 @@ class TsukiQuickPicksProvider(
             db.query(
                 WatchHistoryDbHelper.TABLE_HISTORY,
                 arrayOf("video_id", "title", "artist", "artwork_url", "is_video"),
-                "is_video = 0",
+                "is_video = 0 AND (play_count >= 2 OR watch_duration >= 120000)",
                 null,
                 null,
                 null,
-                "play_count DESC, last_played DESC",
+                "play_count DESC, watch_duration DESC",
                 limit.toString()
             ).use { cursor ->
                 while (cursor.moveToNext()) {
@@ -214,6 +219,31 @@ class TsukiQuickPicksProvider(
 
         fun currentDailySeed(nowEpochMs: Long = System.currentTimeMillis()): Long =
             Math.floorDiv(nowEpochMs - ANCHOR_MS, DAY_MS)
+
+        fun selectQuickPickSeeds(
+            sustainedLocal: List<MediaTrack>,
+            youtubeCandidates: List<MediaTrack>,
+            rng: Random,
+            maxSeeds: Int = 3
+        ): List<MediaTrack> {
+            val localPool = sustainedLocal.filter { !it.isVideoItem }.distinctBy { it.videoId ?: it.id }
+            val ytPool = youtubeCandidates.filter { !it.isVideoItem }.distinctBy { it.videoId ?: it.id }
+            val pickedLocal = localPool.take(15).shuffled(rng).take(2)
+            val pickedIds = pickedLocal.mapTo(mutableSetOf()) { it.videoId ?: it.id }
+            val pickedYt = ytPool.take(20).filterNot { (it.videoId ?: it.id) in pickedIds }.shuffled(rng).take(1)
+            pickedYt.forEach { pickedIds.add(it.videoId ?: it.id) }
+            val combined = (pickedLocal + pickedYt).toMutableList()
+            if (combined.size < maxSeeds) {
+                val remainder = (localPool + ytPool).filterNot { (it.videoId ?: it.id) in pickedIds }.shuffled(rng)
+                for (track in remainder) {
+                    if (combined.size >= maxSeeds) break
+                    if (pickedIds.add(track.videoId ?: track.id)) {
+                        combined.add(track)
+                    }
+                }
+            }
+            return combined.take(maxSeeds)
+        }
 
         fun curateQuickPicks(
             candidates: List<MediaTrack>,

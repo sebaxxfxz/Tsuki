@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -442,6 +443,17 @@ fun HomeScreen(
                     if (videoTracks.isEmpty()) null else section.copy(tracks = videoTracks)
                 }
             }
+            if (displayedSections.isEmpty() && !uiState.isLoading) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(32.dp)) {
+                        Text(stringResource(R.string.home_preparing), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                        FilledTonalButton(onClick = { viewModel.refresh() }, shape = RoundedCornerShape(20.dp)) {
+                            Text(stringResource(R.string.home_refresh))
+                        }
+                    }
+                }
+                return@Column
+            }
             val resumeItems = remember(uiState.resumeWatching) {
                 uiState.resumeWatching.filter { it.isVideoItem }.map { entry ->
                     entry to MediaTrack(
@@ -578,7 +590,7 @@ fun HomeScreen(
                                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
-                                                    items(section.tracks.drop(1), key = { "${section.title}_${it.id}_shelf_$sIndex" }, contentType = { "video_compact_shelf" }) { track ->
+                                                    itemsIndexed(section.tracks.drop(1), key = { idx, track -> "${section.title}_${track.id}_shelf_${sIndex}_$idx" }, contentType = { _, _ -> "video_compact_shelf" }) { _, track ->
                                                         CompactVideoCard(
                                                             video = track,
                                                             onClick = {
@@ -595,7 +607,7 @@ fun HomeScreen(
                                     } else {
                                         val revealed = revealedCount(section.title, section.tracks.size)
                                         val visibleTracks = section.tracks.take(revealed)
-                                        items(visibleTracks, key = { "${section.title}_${it.id}_$sIndex" }, contentType = { "video_card" }) { track ->
+                                        itemsIndexed(visibleTracks, key = { idx, track -> "${section.title}_${track.id}_${sIndex}_$idx" }, contentType = { _, _ -> "video_card" }) { _, track ->
                                             VideoCardEnhanced(
                                                 video = track,
                                                 showQuickAdd = true,
@@ -630,7 +642,7 @@ fun HomeScreen(
                                 HomeLayoutMode.COMPACT -> {
                                     val revealed = revealedCount(section.title, section.tracks.size)
                                     val visibleTracks = section.tracks.take(revealed)
-                                    items(visibleTracks, key = { "${section.title}_${it.id}_$sIndex" }, contentType = { "video_compact" }) { track ->
+                                    itemsIndexed(visibleTracks, key = { idx, track -> "${section.title}_${track.id}_${sIndex}_$idx" }, contentType = { _, _ -> "video_compact" }) { _, track ->
                                         VideoCardCompact(
                                             video = track,
                                             onClick = {
@@ -822,24 +834,11 @@ private fun ChannelSearchRow(channel: YouTubeExtractor.ChannelResult, onClick: (
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
-        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(56.dp)) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                if (!channel.avatarUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = com.example.tsuki.ui.components.rememberAvatarImageModel(channel.avatarUrl),
-                        contentDescription = channel.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Text(
-                        text = channel.name.trim().firstOrNull()?.uppercase() ?: "C",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-        }
+        com.example.tsuki.ui.components.ChannelAvatar(
+            avatarUrl = channel.avatarUrl,
+            channelName = channel.name,
+            size = 56.dp
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = channel.name,
@@ -876,7 +875,7 @@ private fun ShortsShelf(tracks: List<MediaTrack>, isScrolling: Boolean = false, 
         HomeSectionHeader(title = stringResource(R.string.home_section_shorts_title), subtitle = stringResource(R.string.home_sub_shorts), count = tracks.size)
         Spacer(Modifier.height(6.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(tracks, key = { it.id }, contentType = { "short_card" }) { track -> VideoCardShort(track = track, isScrolling = isScrolling, onClick = { onTrackClick(track) }) }
+            itemsIndexed(tracks, key = { idx, track -> "${track.id}_$idx" }, contentType = { _, _ -> "short_card" }) { _, track -> VideoCardShort(track = track, isScrolling = isScrolling, onClick = { onTrackClick(track) }) }
         }
     }
 }
@@ -890,7 +889,7 @@ private fun HorizontalMediaRow(title: String, tracks: List<MediaTrack>, isScroll
         val isRowScrolling by remember { androidx.compose.runtime.derivedStateOf { rowState.isScrollInProgress } }
         val deferImages = isScrolling || isRowScrolling
         LazyRow(state = rowState, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(tracks, key = { it.id }, contentType = { "media_square" }) { track -> MediaCardSquare(track = track, isScrolling = deferImages, onClick = { onTrackClick(track) }) }
+            itemsIndexed(tracks, key = { idx, track -> "${track.id}_$idx" }, contentType = { _, _ -> "media_square" }) { _, track -> MediaCardSquare(track = track, isScrolling = deferImages, onClick = { onTrackClick(track) }) }
         }
     }
 }

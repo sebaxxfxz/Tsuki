@@ -11,10 +11,12 @@ import com.example.tsuki.data.recommendation.TSukiPersona
 import com.example.tsuki.data.repository.TSukiFeedRepository
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.TSukiFeedSection
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class TSukiHomeUiState(
     val isLoading              : Boolean               = true,
@@ -190,7 +192,7 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadFeed() {
         viewModelScope.launch {
-            val downloaded = downloadEngine.getDownloadedTracks()
+            val downloaded = withContext(Dispatchers.IO) { downloadEngine.getDownloadedTracks() }
             val cached = feedRepository.getCachedFeed()
             val history = try { historyManager.getRecentHistory(15) } catch (_: Exception) { emptyList() }
             val resumeItems = history.filter { it.watchDurationMs > 3000L }
@@ -290,7 +292,7 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
     fun refresh() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isRefreshing = true, errorMessage = null)
-            val downloaded = downloadEngine.getDownloadedTracks()
+            val downloaded = withContext(Dispatchers.IO) { downloadEngine.getDownloadedTracks() }
             val history = try { historyManager.getRecentHistory(15) } catch (_: Exception) { emptyList() }
             val resumeItems = history.filter { it.watchDurationMs > 3000L }
 

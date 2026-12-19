@@ -87,6 +87,8 @@ fun TSukiShortsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 playerPool.pauseAll()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                playerPool.onLifecycleResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -113,15 +115,33 @@ fun TSukiShortsScreen(
     }
 
     if (isLoading) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Color.White)
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+            IconButton(
+                onClick = {
+                    playerPool.pauseAll()
+                    onBack()
+                },
+                modifier = Modifier.align(Alignment.TopStart).padding(top = 32.dp, start = 8.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = Color.White)
+            }
         }
         return
     }
 
     if (shorts.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black).padding(24.dp), contentAlignment = Alignment.Center) {
-            Text("No hay shorts disponibles", color = Color.White)
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            Text("No hay shorts disponibles", color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+            IconButton(
+                onClick = {
+                    playerPool.pauseAll()
+                    onBack()
+                },
+                modifier = Modifier.align(Alignment.TopStart).padding(top = 32.dp, start = 8.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = Color.White)
+            }
         }
         return
     }
@@ -156,7 +176,11 @@ fun TSukiShortsScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        VerticalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+        VerticalPager(
+            state = pagerState,
+            key = { shorts[it].id },
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
             val track = shorts[page]
             val isWatched = allProgress[track.id]?.isWatched == true || watchedVideoIds.contains(track.id)
             ShortPage(
@@ -195,17 +219,17 @@ private fun ShortPage(
     onMarkWatched: (String) -> Unit
 ) {
     val player = remember(page) { playerPool.getPlayer(page) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember(track.id) { mutableStateOf(true) }
+    var isPlaying by remember(track.id) { mutableStateOf(true) }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, track.id) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
             }
         }
         player.addListener(listener)
-        isBuffering = player.playbackState == Player.STATE_BUFFERING
+        isBuffering = player.playbackState != Player.STATE_READY
         onDispose {
             player.removeListener(listener)
         }
@@ -213,9 +237,11 @@ private fun ShortPage(
 
     LaunchedEffect(isCurrentPage, isPlaying, track.id) {
         if (isCurrentPage) {
-            isBuffering = true
-            playerPool.prepareAndPlay(page, track.id, extractor, playWhenReady = isPlaying)
-            isBuffering = false
+            isBuffering = player.playbackState != Player.STATE_READY
+            val loaded = playerPool.prepareAndPlay(page, track.id, extractor, playWhenReady = isPlaying)
+            if (!loaded) {
+                isBuffering = false
+            }
         } else {
             playerPool.pause(page)
         }
@@ -239,15 +265,18 @@ private fun ShortPage(
 
     LaunchedEffect(shortsLifecycleOwner, isCurrentPage, isPlaying, track.id) {
         if (isCurrentPage) {
+            var markedWatched = false
             shortsLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-                while (true) {
+                while (!markedWatched) {
                     val duration = player.duration
                     val position = player.currentPosition
                     if (duration > 0L && position > 0L) {
                         val progress = position.toFloat() / duration.toFloat()
                         if (progress >= VideoWatchProgressStore.WATCHED_THRESHOLD) {
+                            markedWatched = true
                             onMarkWatched(track.id)
                             progressStore.saveProgress(track.id, position, duration)
+                            break
                         }
                     }
                     delay(500L)
@@ -259,13 +288,7 @@ private fun ShortPage(
     DisposableEffect(isCurrentPage, track.id) {
         onDispose {
             if (isCurrentPage) {
-                val pos = player.currentPosition
-                val dur = player.duration
-                if (pos > 0L && dur > 0L) {
-                    CoroutineScope(Dispatchers.IO).launch {
-                        progressStore.saveProgress(track.id, pos, dur)
-                    }
-                }
+                playerPool.saveProgress(page, track.id)
             }
         }
     }
@@ -281,6 +304,7 @@ private fun ShortPage(
             .fillMaxSize()
             .background(Color.Black)
             .clickable {
+                if (!isCurrentPage) return@clickable
                 val next = !isPlaying
                 isPlaying = next
                 if (next) {

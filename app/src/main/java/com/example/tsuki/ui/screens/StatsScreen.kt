@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,9 +18,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,7 +26,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -40,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +70,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
+internal fun shouldUseTwoColumnStatsLayout(maxWidthDp: Float): Boolean = maxWidthDp >= 840f
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StatsScreen(
@@ -86,7 +84,6 @@ fun StatsScreen(
     val historyVersion by historyManager.historyVersion.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val isExpanded = LocalConfiguration.current.screenWidthDp >= 600
 
     var selectedPeriod by remember { mutableStateOf(StatsPeriod.DAYS_30) }
     var snapshot by remember { mutableStateOf<StatsSnapshot?>(null) }
@@ -217,74 +214,117 @@ fun StatsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { innerPadding ->
-        LazyColumn(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 56.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(innerPadding)
         ) {
-            stickyHeader(key = "sticky_period_selector") {
-                StatsPeriodSelector(
-                    selected = selectedPeriod,
-                    onSelect = { selectedPeriod = it }
-                )
-            }
+            val isExpanded = shouldUseTwoColumnStatsLayout(maxWidth.value)
 
-            if (loadError) {
-                item(key = "error_banner") {
-                    StatsErrorCard(onRetry = { reloadTick += 1 })
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 56.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                stickyHeader(key = "sticky_period_selector") {
+                    StatsPeriodSelector(
+                        selected = selectedPeriod,
+                        onSelect = { selectedPeriod = it }
+                    )
                 }
-            }
 
-            if (isLoading && activeSnapshot == null) {
-                item(key = "skeleton") {
-                    StatsSkeleton()
+                if (loadError) {
+                    item(key = "error_banner") {
+                        StatsErrorCard(
+                            onRetry = { reloadTick += 1 },
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
                 }
-            } else if (activeSnapshot != null) {
-                item(key = "stats_body") {
-                    AnimatedContent(
-                        targetState = activeSnapshot,
-                        transitionSpec = { m3FadeThrough() },
-                        label = "StatsPeriodContent"
-                    ) { data ->
-                        val isEmptyPeriod = data.totals.totalPlays == 0 && data.totals.totalTimeListenedMs == 0L
-                        val isGlobalEmpty = isEmptyPeriod && data.dailyActivity.isEmpty()
 
-                        if (isEmptyPeriod) {
-                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                StatsHeroCard(snapshot = data)
-                                StatsEmptyCard(isGlobalEmpty = isGlobalEmpty)
-                                if (!isGlobalEmpty) {
-                                    StatsActivitySection(
-                                        dailyActivity = data.dailyActivity,
-                                        streaks = data.streaks
-                                    )
-                                }
-                            }
-                        } else if (isExpanded) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                if (isLoading && activeSnapshot == null) {
+                    item(key = "skeleton") {
+                        StatsSkeleton(modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                } else if (activeSnapshot != null) {
+                    item(key = "stats_body") {
+                        AnimatedContent(
+                            targetState = activeSnapshot,
+                            transitionSpec = { m3FadeThrough() },
+                            label = "StatsPeriodContent"
+                        ) { data ->
+                            val isEmptyPeriod = data.totals.totalPlays == 0 && data.totals.totalTimeListenedMs == 0L
+                            val isGlobalEmpty = isEmptyPeriod && data.dailyActivity.isEmpty()
+
+                            if (isEmptyPeriod) {
                                 Column(
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
                                     StatsHeroCard(snapshot = data)
-                                    StatsActivitySection(
-                                        dailyActivity = data.dailyActivity,
-                                        streaks = data.streaks
-                                    )
-                                    StatsPatternsSection(
-                                        hourDistribution = data.hourDistribution,
-                                        weekdayDistribution = data.weekdayDistribution
-                                    )
+                                    StatsEmptyCard(isGlobalEmpty = isGlobalEmpty)
+                                    if (!isGlobalEmpty) {
+                                        StatsActivitySection(
+                                            dailyActivity = data.dailyActivity,
+                                            streaks = data.streaks
+                                        )
+                                    }
                                 }
+                            } else if (isExpanded) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        StatsHeroCard(snapshot = data)
+                                        StatsActivitySection(
+                                            dailyActivity = data.dailyActivity,
+                                            streaks = data.streaks
+                                        )
+                                        StatsPatternsSection(
+                                            hourDistribution = data.hourDistribution,
+                                            weekdayDistribution = data.weekdayDistribution
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        StatsWrappedCard(
+                                            weeklyReport = weeklyReport,
+                                            monthlyReport = monthlyReport,
+                                            weeklyIsNew = weeklyIsNew,
+                                            monthlyIsNew = monthlyIsNew,
+                                            onOpenWeekly = { openWrapped(weeklyReport) },
+                                            onOpenMonthly = { openWrapped(monthlyReport) }
+                                        )
+                                        StatsRankingsSection(
+                                            topSongs = data.topSongs,
+                                            topArtists = data.topArtists,
+                                            topAlbums = data.topAlbums,
+                                            firstAlbumEventMs = data.firstAlbumEventMs
+                                        )
+                                        StatsDiscoveriesCard(discoveries = data.discoveries)
+                                        data.personality?.let { personality ->
+                                            StatsPersonalityCard(personality = personality)
+                                        }
+                                    }
+                                }
+                            } else {
                                 Column(
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
+                                    StatsHeroCard(snapshot = data)
                                     StatsWrappedCard(
                                         weeklyReport = weeklyReport,
                                         monthlyReport = monthlyReport,
@@ -292,6 +332,14 @@ fun StatsScreen(
                                         monthlyIsNew = monthlyIsNew,
                                         onOpenWeekly = { openWrapped(weeklyReport) },
                                         onOpenMonthly = { openWrapped(monthlyReport) }
+                                    )
+                                    StatsActivitySection(
+                                        dailyActivity = data.dailyActivity,
+                                        streaks = data.streaks
+                                    )
+                                    StatsPatternsSection(
+                                        hourDistribution = data.hourDistribution,
+                                        weekdayDistribution = data.weekdayDistribution
                                     )
                                     StatsRankingsSection(
                                         topSongs = data.topSongs,
@@ -303,36 +351,6 @@ fun StatsScreen(
                                     data.personality?.let { personality ->
                                         StatsPersonalityCard(personality = personality)
                                     }
-                                }
-                            }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                StatsHeroCard(snapshot = data)
-                                StatsWrappedCard(
-                                    weeklyReport = weeklyReport,
-                                    monthlyReport = monthlyReport,
-                                    weeklyIsNew = weeklyIsNew,
-                                    monthlyIsNew = monthlyIsNew,
-                                    onOpenWeekly = { openWrapped(weeklyReport) },
-                                    onOpenMonthly = { openWrapped(monthlyReport) }
-                                )
-                                StatsActivitySection(
-                                    dailyActivity = data.dailyActivity,
-                                    streaks = data.streaks
-                                )
-                                StatsPatternsSection(
-                                    hourDistribution = data.hourDistribution,
-                                    weekdayDistribution = data.weekdayDistribution
-                                )
-                                StatsRankingsSection(
-                                    topSongs = data.topSongs,
-                                    topArtists = data.topArtists,
-                                    topAlbums = data.topAlbums,
-                                    firstAlbumEventMs = data.firstAlbumEventMs
-                                )
-                                StatsDiscoveriesCard(discoveries = data.discoveries)
-                                data.personality?.let { personality ->
-                                    StatsPersonalityCard(personality = personality)
                                 }
                             }
                         }

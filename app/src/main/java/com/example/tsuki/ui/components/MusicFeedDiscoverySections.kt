@@ -60,7 +60,8 @@ fun ArtistChannelsCarousel(
     ) {
         itemsIndexed(
             distinctArtists,
-            key = { idx, artist -> "artist_ch_${artist.browseId}_$idx" }
+            key = { idx, artist -> "artist_ch_${artist.browseId}_$idx" },
+            contentType = { _, _ -> "artist_card" }
         ) { _, artist ->
             val avatarUrl = artist.thumbnails.lastOrNull()
             Column(
@@ -141,7 +142,8 @@ fun FeaturedAlbumsCarousel(
     ) {
         itemsIndexed(
             distinctAlbums,
-            key = { idx, album -> "feat_album_${album.browseId}_$idx" }
+            key = { idx, album -> "feat_album_${album.browseId}_$idx" },
+            contentType = { _, _ -> "album_card" }
         ) { _, album ->
             Column(
                 modifier = Modifier
@@ -223,7 +225,8 @@ fun CompactTrackShelf(
     ) {
         itemsIndexed(
             columns,
-            key = { colIdx, col -> "compact_col_${col.firstOrNull()?.id ?: colIdx}_$colIdx" }
+            key = { colIdx, col -> "compact_col_${col.firstOrNull()?.id ?: colIdx}_$colIdx" },
+            contentType = { _, _ -> "compact_track_col" }
         ) { _, columnTracks ->
             Surface(
                 shape = RoundedCornerShape(22.dp),
