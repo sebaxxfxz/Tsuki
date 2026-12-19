@@ -349,6 +349,7 @@ class TSukiInnerTubeClient private constructor() {
     }
 
     private val albumMemoryCache = java.util.concurrent.ConcurrentHashMap<String, AlbumDetail>()
+    private val channelMetadataCache = android.util.LruCache<String, Pair<Long, ChannelMetadata>>(60)
     internal val artistCache = ArtistCache()
 
     private val artistLoader = ArtistLoader(
@@ -1075,6 +1076,10 @@ class TSukiInnerTubeClient private constructor() {
     suspend fun fetchChannelMetadata(channelId: String): ChannelMetadata? =
         withContext(Dispatchers.IO) {
             if (channelId.isBlank() || !channelId.startsWith("UC")) return@withContext null
+            val cached = channelMetadataCache.get(channelId)
+            if (cached != null && System.currentTimeMillis() - cached.first < 20L * 60L * 1000L) {
+                return@withContext cached.second
+            }
             try {
                 val body = buildBrowseBody(
                     browseId = channelId,
@@ -1097,7 +1102,9 @@ class TSukiInnerTubeClient private constructor() {
                     setBody(body)
                 }.body<JsonElement>()
 
-                parseChannelMetadata(response, channelId)
+                val parsed = parseChannelMetadata(response, channelId)
+                channelMetadataCache.put(channelId, System.currentTimeMillis() to parsed)
+                parsed
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1124,10 +1131,14 @@ class TSukiInnerTubeClient private constructor() {
         try {
             findFirstRenderer(response, "c4TabbedHeaderRenderer")?.let { header ->
                 title = header["title"]?.jsonPrimitive?.contentOrNull ?: title
-                avatarUrl = header["avatar"]?.jsonObject?.get("thumbnails")?.jsonArray
-                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: avatarUrl
-                bannerUrl = header["banner"]?.jsonObject?.get("thumbnails")?.jsonArray
-                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull ?: bannerUrl
+                avatarUrl = ImageUrlPolicy.normalizeImageUrl(
+                    header["avatar"]?.jsonObject?.get("thumbnails")?.jsonArray
+                        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                ) ?: avatarUrl
+                bannerUrl = ImageUrlPolicy.normalizeImageUrl(
+                    header["banner"]?.jsonObject?.get("thumbnails")?.jsonArray
+                        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                ) ?: bannerUrl
                 val subsRuns = header["subscriberCountText"]?.jsonObject?.get("runs")?.jsonArray
                 subscriberText = subsRuns?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
                     ?: header["subscriberCountText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
@@ -1166,11 +1177,16 @@ class TSukiInnerTubeClient private constructor() {
                 texts.firstOrNull { it.contains("video", true) && !it.contains("suscriptor", true) }?.let { videoCountText = it }
                 val imgDecorated = header["image"]?.jsonObject?.get("decoratedAvatarViewModel")?.jsonObject
                     ?.get("avatar")?.jsonObject?.get("avatarViewModel")?.jsonObject?.get("image")?.jsonObject
-                avatarUrl = avatarUrl ?: imgDecorated?.get("sources")?.jsonArray
+                val imgDirect = header["image"]?.jsonObject?.get("avatarViewModel")?.jsonObject?.get("image")?.jsonObject
+                val parsedAvatar = (imgDecorated ?: imgDirect)?.get("sources")?.jsonArray
                     ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                avatarUrl = avatarUrl ?: ImageUrlPolicy.normalizeImageUrl(parsedAvatar)
                 val bannerModel = header["banner"]?.jsonObject?.get("imageBannerViewModel")?.jsonObject
-                bannerUrl = bannerUrl ?: bannerModel?.get("imageSources")?.jsonArray
+                val parsedBanner = bannerModel?.get("image")?.jsonObject?.get("sources")?.jsonArray
                     ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                    ?: bannerModel?.get("imageSources")?.jsonArray
+                        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                bannerUrl = bannerUrl ?: ImageUrlPolicy.normalizeImageUrl(parsedBanner)
 
                 val descPreview = header["description"]?.jsonObject?.get("descriptionPreviewViewModel")?.jsonObject
                 if (description.isNullOrBlank()) {
@@ -2013,7 +2029,10 @@ class TSukiInnerTubeClient private constructor() {
                 try {
                     val text = item.commentText?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     val author = item.uploaderName?.takeIf { it.isNotBlank() } ?: item.name?.takeIf { it.isNotBlank() } ?: "Anónimo"
-                    val avatar = item.uploaderAvatars?.firstOrNull()?.url ?: item.thumbnails?.firstOrNull()?.url
+                    val avatar = ImageUrlPolicy.normalizeImageUrl(
+                        item.uploaderAvatars?.maxByOrNull { it.height }?.url
+                            ?: item.thumbnails?.maxByOrNull { it.height }?.url
+                    )
                     val id = item.url?.ifBlank { null } ?: (author + text).hashCode().toString()
                     YouTubeComment(id = id, author = author, avatarUrl = avatar, text = text)
                 } catch (_: Exception) { null }
@@ -4445,7 +4464,12 @@ class TSukiInnerTubeClient private constructor() {
                     }
                     setBody(guideBody)
                 }.body<JsonElement>()
-                parseAccountChannels(response).forEach { merged.putIfAbsent(it.channelId, it) }
+                parseAccountChannels(response).forEach { ch ->
+                    val existing = merged[ch.channelId]
+                    if (existing == null || (existing.avatarUrl.isBlank() && ch.avatarUrl.isNotBlank())) {
+                        merged[ch.channelId] = ch
+                    }
+                }
             } catch (_: Exception) {}
 
             if (merged.isEmpty()) {
@@ -5982,22 +6006,35 @@ class TSukiInnerTubeClient private constructor() {
             val published = metaTexts.firstOrNull {
                 it != artist && it != viewText && it != durationText
             }
-            val thumbnail = lockup["contentImage"]?.jsonObject?.get("thumbnailViewModel")?.jsonObject
-                ?.get("image")?.jsonObject?.get("sources")?.jsonArray
-                ?.maxByOrNull { it.jsonObject["width"]?.jsonPrimitive?.intOrNull ?: 0 }
-                ?.jsonObject?.get("url")?.jsonPrimitive?.content
-                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-            val channelAvatar = metadata?.get("image")?.jsonObject
-                ?.get("decoratedAvatarViewModel")?.jsonObject
-                ?.get("avatar")?.jsonObject?.get("avatarViewModel")?.jsonObject
-                ?.get("image")?.jsonObject?.get("sources")?.jsonArray
-                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+            val thumbnail = ImageUrlPolicy.normalizeImageUrl(
+                lockup["contentImage"]?.jsonObject?.get("thumbnailViewModel")?.jsonObject
+                    ?.get("image")?.jsonObject?.get("sources")?.jsonArray
+                    ?.maxByOrNull { it.jsonObject["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+                    ?.jsonObject?.get("url")?.jsonPrimitive?.content
+            ) ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            val imageObj = metadata?.get("image")?.jsonObject
+            val channelAvatar = ImageUrlPolicy.normalizeImageUrl(
+                imageObj?.get("decoratedAvatarViewModel")?.jsonObject
+                    ?.get("avatar")?.jsonObject?.get("avatarViewModel")?.jsonObject
+                    ?.get("image")?.jsonObject?.get("sources")?.jsonArray
+                    ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+                    ?: imageObj?.get("avatarViewModel")?.jsonObject
+                        ?.get("image")?.jsonObject?.get("sources")?.jsonArray
+                        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+            )
 
-            val lockupChannelId = metadata?.get("image")?.jsonObject
+            val lockupChannelId = imageObj
                 ?.get("decoratedAvatarViewModel")?.jsonObject
                 ?.get("rendererContext")?.jsonObject?.get("commandContext")?.jsonObject
                 ?.get("onTap")?.jsonObject?.get("innertubeCommand")?.jsonObject
-                ?.get("browseEndpoint")?.jsonObject?.get("browseId")?.jsonPrimitive?.content ?: ""
+                ?.get("browseEndpoint")?.jsonObject?.get("browseId")?.jsonPrimitive?.content
+                ?: metadata?.get("metadata")?.jsonObject?.get("contentMetadataViewModel")?.jsonObject
+                    ?.get("metadataRows")?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("metadataParts")?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("text")?.jsonObject?.get("commandRuns")?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("onTap")?.jsonObject?.get("innertubeCommand")?.jsonObject
+                    ?.get("browseEndpoint")?.jsonObject?.get("browseId")?.jsonPrimitive?.content
+                ?: ""
 
             MediaTrack(
                 id                = videoId,
@@ -6036,10 +6073,11 @@ class TSukiInnerTubeClient private constructor() {
                 ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
                 ?.get("text")?.jsonPrimitive?.content
                 ?: "YouTube"
-            val thumbnail = renderer["thumbnail"]?.jsonObject
-                ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
-                ?.get("url")?.jsonPrimitive?.content
-                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            val thumbnail = ImageUrlPolicy.normalizeImageUrl(
+                renderer["thumbnail"]?.jsonObject
+                    ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
+                    ?.get("url")?.jsonPrimitive?.content
+            ) ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             val published = renderer["publishedTimeText"]?.jsonObject
                 ?.get("simpleText")?.jsonPrimitive?.content
             val viewText = renderer["viewCountText"]?.jsonObject
@@ -6050,19 +6088,37 @@ class TSukiInnerTubeClient private constructor() {
                 ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
                 ?.get("navigationEndpoint")?.jsonObject
                 ?.get("browseEndpoint")?.jsonObject
-                ?.get("browseId")?.jsonPrimitive?.content ?: ""
+                ?.get("browseId")?.jsonPrimitive?.content
+                ?: renderer["shortBylineText"]?.jsonObject
+                    ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("navigationEndpoint")?.jsonObject
+                    ?.get("browseEndpoint")?.jsonObject
+                    ?.get("browseId")?.jsonPrimitive?.content
+                ?: renderer["longBylineText"]?.jsonObject
+                    ?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("navigationEndpoint")?.jsonObject
+                    ?.get("browseEndpoint")?.jsonObject
+                    ?.get("browseId")?.jsonPrimitive?.content
+                ?: renderer["channelThumbnailSupportedRenderers"]?.jsonObject
+                    ?.get("channelThumbnailWithLinkRenderer")?.jsonObject
+                    ?.get("navigationEndpoint")?.jsonObject
+                    ?.get("browseEndpoint")?.jsonObject
+                    ?.get("browseId")?.jsonPrimitive?.content
+                ?: ""
             val isLive = renderer["badges"]?.jsonArray?.any { badge ->
                 badge.jsonObject["metadataBadgeRenderer"]?.jsonObject
                     ?.get("label")?.jsonPrimitive?.content == "LIVE"
             } ?: false
-            val channelAvatar = renderer["channelThumbnailSupportedRenderers"]?.jsonObject
-                ?.get("channelThumbnailWithLinkRenderer")?.jsonObject
-                ?.get("thumbnail")?.jsonObject
-                ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
-                ?.get("url")?.jsonPrimitive?.content
-                ?: renderer["channelThumbnail"]?.jsonObject
+            val channelAvatar = ImageUrlPolicy.normalizeImageUrl(
+                renderer["channelThumbnailSupportedRenderers"]?.jsonObject
+                    ?.get("channelThumbnailWithLinkRenderer")?.jsonObject
+                    ?.get("thumbnail")?.jsonObject
                     ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
                     ?.get("url")?.jsonPrimitive?.content
+                    ?: renderer["channelThumbnail"]?.jsonObject
+                        ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
+                        ?.get("url")?.jsonPrimitive?.content
+            )
 
             MediaTrack(
                 id                = videoId,

@@ -303,9 +303,10 @@ class PlayerController private constructor(private val context: Context) {
 
     private fun getFreshCachedStream(videoId: String): StreamResult? {
         val item = urlCache.get(videoId) ?: return null
-        val ts = urlCacheTimestamps[videoId] ?: return item
-        if (System.currentTimeMillis() - ts > 90L * 60L * 1000L) {
-            urlCache.remove(videoId)
+        val ts = urlCacheTimestamps[videoId]
+        val expiredByAge = ts != null && System.currentTimeMillis() - ts > 90L * 60L * 1000L
+        if (expiredByAge || YouTubeExtractor.isStreamResultStale(item)) {
+            removeCachedStream(videoId)
             urlCacheTimestamps.remove(videoId)
             return null
         }
@@ -316,6 +317,11 @@ class PlayerController private constructor(private val context: Context) {
         urlCache.put(videoId, result)
         urlCacheTimestamps[videoId] = System.currentTimeMillis()
     }
+
+    private fun removeCachedStream(videoId: String) {
+        urlCache.remove(videoId)
+        urlCacheTimestamps.remove(videoId)
+    }
     private val mainHandlerCompat = android.os.Handler(android.os.Looper.getMainLooper())
     private val retryCountMap = ConcurrentHashMap<String, Int>()
     private val lastErrorAtMap = ConcurrentHashMap<String, Long>()
@@ -323,6 +329,7 @@ class PlayerController private constructor(private val context: Context) {
     private val networkBlockedIds = mutableSetOf<String>()
     @Volatile private var waitingForNetworkMediaId: String? = null
     @Volatile private var waitingForNetworkPositionMs: Long = -1L
+    @Volatile private var lastKnownPositionForMediaId: Pair<String, Long>? = null
     private var lastSeekAtMs: Long = 0L
     private var lastSponsorSeekAtMs: Long = 0L
     private var pendingSeekPosition: Long = -1L
@@ -858,7 +865,7 @@ class PlayerController private constructor(private val context: Context) {
                     handleFinalFailure(mediaId)
                     return
                 }
-                urlCache.remove(mediaId)
+                removeCachedStream(mediaId)
                 com.example.tsuki.network.YouTubeExtractor.evictStreamCache(mediaId)
                 val code = getHttpResponseCode(error)
                 when {
@@ -868,8 +875,9 @@ class PlayerController private constructor(private val context: Context) {
                         scheduleRetry(mediaId, currentRetry, 1.5)
                     }
                     code == 403 -> {
-                        _uiState.update { it.copy(errorMessage = "Enlace expirado, refrescando...") }
-                        scheduleRetry(mediaId, currentRetry, 1.0, clearCache = true)
+                        _uiState.update { it.copy(isBuffering = true, errorMessage = "Enlace expirado, refrescando...") }
+                        val mult = if (currentRetry == 0) 0.2 else 0.6
+                        scheduleRetry(mediaId, currentRetry, mult, clearCache = true)
                     }
                     code == 416 -> {
                         _uiState.update { it.copy(errorMessage = "Reintentando segmento...") }
@@ -893,6 +901,10 @@ class PlayerController private constructor(private val context: Context) {
                     crossfadeController.cancel("seek", suppressCurrent = false)
                 }
                 _playbackTick.value = _playbackTick.value.copy(positionMs = newPosition.positionMs)
+                if (newPosition.positionMs > 2_000L) {
+                    val activeId = mediaController?.currentMediaItem?.mediaId ?: _uiState.value.currentTrack?.id
+                    if (activeId != null) lastKnownPositionForMediaId = activeId to newPosition.positionMs
+                }
                 if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
                     val st = _uiState.value
                     val curTrack = st.currentTrack
@@ -978,9 +990,21 @@ class PlayerController private constructor(private val context: Context) {
                             !com.example.tsuki.network.AudioQualityPolicy.isActive() &&
                             (com.example.tsuki.util.AppForegroundState.isInForeground.value || _uiState.value.isVideoMode)
                         ) {
-                            scope.launch { _uiState.update { it.copy(sponsorSegments = sponsorBlockClient.getSkipSegments(autoVid)) } }
+                            scope.launch {
+                                val segs = sponsorBlockClient.getSkipSegments(autoVid)
+                                _uiState.update { st ->
+                                    if ((st.currentTrack?.videoId ?: st.currentTrack?.id) == autoVid) st.copy(sponsorSegments = segs)
+                                    else st
+                                }
+                            }
                             if (_uiState.value.isVideoMode) {
-                                scope.launch { _uiState.update { it.copy(dislikesData = rydClient.getDislikes(autoVid)) } }
+                                scope.launch {
+                                    val ryd = rydClient.getDislikes(autoVid)
+                                    _uiState.update { st ->
+                                        if ((st.currentTrack?.videoId ?: st.currentTrack?.id) == autoVid) st.copy(dislikesData = ryd)
+                                        else st
+                                    }
+                                }
                             }
                         }
                     }
@@ -1052,14 +1076,17 @@ class PlayerController private constructor(private val context: Context) {
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
 
     private fun scheduleRetry(mediaId: String, currentRetry: Int, multiplier: Double, clearCache: Boolean = false) {
-        if (clearCache) urlCache.remove(mediaId)
+        if (clearCache) removeCachedStream(mediaId)
         retryCountMap[mediaId] = currentRetry + 1
         val delayMs = (BASE_RETRY_MS.toDouble() * multiplier * (1 shl currentRetry)).toLong().coerceAtMost(MAX_RETRY_DELAY_MS)
         Log.d("PlayerController", "Retry $mediaId ${currentRetry+1}/$MAX_RETRY_PER_SONG in ${delayMs}ms")
         pendingRetryJob?.cancel()
         val expectedGen = playGeneration.get()
         TSukiPlaybackService.instance?.beginTrackTransition(delayMs + 20_000L)
-        val resumeAt = mediaController?.currentPosition?.takeIf { it > 2000L } ?: -1L
+        val livePos = mediaController?.currentPosition?.takeIf { it > 2_000L }
+        val tickPos = _playbackTick.value.positionMs.takeIf { it > 2_000L }
+        val savedPos = lastKnownPositionForMediaId?.takeIf { it.first == mediaId }?.second?.takeIf { it > 2_000L }
+        val resumeAt = livePos ?: tickPos ?: savedPos ?: -1L
         pendingRetryJob = scope.launch {
             delay(delayMs)
             if (expectedGen != playGeneration.get()) return@launch
@@ -1069,17 +1096,54 @@ class PlayerController private constructor(private val context: Context) {
         }
     }
 
+    fun retryCurrentTrack() {
+        val state = _uiState.value
+        val track = state.currentTrack ?: return
+        val mediaId = track.id
+        val videoId = track.videoId ?: track.id
+        retryCountMap.remove(mediaId)
+        retryCountMap.remove(videoId)
+        recentlyFailed.remove(mediaId)
+        recentlyFailed.remove(videoId)
+        networkBlockedIds.remove(mediaId)
+        networkBlockedIds.remove(videoId)
+        removeCachedStream(videoId)
+        YouTubeExtractor.evictStreamCache(videoId)
+        val livePos = mediaController?.currentPosition?.takeIf { it > 2_000L }
+        val tickPos = _playbackTick.value.positionMs.takeIf { it > 2_000L }
+        val savedPos = lastKnownPositionForMediaId?.takeIf { it.first == mediaId || it.first == videoId }?.second?.takeIf { it > 2_000L }
+        val resumeAt = livePos ?: tickPos ?: savedPos ?: -1L
+        val q = state.queue.ifEmpty { listOf(track) }
+        val idx = state.queueIndex.coerceIn(0, q.lastIndex)
+        playQueue(q, idx, state.isVideoMode, isRetry = true, resumePositionMs = resumeAt)
+    }
+
     private fun handleFinalFailure(mediaId: String) {
         Log.w("PlayerController", "Max retries exhausted for $mediaId")
         retryCountMap.remove(mediaId)
         if (networkBlockedIds.contains(mediaId) && !connectivityObserver.isCurrentlyOnline()) {
             networkBlockedIds.remove(mediaId)
-            val pos = mediaController?.currentPosition?.takeIf { it > 2000L } ?: -1L
+            val livePos = mediaController?.currentPosition?.takeIf { it > 2_000L }
+            val tickPos = _playbackTick.value.positionMs.takeIf { it > 2_000L }
+            val savedPos = lastKnownPositionForMediaId?.takeIf { it.first == mediaId }?.second?.takeIf { it > 2_000L }
+            val pos = livePos ?: tickPos ?: savedPos ?: -1L
             waitingForNetworkMediaId = mediaId
             waitingForNetworkPositionMs = pos
             TSukiPlaybackService.instance?.endTrackTransition()
             try { mediaController?.pause() } catch (_: Exception) {}
             _uiState.update { it.copy(isBuffering = false, isPlaying = false, errorMessage = context.getString(R.string.pc_offline_retry)) }
+            return
+        }
+        if (_uiState.value.isVideoMode) {
+            TSukiPlaybackService.instance?.endTrackTransition()
+            try { mediaController?.pause() } catch (_: Exception) {}
+            _uiState.update {
+                it.copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    errorMessage = "Error de reproducción. Toca Reintentar."
+                )
+            }
             return
         }
         if (recentlyFailed.size >= 50) recentlyFailed.remove(recentlyFailed.first())
@@ -1162,6 +1226,10 @@ class PlayerController private constructor(private val context: Context) {
                             }
                         }
                         _playbackTick.value = PlaybackTick(positionMs = pos, durationMs = dur)
+                        if (pos > 2_000L) {
+                            val activeId = controller.currentMediaItem?.mediaId ?: _uiState.value.currentTrack?.id
+                            if (activeId != null) lastKnownPositionForMediaId = activeId to pos
+                        }
                         if (controller.isPlaying && !handingOff) {
                             maybePreAppendNext(pos, dur)
                             maybePrebufferNextTrack(pos, dur)
@@ -1353,6 +1421,11 @@ class PlayerController private constructor(private val context: Context) {
 
 
 
+    private fun currentAuthTriple(): Triple<String?, String?, String?> {
+        val acc = com.example.tsuki.auth.YouTubeAuthManager.getInstance(context).activeAccount.value
+        return Triple(acc?.cookie, acc?.visitorData, acc?.dataSyncId)
+    }
+
     fun playFromSharedVideoId(videoId: String, asVideo: Boolean = false) {
         val vid = videoId.trim()
         if (vid.length != 11) return
@@ -1381,7 +1454,15 @@ class PlayerController private constructor(private val context: Context) {
                     isVideoItem = asVideo,
                 )
 
-            val related = autoQueueHelper.extendQueue(seed, listOf(seed))
+            val (cookie, visitorData, dataSyncId) = currentAuthTriple()
+            val related = autoQueueHelper.extendQueue(
+                current = seed,
+                existingQueue = listOf(seed),
+                forVideo = asVideo,
+                cookie = cookie,
+                visitorData = visitorData,
+                dataSyncId = dataSyncId
+            )
             playQueue(listOf(seed) + related, 0, asVideo, isRadio = true)
         }
     }
@@ -1397,15 +1478,23 @@ class PlayerController private constructor(private val context: Context) {
         }
         scope.launch(Dispatchers.Main) {
             _uiState.update { it.copy(isBuffering = true, errorMessage = null) }
+            val (cookie, visitorData, dataSyncId) = currentAuthTriple()
             val related = withContext(Dispatchers.IO) {
-                autoQueueHelper.extendQueue(track, listOf(track))
+                autoQueueHelper.extendQueue(
+                    current = track,
+                    existingQueue = listOf(track),
+                    forVideo = asVideo,
+                    cookie = cookie,
+                    visitorData = visitorData,
+                    dataSyncId = dataSyncId
+                )
             }
             val queue = listOf(track) + related
             playQueue(queue, 0, asVideo, resumePositionMs = resumeAt, isRadio = true)
         }
     }
 
-    private fun maybeFillQueueWithRelated(tracks: List<MediaTrack>, startIndex: Int) {
+    private fun maybeFillQueueWithRelated(tracks: List<MediaTrack>, startIndex: Int, playAsVideo: Boolean) {
         if (!com.example.tsuki.network.DataSaverNetworkPolicy.shouldAutoExtendQueue(dataSaverActive)) return
         if (!autoQueueEnabled || tracks.size != 1 || startIndex != 0) return
         val seed = tracks.first()
@@ -1414,9 +1503,17 @@ class PlayerController private constructor(private val context: Context) {
         if (seedId.length != 11 || isExtendingQueue) return
 
         isExtendingQueue = true
+        val (cookie, visitorData, dataSyncId) = currentAuthTriple()
         scope.launch(Dispatchers.IO) {
             try {
-                val newTracks = autoQueueHelper.extendQueue(seed, tracks)
+                val newTracks = autoQueueHelper.extendQueue(
+                    current = seed,
+                    existingQueue = tracks,
+                    forVideo = playAsVideo,
+                    cookie = cookie,
+                    visitorData = visitorData,
+                    dataSyncId = dataSyncId
+                )
                 if (newTracks.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         val current = _uiState.value
@@ -1464,7 +1561,15 @@ class PlayerController private constructor(private val context: Context) {
                 val currentId = current?.let { it.videoId ?: it.id } ?: return@launch
                 if (currentId != seedId) return@launch
                 val existingIds = latest.queue.mapNotNull { it.videoId ?: it.id }.toSet()
-                val refilled = autoQueueHelper.extendQueue(current, latest.queue)
+                val (cookie, visitorData, dataSyncId) = currentAuthTriple()
+                val refilled = autoQueueHelper.extendQueue(
+                    current = current,
+                    existingQueue = latest.queue,
+                    forVideo = latest.isVideoMode,
+                    cookie = cookie,
+                    visitorData = visitorData,
+                    dataSyncId = dataSyncId
+                )
                     .filter { (it.videoId ?: it.id) !in existingIds }
                     .take(RADIO_REFILL_INSERT_COUNT)
                 if (refilled.isEmpty()) return@launch
@@ -1543,6 +1648,8 @@ class PlayerController private constructor(private val context: Context) {
         }
         val track = effectiveTracks[safeIndex]
         val isVideo = if (musicOnlyMode) false else (playAsVideo ?: track.isVideoItem)
+        val switchingToDifferentVideo = isVideo && !silentSwap && !isRetry &&
+            mediaController?.currentMediaItem?.mediaId != track.id
 
         if (!isRetry) {
             recentlyFailed.remove(track.id)
@@ -1566,6 +1673,8 @@ class PlayerController private constructor(private val context: Context) {
                     isRadioQueue = resolvedRadio,
                     currentTrack = track,
                     playerMode = if (isVideo) PlayerMode.VideoExpanded else PlayerMode.AudioOnly,
+                    isPlaying = if (switchingToDifferentVideo) false else it.isPlaying,
+                    videoStreamUrl = if (switchingToDifferentVideo) null else it.videoStreamUrl,
                     isBuffering = if (silentSwap) it.isBuffering else true,
                     errorMessage = null,
                     dislikesData = null,
@@ -1582,13 +1691,18 @@ class PlayerController private constructor(private val context: Context) {
             if (currentGen != playGeneration.get()) return@launch
             if (!isRetry) {
                 withContext(Dispatchers.Main.immediate) {
-                    val preLoadAction = BackgroundTransitionPolicy.resolvePreLoadPlayerAction(
-                        isPlaying = mediaController?.isPlaying == true,
-                        silentSwap = silentSwap,
-                        playWhenReady = playWhenReady
-                    )
-                    if (preLoadAction == PreLoadPlayerAction.PAUSE) {
-                        mediaController?.pause()
+                    if (switchingToDifferentVideo) {
+                        mediaController?.stop()
+                        mediaController?.clearMediaItems()
+                    } else {
+                        val preLoadAction = BackgroundTransitionPolicy.resolvePreLoadPlayerAction(
+                            isPlaying = mediaController?.isPlaying == true,
+                            silentSwap = silentSwap,
+                            playWhenReady = playWhenReady
+                        )
+                        if (preLoadAction == PreLoadPlayerAction.PAUSE) {
+                            mediaController?.pause()
+                        }
                     }
                     autoQueueAttemptedForIndex = -1
                     radioRefillAttemptedForIndex = -1
@@ -1599,6 +1713,8 @@ class PlayerController private constructor(private val context: Context) {
                             isRadioQueue = resolvedRadio,
                             currentTrack = track,
                             playerMode = if (isVideo) PlayerMode.VideoExpanded else PlayerMode.AudioOnly,
+                            isPlaying = if (switchingToDifferentVideo) false else it.isPlaying,
+                            videoStreamUrl = if (switchingToDifferentVideo) null else it.videoStreamUrl,
                             isBuffering = if (silentSwap) it.isBuffering else true,
                             errorMessage = null,
                             dislikesData = null,
@@ -1626,13 +1742,29 @@ class PlayerController private constructor(private val context: Context) {
                         !com.example.tsuki.network.AudioQualityPolicy.isActive() &&
                         (com.example.tsuki.util.AppForegroundState.isInForeground.value || _uiState.value.isVideoMode)
                     ) {
-                        launch { _uiState.update { it.copy(sponsorSegments = sponsorBlockClient.getSkipSegments(videoIdForMeta)) } }
+                        launch {
+                            val segs = sponsorBlockClient.getSkipSegments(videoIdForMeta)
+                            if (currentGen == playGeneration.get()) {
+                                _uiState.update { st ->
+                                    if ((st.currentTrack?.videoId ?: st.currentTrack?.id) == videoIdForMeta) st.copy(sponsorSegments = segs)
+                                    else st
+                                }
+                            }
+                        }
                         if (_uiState.value.isVideoMode) {
-                            launch { _uiState.update { it.copy(dislikesData = rydClient.getDislikes(videoIdForMeta)) } }
+                            launch {
+                                val ryd = rydClient.getDislikes(videoIdForMeta)
+                                if (currentGen == playGeneration.get()) {
+                                    _uiState.update { st ->
+                                        if ((st.currentTrack?.videoId ?: st.currentTrack?.id) == videoIdForMeta) st.copy(dislikesData = ryd)
+                                        else st
+                                    }
+                                }
+                            }
                         }
                     }
                     loadLyricsForTrack(track)
-                    maybeFillQueueWithRelated(tracks, safeIndex)
+                    maybeFillQueueWithRelated(tracks, safeIndex, isVideo)
                 }
             } else {
                 _uiState.update { it.copy(isBuffering = true) }
@@ -1690,7 +1822,7 @@ class PlayerController private constructor(private val context: Context) {
                         )
                     ) {
                         attempt++
-                        urlCache.remove(videoId)
+                        removeCachedStream(videoId)
                         com.example.tsuki.network.YouTubeExtractor.evictStreamCache(videoId)
                         delay(800L * attempt)
                         if (currentGen != playGeneration.get()) break
@@ -1721,10 +1853,13 @@ class PlayerController private constructor(private val context: Context) {
                         ?: option
                 }
 
+                val useProgressiveFallback = isVideo && isRetry &&
+                    retryCountMap.getOrDefault(track.id, 0) >= 2 &&
+                    !detailed.progressiveVideoUrl.isNullOrBlank()
                 val dynamicAudioChoice = detailed.resolveAudioChoiceForPolicy()
                 activeQualityOption = option
                 activeAudioTrackOption = chosenAudio
-                videoUrlResult = option?.url ?: detailed.videoUrl
+                videoUrlResult = if (useProgressiveFallback) detailed.progressiveVideoUrl else (option?.url ?: detailed.videoUrl)
                 audioUrlResult = if (isVideo) {
                     if (dataSaverActive && (chosenAudio == null || chosenAudio.isOriginal)) {
                         dynamicAudioChoice?.url ?: chosenAudio?.url ?: detailed.audioUrl
@@ -1734,8 +1869,8 @@ class PlayerController private constructor(private val context: Context) {
                 } else {
                     dynamicAudioChoice?.url ?: detailed.audioUrl
                 }
-                isSelectedVideoOnly = option?.isVideoOnly ?: true
-                streamUrlToPlay = if (isVideo && option?.url != null) option.url else (audioUrlResult ?: detailed.videoUrl)
+                isSelectedVideoOnly = if (useProgressiveFallback) false else (option?.isVideoOnly ?: true)
+                streamUrlToPlay = if (isVideo && videoUrlResult != null) videoUrlResult else (audioUrlResult ?: detailed.videoUrl)
                 val qualitiesForState = detailed.availableQualities
                 val audioTracksForState = detailed.availableAudioTracks
                 val selectedAudioTrackForState = chosenAudio?.label ?: detailed.selectedAudioTrack ?: "Audio original"
@@ -1764,6 +1899,7 @@ class PlayerController private constructor(private val context: Context) {
             if (streamUrlToPlay != null) {
                 if (currentGen != playGeneration.get()) return@launch
                 val extras = Bundle().apply {
+                    if (isVideo) putBoolean("is_video_stream", true)
                     if (audioUrlResult != null && isVideo && videoUrlResult != null && isSelectedVideoOnly) {
                         putString("audio_stream_url", audioUrlResult)
                         putString("audio_cache_key", buildAudioCacheKey(track.id, activeAudioTrackOption, audioUrlResult))
@@ -1772,7 +1908,16 @@ class PlayerController private constructor(private val context: Context) {
                 val mergedAudio = extras.containsKey("audio_stream_url")
                 val effectiveTitle = if (track.title.isBlank() && !resolvedDetailed?.title.isNullOrBlank()) resolvedDetailed.title.orEmpty() else track.title
                 val effectiveArtist = if ((track.artist.isBlank() || track.artist == "YouTube" || track.artist == "YouTube Music") && !uploaderNameResult.isNullOrBlank()) uploaderNameResult else track.artist
-                val effectiveArtwork = if ((track.artworkUrl.isNullOrBlank() || track.artworkUrl.contains("hqdefault.jpg")) && !resolvedDetailed?.thumbnailUrl.isNullOrBlank()) resolvedDetailed.thumbnailUrl else track.artworkUrl
+                val rawArtwork = if (!dataSaverActive && (track.artworkUrl.isNullOrBlank() || track.artworkUrl.contains("hqdefault.jpg")) && !resolvedDetailed?.thumbnailUrl.isNullOrBlank()) {
+                    resolvedDetailed.thumbnailUrl
+                } else {
+                    track.artworkUrl?.takeIf { it.isNotBlank() } ?: resolvedDetailed?.thumbnailUrl
+                }
+                val effectiveArtwork = if (dataSaverActive) {
+                    com.example.tsuki.ui.components.optimizeListThumbnail(rawArtwork, dataSaver = true) ?: rawArtwork
+                } else {
+                    rawArtwork
+                }
                 val effectiveDurationMs = if (track.durationMs <= 0L && (resolvedDetailed?.durationMs ?: 0L) > 0L) resolvedDetailed!!.durationMs else track.durationMs
                 val effectiveDurationSec = if (track.durationSeconds <= 0 && effectiveDurationMs > 0L) (effectiveDurationMs / 1000).toInt() else track.durationSeconds
 
@@ -1838,11 +1983,11 @@ class PlayerController private constructor(private val context: Context) {
                 )
                 updateStatsMetadata(resolvedTrack)
                 _uiState.update { state ->
-                    val updatedQueue = if (safeIndex in state.queue.indices) {
+                    val updatedQueue = if (safeIndex in state.queue.indices && state.queue[safeIndex].id == resolvedTrack.id) {
                         state.queue.toMutableList().apply { set(safeIndex, resolvedTrack) }
                     } else state.queue
                     state.copy(
-                        isBuffering = false,
+                        isBuffering = mediaController?.playbackState != Player.STATE_READY,
                         videoStreamUrl = videoUrlResult,
                         currentTrack = resolvedTrack,
                         queue = updatedQueue
@@ -2011,11 +2156,14 @@ class PlayerController private constructor(private val context: Context) {
                 ?: downloadEngine.getDownloadedTracks().find { (it.videoId ?: it.id) == videoId }
             val offlineUrl = offlineTrack?.streamUrl
             if (!offlineUrl.isNullOrBlank()) {
+                val offlineArtwork = if (dataSaverActive) {
+                    com.example.tsuki.ui.components.optimizeListThumbnail(track.artworkUrl, dataSaver = true) ?: track.artworkUrl
+                } else track.artworkUrl
                 val metadata = MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.artist)
                     .setAlbumTitle(track.album)
-                    .setArtworkUri(track.artworkUrl?.let { Uri.parse(it) })
+                    .setArtworkUri(offlineArtwork?.let { Uri.parse(it) })
                     .build()
                 return MediaItem.Builder()
                     .setMediaId(track.id)
@@ -2064,17 +2212,21 @@ class PlayerController private constructor(private val context: Context) {
         if (url.isNullOrBlank()) return null
         val qualityLabel = option?.label ?: (if (currentPref.equals("Auto", ignoreCase = true)) "Auto" else currentPref)
         val extras = Bundle().apply {
+            if (isVideo) putBoolean("is_video_stream", true)
             if (effectiveAudioUrl != null && isVideo && detailed.videoUrl != null && videoOnly) {
                 putString("audio_stream_url", effectiveAudioUrl)
                 putString("audio_cache_key", buildAudioCacheKey(track.id, chosenAudio, effectiveAudioUrl))
             }
         }
         val mergedAudio = extras.containsKey("audio_stream_url")
+        val resolvedTrackArtwork = if (dataSaverActive) {
+            com.example.tsuki.ui.components.optimizeListThumbnail(track.artworkUrl, dataSaver = true) ?: track.artworkUrl
+        } else track.artworkUrl
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artist)
             .setAlbumTitle(track.album)
-            .setArtworkUri(track.artworkUrl?.let { Uri.parse(it) })
+            .setArtworkUri(resolvedTrackArtwork?.let { Uri.parse(it) })
             .setExtras(extras)
             .build()
         return MediaItem.Builder()
@@ -2106,7 +2258,15 @@ class PlayerController private constructor(private val context: Context) {
         if (playNow) _uiState.update { it.copy(isBuffering = true) }
         scope.launch(Dispatchers.IO) {
             try {
-                val newTracks = autoQueueHelper.extendQueue(currentTrack, state.queue)
+                val (cookie, visitorData, dataSyncId) = currentAuthTriple()
+                val newTracks = autoQueueHelper.extendQueue(
+                    current = currentTrack,
+                    existingQueue = state.queue,
+                    forVideo = state.isVideoMode,
+                    cookie = cookie,
+                    visitorData = visitorData,
+                    dataSyncId = dataSyncId
+                )
                 if (newTracks.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         val latestState = _uiState.value
@@ -2316,6 +2476,9 @@ class PlayerController private constructor(private val context: Context) {
         val state = _uiState.value
         val track = state.currentTrack ?: return
         val videoId = track.videoId ?: track.id
+        val currentGen = playGeneration.incrementAndGet()
+        pendingRetryJob?.cancel()
+        pendingRetryJob = null
         val pos = mediaController?.currentPosition ?: 0L
         preferredVideoQuality = label
         scope.launch { playerPreferences.setDefaultVideoQuality(label) }
@@ -2323,13 +2486,15 @@ class PlayerController private constructor(private val context: Context) {
 
         scope.launch {
             try {
-                var detailed = urlCache.get(videoId)
+                if (currentGen != playGeneration.get()) return@launch
+                var detailed = getFreshCachedStream(videoId)
                 if (detailed == null || detailed.availableQualities.isEmpty()) {
                     detailed = youtubeExtractor.getStreamUrlsDetailed(videoId)
                     if (detailed.audioUrl != null || detailed.videoUrl != null) {
-                        urlCache.put(videoId, detailed)
+                        putCachedStream(videoId, detailed)
                     }
                 }
+                if (currentGen != playGeneration.get()) return@launch
 
                 var option = VideoStreamSelector.selectQualityOption(
                     qualities = detailed.availableQualities,
@@ -2362,6 +2527,7 @@ class PlayerController private constructor(private val context: Context) {
                     preservedAudio?.url ?: detailed.audioUrl
                 }
                 val extras = Bundle().apply {
+                    putBoolean("is_video_stream", true)
                     if (isVideoOnly && !audioUrl.isNullOrEmpty()) {
                         putString("audio_stream_url", audioUrl)
                         putString("audio_cache_key", buildAudioCacheKey(track.id, preservedAudio, audioUrl))
@@ -2370,11 +2536,14 @@ class PlayerController private constructor(private val context: Context) {
 
                 val cacheKey = "${track.id}_${concreteResLabel}" + if (extras.containsKey("audio_stream_url")) "_vo" else ""
 
+                val streamArtwork = if (dataSaverActive) {
+                    com.example.tsuki.ui.components.optimizeListThumbnail(track.artworkUrl, dataSaver = true) ?: track.artworkUrl
+                } else track.artworkUrl
                 val metadata = MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.artist)
                     .setAlbumTitle(track.album)
-                    .setArtworkUri(track.artworkUrl?.let { Uri.parse(it) })
+                    .setArtworkUri(streamArtwork?.let { Uri.parse(it) })
                     .setExtras(extras)
                     .build()
                 val item = MediaItem.Builder()
@@ -2385,6 +2554,7 @@ class PlayerController private constructor(private val context: Context) {
                     .build()
 
                 withContext(Dispatchers.Main) {
+                    if (currentGen != playGeneration.get()) return@withContext
                     mediaController?.run {
                         setMediaItem(item, pos)
                         prepare()
@@ -2392,13 +2562,14 @@ class PlayerController private constructor(private val context: Context) {
                     }
                     _playbackTick.update { it.copy(positionMs = pos) }
                 }
+                if (currentGen != playGeneration.get()) return@launch
                 _uiState.update {
                     it.copy(
                         selectedQuality = stateQualityLabel,
                         videoStreamUrl = targetUrl,
                         availableQualities = detailed.availableQualities,
                         availableAudioTracks = detailed.availableAudioTracks.ifEmpty { it.availableAudioTracks },
-                        isBuffering = false,
+                        isBuffering = mediaController?.playbackState != Player.STATE_READY,
                         currentTrack = track.copy(
                             streamUrl = targetUrl,
                             videoStreamUrl = targetUrl,
@@ -2444,17 +2615,21 @@ class PlayerController private constructor(private val context: Context) {
                 val audioCacheKey = buildAudioCacheKey(track.id, option, option.url)
 
                 val extras = Bundle().apply {
+                    if (isVideo) putBoolean("is_video_stream", true)
                     if (isVideo && videoUrl != null) {
                         putString("audio_stream_url", option.url)
                         putString("audio_cache_key", audioCacheKey)
                     }
                 }
 
+                val streamArtwork = if (dataSaverActive) {
+                    com.example.tsuki.ui.components.optimizeListThumbnail(track.artworkUrl, dataSaver = true) ?: track.artworkUrl
+                } else track.artworkUrl
                 val metadata = MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.artist)
                     .setAlbumTitle(track.album)
-                    .setArtworkUri(track.artworkUrl?.let { Uri.parse(it) })
+                    .setArtworkUri(streamArtwork?.let { Uri.parse(it) })
                     .setExtras(extras)
                     .build()
 
@@ -2470,6 +2645,7 @@ class PlayerController private constructor(private val context: Context) {
                     .build()
 
                 withContext(Dispatchers.Main) {
+                    if (currentGen != playGeneration.get()) return@withContext
                     mediaController?.run {
                         setMediaItem(item, pos)
                         prepare()
@@ -2483,7 +2659,7 @@ class PlayerController private constructor(private val context: Context) {
                     it.copy(
                         selectedAudioTrack = option.label,
                         videoStreamUrl = videoUrl ?: it.videoStreamUrl,
-                        isBuffering = false,
+                        isBuffering = mediaController?.playbackState != Player.STATE_READY,
                         selectedAudioCodec = null,
                         selectedAudioBitrate = option.bitrate,
                         audioQualityLabel = audioQualityLabelText(option.bitrate, null),
@@ -2545,16 +2721,21 @@ class PlayerController private constructor(private val context: Context) {
                 val streamUrlToPlay = if (isVideo && videoUrl != null) videoUrl else effectiveChoice.url
 
                 val extras = Bundle().apply {
+                    if (isVideo) putBoolean("is_video_stream", true)
                     if (isVideo && videoUrl != null) {
                         putString("audio_stream_url", effectiveChoice.url)
+                        putString("audio_cache_key", "${track.id}_audio_${effectiveChoice.codec}_${effectiveChoice.bitrate}")
                     }
                 }
 
+                val streamArtwork = if (dataSaverActive) {
+                    com.example.tsuki.ui.components.optimizeListThumbnail(track.artworkUrl, dataSaver = true) ?: track.artworkUrl
+                } else track.artworkUrl
                 val metadata = MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.artist)
                     .setAlbumTitle(track.album)
-                    .setArtworkUri(track.artworkUrl?.let { Uri.parse(it) })
+                    .setArtworkUri(streamArtwork?.let { Uri.parse(it) })
                     .setExtras(extras)
                     .build()
 
@@ -2566,6 +2747,7 @@ class PlayerController private constructor(private val context: Context) {
                     .build()
 
                 withContext(Dispatchers.Main) {
+                    if (currentGen != playGeneration.get()) return@withContext
                     mediaController?.run {
                         setMediaItem(item, pos)
                         prepare()
@@ -2577,14 +2759,14 @@ class PlayerController private constructor(private val context: Context) {
                 if (currentGen != playGeneration.get()) return@launch
                 _uiState.update {
                     it.copy(
-                        selectedAudioCodec = choice.codec,
-                        selectedAudioBitrate = choice.bitrate,
-                        isBuffering = false,
-                        audioQualityLabel = audioQualityLabelText(choice.bitrate, choice.codec),
-                        currentTrack = track.copy(streamUrl = streamUrlToPlay, audioStreamUrl = choice.url)
+                        selectedAudioCodec = effectiveChoice.codec,
+                        selectedAudioBitrate = effectiveChoice.bitrate,
+                        isBuffering = mediaController?.playbackState != Player.STATE_READY,
+                        audioQualityLabel = audioQualityLabelText(effectiveChoice.bitrate, effectiveChoice.codec),
+                        currentTrack = track.copy(streamUrl = streamUrlToPlay, audioStreamUrl = effectiveChoice.url)
                     )
                 }
-                lastAdvertisedAudioBitrate = choice.bitrate
+                lastAdvertisedAudioBitrate = effectiveChoice.bitrate
             } catch (e: Exception) {
                 Log.e("PlayerController", "Error setting audio stream: ${e.message}", e)
                 _uiState.update { it.copy(isBuffering = false) }
@@ -2759,13 +2941,15 @@ class PlayerController private constructor(private val context: Context) {
         if (!wasVideo && isNowVideo) {
             crossfadeController.abortHard("switching to video")
             crossfadeController.releaseSecondaryIfNotHandingOff()
+            val expectedGen = playGeneration.get()
             scope.launch {
                 val videoId = track.videoId ?: track.id
                 val cached = if (!track.isLocal && videoId.length == 11) {
-                    urlCache.get(videoId) ?: youtubeExtractor.getStreamUrlsDetailed(videoId).also {
-                        if (it.videoUrl != null || it.audioUrl != null) urlCache.put(videoId, it)
+                    getFreshCachedStream(videoId) ?: youtubeExtractor.getStreamUrlsDetailed(videoId).also {
+                        if (it.videoUrl != null || it.audioUrl != null) putCachedStream(videoId, it)
                     }
                 } else null
+                if (expectedGen != playGeneration.get()) return@launch
 
                 val currentPref = preferredVideoQuality.ifBlank { _uiState.value.selectedQuality ?: "Auto" }
                 val option = cached?.let {
@@ -2813,16 +2997,20 @@ class PlayerController private constructor(private val context: Context) {
     ) {
         val currentPos = mediaController?.currentPosition ?: 0L
         val extras = Bundle().apply {
+            if (isVideo) putBoolean("is_video_stream", true)
             if (isVideo && isVideoOnly && !audioUrl.isNullOrEmpty() && url != audioUrl) {
                 putString("audio_stream_url", audioUrl)
                 putString("audio_cache_key", com.example.tsuki.network.AudioQualityPolicy.audioCacheKey(track.id))
             }
         }
+        val resolvedTrackArtwork = if (dataSaverActive) {
+            com.example.tsuki.ui.components.optimizeListThumbnail(track.artworkUrl, dataSaver = true) ?: track.artworkUrl
+        } else track.artworkUrl
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artist)
             .setAlbumTitle(track.album)
-            .setArtworkUri(track.artworkUrl?.let { Uri.parse(it) })
+            .setArtworkUri(resolvedTrackArtwork?.let { Uri.parse(it) })
             .setExtras(extras)
             .build()
         val mediaItem = MediaItem.Builder()
@@ -3090,9 +3278,18 @@ class PlayerController private constructor(private val context: Context) {
         }
         playQueue(listOf(track), 0, playAsVideo, resumePositionMs = resumeAt, isRadio = true)
         if (track.isLocal || seedId.length != 11) return
+        if (!com.example.tsuki.network.DataSaverNetworkPolicy.shouldAutoExtendQueue(dataSaverActive)) return
         radioJob = scope.launch(Dispatchers.IO) {
             try {
-                val related = autoQueueHelper.extendQueue(track, listOf(track))
+                val (cookie, visitorData, dataSyncId) = currentAuthTriple()
+                val related = autoQueueHelper.extendQueue(
+                    current = track,
+                    existingQueue = listOf(track),
+                    forVideo = playAsVideo,
+                    cookie = cookie,
+                    visitorData = visitorData,
+                    dataSyncId = dataSyncId
+                )
                 if (related.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         val current = _uiState.value

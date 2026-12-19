@@ -125,9 +125,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val appearancePrefs = AppearancePreferences(application)
     private val lyricsHelper = LyricsHelper.getInstance(application)
     private val scanner = com.example.tsuki.data.local.LocalAudioScanner(application)
-    private val cacheUsedBytes = MutableStateFlow(PlayerCacheProvider.usedBytes(application))
+    private val cacheUsedBytes = MutableStateFlow(0L)
 
     val audioCacheUsedBytes: StateFlow<Long> = cacheUsedBytes
+
+    init {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            cacheUsedBytes.value = PlayerCacheProvider.usedBytes(application)
+        }
+    }
 
     val excludedFolders: StateFlow<Set<String>> = homePrefs.excludedFolders
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
@@ -548,7 +554,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearAudioCache() {
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             PlayerCacheProvider.clear(getApplication())
             cacheUsedBytes.value = PlayerCacheProvider.usedBytes(getApplication())
         }

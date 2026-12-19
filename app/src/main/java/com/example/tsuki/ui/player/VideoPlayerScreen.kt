@@ -51,6 +51,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -86,6 +87,8 @@ import com.example.tsuki.ui.components.VideoSubtitlesSlot
 import com.example.tsuki.ui.components.VideoChaptersSheet
 import com.example.tsuki.ui.components.VideoSubtitleTrackSheet
 import com.example.tsuki.network.video.fetchRelatedPage
+import com.example.tsuki.network.video.getCachedRelatedPage
+import com.example.tsuki.network.video.toMediaTrack
 import com.example.tsuki.network.video.VideoItemLite
 import com.example.tsuki.network.video.VideoRelatedPage
 import com.example.tsuki.network.video.fetchCaptionTracks
@@ -128,6 +131,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.LinkAnnotation
@@ -180,6 +184,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -195,9 +201,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.collection.LruCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
-private val relatedVideosCache = LruCache<String, List<MediaTrack>>(50)
 private var lastAutoResumedVideoId: String? = null
 
 @OptIn(UnstableApi::class)
@@ -207,8 +214,6 @@ fun VideoPlayerScreen(
     track: MediaTrack?,
     isPlaying: Boolean,
     isBuffering: Boolean,
-    currentPosition: Long,
-    duration: Long,
     sponsorSegments: List<Pair<Long, Long>>,
     dislikesData: RydVoteData?,
     playerController: PlayerController,
@@ -229,6 +234,10 @@ fun VideoPlayerScreen(
     }
     val scope = rememberCoroutineScope()
     val playerState by playerController.uiState.collectAsStateWithLifecycle()
+    val activeSponsorSegments = playerState.sponsorSegments
+    val activeDislikesData = playerState.dislikesData
+    val offlineTracks by playerController.downloadEngine.offlineTracks.collectAsStateWithLifecycle()
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
 
     var showControls by remember { mutableStateOf(false) }
     var isControlsLocked by remember { mutableStateOf(false) }
@@ -286,6 +295,7 @@ fun VideoPlayerScreen(
     }.collectAsStateWithLifecycle(initialValue = false)
     LaunchedEffect(track?.id) {
         val vid = track?.videoId ?: track?.id ?: return@LaunchedEffect
+        delay(350L)
         withContext(Dispatchers.IO) {
             try { videoDescription = innerTubeClient.fetchVideoDescription(vid) } catch (e: Exception) { e.printStackTrace() }
         }
@@ -293,6 +303,7 @@ fun VideoPlayerScreen(
     LaunchedEffect(track?.channelId) {
         val cid = track?.channelId ?: return@LaunchedEffect
         if (!cid.startsWith("UC")) return@LaunchedEffect
+        delay(350L)
         withContext(Dispatchers.IO) {
             try { channelMetadata = innerTubeClient.fetchChannelMetadata(cid) } catch (e: Exception) { e.printStackTrace() }
         }
@@ -308,14 +319,15 @@ fun VideoPlayerScreen(
     val watchProgressStore = remember { VideoWatchProgressStore.getInstance(context) }
     var hasResumedProgress by remember(track?.id) { mutableStateOf(false) }
 
-    LaunchedEffect(track?.id, duration) {
+    LaunchedEffect(track?.id) {
         val vid = track?.videoId ?: track?.id ?: return@LaunchedEffect
-        if (vid != lastAutoResumedVideoId && !hasResumedProgress && duration > 0L) {
-            val livePos = playerController.mediaController?.currentPosition ?: currentPosition
+        if (vid != lastAutoResumedVideoId && !hasResumedProgress) {
+            val dur = playerController.playbackTick.map { it.durationMs }.first { it > 0L }
+            val livePos = playerController.mediaController?.currentPosition ?: playerController.currentPositionNow()
             if (livePos < 3000L) {
                 val savedPos = watchProgressStore.getProgress(vid)
-                if (savedPos != null && VideoWatchProgressStore.shouldResume(savedPos, duration)) {
-                    val target = VideoWatchProgressStore.resolveStartPosition(savedPos, duration)
+                if (savedPos != null && VideoWatchProgressStore.shouldResume(savedPos, dur)) {
+                    val target = VideoWatchProgressStore.resolveStartPosition(savedPos, dur)
                     if (target > 0L) {
                         playerController.mediaController?.seekTo(target)
                     }
@@ -347,48 +359,66 @@ fun VideoPlayerScreen(
     var relatedRequestedForVid by remember(track?.id) { mutableStateOf(false) }
     var isLoadingRelated by remember(track?.id) { mutableStateOf(false) }
 
-    LaunchedEffect(track?.id, cookie, visitorData, dataSaverActive) {
+    LaunchedEffect(track?.id, cookie, visitorData, dataSyncId, dataSaverActive) {
         val t = track ?: return@LaunchedEffect
         val vid = t.videoId ?: t.id
         if (vid.isBlank()) return@LaunchedEffect
 
-        val cached = relatedVideosCache.get(vid)
-        if (cached != null) {
-            relatedVideos = cached
+        val cached = getCachedRelatedPage(vid, cookie, dataSyncId)
+        if (cached != null && cached.videos.isNotEmpty()) {
+            relatedVideos = cached.videos
+                .map { it.toMediaTrack() }
+                .filter { (it.videoId ?: it.id) != vid }
+                .distinctBy { it.videoId ?: it.id }
+            relatedContinuation = cached.continuation
             relatedRequestedForVid = true
+            isLoadingRelated = false
         } else if (!dataSaverActive) {
+            isLoadingRelated = true
+            relatedRequestedForVid = true
+            delay(200L)
             withContext(Dispatchers.IO) {
                 try {
-                    val page: VideoRelatedPage = fetchRelatedPage(vid, null, cookie, visitorData)
+                    val page: VideoRelatedPage = fetchRelatedPage(vid, null, cookie, visitorData, dataSyncId)
                     if (page.videos.isNotEmpty()) {
-                        val mapped: List<MediaTrack> = page.videos.map { item: VideoItemLite -> item.toMediaTrack() }
-                        relatedVideosCache.put(vid, mapped)
+                        val mapped: List<MediaTrack> = page.videos
+                            .map { item: VideoItemLite -> item.toMediaTrack() }
+                            .filter { (it.videoId ?: it.id) != vid }
+                            .distinctBy { it.videoId ?: it.id }
                         withContext(Dispatchers.Main) {
                             relatedVideos = mapped
                             relatedContinuation = page.continuation
                         }
                     } else {
                         val query = if (t.artist.isNotBlank()) t.artist else t.title
-                        val results = youtubeExtractor.searchVideos(query).filter { it.id != vid }
-                        relatedVideosCache.put(vid, results)
+                        val results = youtubeExtractor.searchVideos(query)
+                            .filter { (it.videoId ?: it.id) != vid }
+                            .distinctBy { it.videoId ?: it.id }
                         withContext(Dispatchers.Main) {
                             relatedVideos = results
                             relatedContinuation = null
                         }
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     val query = if (t.artist.isNotBlank()) t.artist else t.title
-                    val results = youtubeExtractor.searchVideos(query).filter { it.id != vid }
-                    relatedVideosCache.put(vid, results)
+                    val results = youtubeExtractor.searchVideos(query)
+                        .filter { (it.videoId ?: it.id) != vid }
+                        .distinctBy { it.videoId ?: it.id }
                     withContext(Dispatchers.Main) {
                         relatedVideos = results
                         relatedContinuation = null
+                    }
+                } finally {
+                    withContext(Dispatchers.Main) {
+                        isLoadingRelated = false
                     }
                 }
             }
         }
 
         if (!dataSaverActive) {
+            delay(350L)
             withContext(Dispatchers.IO) {
                 try {
                     val tracks = fetchCaptionTracks(vid, cookie, visitorData)
@@ -466,6 +496,7 @@ fun VideoPlayerScreen(
     DisposableEffect(Unit) {
         onDispose {
             activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
             window?.let { w ->
                 val attributes = w.attributes
                 attributes.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -520,6 +551,9 @@ fun VideoPlayerScreen(
         }
     }
 
+    BackHandler(enabled = showChannelSheet) {
+        showChannelSheet = false
+    }
     BackHandler(enabled = isFullscreen) {
         isFullscreen = false
     }
@@ -529,7 +563,7 @@ fun VideoPlayerScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (!isFullscreen || showControls) {
+        if (!isFullscreen) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -591,7 +625,8 @@ fun VideoPlayerScreen(
                                     lastSeekDirection = -1
                                     lastSeekTimeMs = now
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val newPos = maxOf(0L, currentPosition - 10000L)
+                                    val livePos = playerController.currentPositionNow()
+                                    val newPos = maxOf(0L, livePos - 10000L)
                                     playerController.mediaController?.seekTo(newPos)
                                     seekOverlayText = "<< ${accumulatedSeekSeconds}s"
                                 } else if (offset.x > width * 0.62f) {
@@ -603,8 +638,10 @@ fun VideoPlayerScreen(
                                     lastSeekDirection = 1
                                     lastSeekTimeMs = now
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val targetPos = currentPosition + 10000L
-                                    val newPos = if (duration > 0L) minOf(duration, targetPos) else targetPos
+                                    val livePos = playerController.currentPositionNow()
+                                    val liveDur = playerController.playbackTick.value.durationMs
+                                    val targetPos = livePos + 10000L
+                                    val newPos = if (liveDur > 0L) minOf(liveDur, targetPos) else targetPos
                                     playerController.mediaController?.seekTo(newPos)
                                     seekOverlayText = ">> ${accumulatedSeekSeconds}s"
                                 } else {
@@ -642,6 +679,7 @@ fun VideoPlayerScreen(
                             var isBrightness = false
                             var isVolume = false
                             var totalZoom = 1f
+                            var volumeDragAccum = 0f
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val width = size.width
                             if (down.position.x < width / 2) {
@@ -678,12 +716,16 @@ fun VideoPlayerScreen(
                                                 attributes.screenBrightness = newBrightness
                                                 it.attributes = attributes
                                             }
-                                        } else if (isVolume) {
-                                            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                                            val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                                            val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                            val newVolume = (currentVolume - (dragY / 50f).toInt()).coerceIn(0, maxVolume)
-                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVolume, 0)
+                                        } else if (isVolume && audioManager != null) {
+                                            volumeDragAccum += dragY
+                                            val steps = (volumeDragAccum / 40f).toInt()
+                                            if (steps != 0) {
+                                                volumeDragAccum -= steps * 40f
+                                                val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                                val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                                val newVolume = (currentVolume - steps).coerceIn(0, maxVolume)
+                                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVolume, 0)
+                                            }
                                         }
                                     }
                                 }
@@ -692,16 +734,54 @@ fun VideoPlayerScreen(
                     }
                 }
         ) {
-            if (track?.artworkUrl != null && isBuffering && currentPosition < 2000L) {
-                AsyncImage(
-                    model = com.example.tsuki.ui.components.rememberListImageModel(track.artworkUrl),
-                    contentDescription = null,
-                    contentScale = if (videoResizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) ContentScale.Crop else ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
+            val controller by playerController.mediaControllerFlow.collectAsStateWithLifecycle()
+            var renderedMediaId by remember { mutableStateOf<String?>(null) }
+
+            LaunchedEffect(track?.id) {
+                val targetId = track?.id
+                if (targetId == null || renderedMediaId != targetId) {
+                    val alreadyReady = controller != null &&
+                        controller?.playbackState == Player.STATE_READY &&
+                        controller?.currentMediaItem?.mediaId == targetId
+                    renderedMediaId = if (alreadyReady) targetId else null
+                }
             }
 
-            val controller by playerController.mediaControllerFlow.collectAsStateWithLifecycle()
+            DisposableEffect(controller, attachVideoSurface, track?.id) {
+                val mc = controller
+                if (mc != null && attachVideoSurface &&
+                    mc.playbackState == Player.STATE_READY &&
+                    mc.currentMediaItem?.mediaId == track?.id
+                ) {
+                    renderedMediaId = track?.id
+                }
+                val listener = object : Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        renderedMediaId = mc?.currentMediaItem?.mediaId
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY && attachVideoSurface) {
+                            val activeId = mc?.currentMediaItem?.mediaId
+                            if (activeId != null && activeId == track?.id) {
+                                renderedMediaId = activeId
+                            }
+                        }
+                    }
+
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        if (mediaItem?.mediaId != renderedMediaId) {
+                            renderedMediaId = null
+                        }
+                    }
+                }
+                mc?.addListener(listener)
+                onDispose {
+                    mc?.removeListener(listener)
+                }
+            }
+
+            val isSwitchingVideo = track?.id != null && renderedMediaId != track.id
 
             AndroidView(
                 factory = { ctx ->
@@ -709,7 +789,8 @@ fun VideoPlayerScreen(
                         useController = false
                         resizeMode = videoResizeMode
                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setKeepContentOnPlayerReset(false)
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
                         player = if (attachVideoSurface) playerController.mediaController else null
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -731,6 +812,23 @@ fun VideoPlayerScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            if (isSwitchingVideo) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    if (track?.artworkUrl != null) {
+                        AsyncImage(
+                            model = com.example.tsuki.ui.components.rememberListImageModel(track.artworkUrl),
+                            contentDescription = null,
+                            contentScale = if (videoResizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) ContentScale.Crop else ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
 
             Box(modifier = Modifier.fillMaxSize()) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -855,7 +953,7 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        if (isBuffering) {
+                        if (isBuffering || isSwitchingVideo) {
                             CircularProgressIndicator(
                                 modifier = Modifier
                                     .align(Alignment.Center)
@@ -873,7 +971,7 @@ fun VideoPlayerScreen(
                             ) {
                                 IconButton(
                                     onClick = {
-                                        val newPos = (currentPosition - 10000L).coerceAtLeast(0L)
+                                        val newPos = (playerController.currentPositionNow() - 10000L).coerceAtLeast(0L)
                                         playerController.mediaController?.seekTo(newPos)
                                     },
                                     modifier = Modifier
@@ -906,8 +1004,9 @@ fun VideoPlayerScreen(
 
                                 IconButton(
                                     onClick = {
-                                        val targetPos = currentPosition + 10000L
-                                        val newPos = if (duration > 0L) targetPos.coerceAtMost(duration) else targetPos
+                                        val liveDur = playerController.playbackTick.value.durationMs
+                                        val targetPos = playerController.currentPositionNow() + 10000L
+                                        val newPos = if (liveDur > 0L) targetPos.coerceAtMost(liveDur) else targetPos
                                         playerController.mediaController?.seekTo(newPos)
                                     },
                                     modifier = Modifier
@@ -924,92 +1023,64 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        Row(
+                        VideoSeekBarRow(
+                            playerController = playerController,
+                            isPlaying = isPlaying,
+                            isBuffering = isBuffering,
+                            playbackSpeed = playbackSpeed,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                if ((isBuffering || isSwitchingVideo) && playerState.errorMessage == null && !showControls) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(40.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = Color.White.copy(alpha = 0.25f),
+                            strokeWidth = 3.5.dp,
+                            strokeCap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                    }
+                }
+
+                val activeErrorMessage = playerState.errorMessage
+                if (activeErrorMessage != null && !isBuffering) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.Black.copy(alpha = 0.82f),
+                        contentColor = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            var videoSliderDragValue by remember { mutableStateOf<Float?>(null) }
-                            val latestPosition by rememberUpdatedState(currentPosition)
-                            val latestSpeed by rememberUpdatedState(playbackSpeed)
-                            val latestDuration by rememberUpdatedState(duration)
-                            val latestBuffering by rememberUpdatedState(isBuffering)
-                            val videoLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-                            val interpolatedPositionState = remember { androidx.compose.runtime.mutableLongStateOf(currentPosition) }
-                            LaunchedEffect(currentPosition, isPlaying) {
-                                if (!isPlaying || duration <= 0L) {
-                                    interpolatedPositionState.longValue = currentPosition
-                                }
-                            }
-                            LaunchedEffect(videoLifecycleOwner, isPlaying, duration) {
-                                if (isPlaying && duration > 0L) {
-                                    videoLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-                                        var lastFrameNanos = 0L
-                                        while (true) {
-                                            withFrameNanos { frameNanos ->
-                                                val deltaMs = if (lastFrameNanos == 0L) 0L else (frameNanos - lastFrameNanos) / 1_000_000L
-                                                lastFrameNanos = frameNanos
-                                                interpolatedPositionState.longValue = advanceSmoothSliderPosition(
-                                                    currentDisplayedMs = interpolatedPositionState.longValue,
-                                                    targetSampleMs = latestPosition,
-                                                    deltaFrameMs = deltaMs,
-                                                    playbackSpeed = latestSpeed,
-                                                    durationMs = latestDuration,
-                                                    isPlaying = true,
-                                                    isBuffering = latestBuffering,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            val displaySeconds by remember(duration) {
-                                androidx.compose.runtime.derivedStateOf {
-                                    val pos = videoSliderDragValue?.let { (it * duration).toLong() }
-                                        ?: interpolatedPositionState.longValue
-                                    (pos / 1000L).coerceAtLeast(0L)
-                                }
-                            }
                             Text(
-                                text = formatTime(displaySeconds * 1000L),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                text = activeErrorMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White
                             )
-                            val videoProgress by remember(duration) {
-                                androidx.compose.runtime.derivedStateOf {
-                                    if (duration > 0L) {
-                                        ((interpolatedPositionState.longValue / 100L) * 100f / duration.toFloat()).coerceIn(0f, 1f)
-                                    } else 0f
-                                }
+                            FilledTonalButton(
+                                onClick = { playerController.retryCurrentTrack() }
+                            ) {
+                                Text("Reintentar")
                             }
-                            Slider(
-                                value = videoSliderDragValue ?: videoProgress,
-                                onValueChange = { value ->
-                                    videoSliderDragValue = value
-                                },
-                                onValueChangeFinished = {
-                                    videoSliderDragValue?.let { frac ->
-                                        playerController.seekTo((frac * duration).toLong())
-                                    }
-                                    videoSliderDragValue = null
-                                },
-                                colors = SliderDefaults.colors(
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                                    thumbColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 8.dp)
-                            )
-                            Text(
-                                text = formatTime(duration),
-                                color = Color.White.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                            )
                         }
                     }
                 }
@@ -1034,22 +1105,24 @@ fun VideoPlayerScreen(
                     )
                 }
 
-                VideoSubtitlesSlot(
-                    cues = subtitleCues,
-                    positionMs = currentPosition,
-                    style = subtitleStyle,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = if (showControls) 88.dp else 24.dp)
-                )
+                if (subtitleCues.isNotEmpty()) {
+                    VideoSubtitlesLiveSlot(
+                        cues = subtitleCues,
+                        playerController = playerController,
+                        style = subtitleStyle,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = if (showControls) 88.dp else 24.dp)
+                    )
+                }
 
                 val activeVid = track?.videoId ?: track?.id ?: ""
                 if (activeVid.isNotBlank()) {
                     WatchProgressSaveEffect(
                         videoId = activeVid,
                         isPlaying = isPlaying,
-                        currentPositionMs = { currentPosition },
-                        durationMs = { duration },
+                        currentPositionMs = { playerController.currentPositionNow() },
+                        durationMs = { playerController.playbackTick.value.durationMs },
                         store = watchProgressStore
                     )
                 }
@@ -1057,11 +1130,19 @@ fun VideoPlayerScreen(
         }
 
         if (!isFullscreen) {
-            val displayList = androidx.compose.runtime.remember(
-                playerState.queue, relatedVideos
-            ) { if (playerState.queue.size > 1) playerState.queue else relatedVideos }
+            val currentVid = track?.videoId ?: track?.id
+            val displayList = androidx.compose.runtime.remember(relatedVideos, currentVid) {
+                relatedVideos
+                    .filter { currentVid.isNullOrBlank() || (it.videoId ?: it.id) != currentVid }
+                    .distinctBy { it.videoId ?: it.id }
+            }
+            val listState = rememberLazyListState()
+            LaunchedEffect(track?.id) {
+                listState.scrollToItem(0)
+            }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -1141,44 +1222,13 @@ fun VideoPlayerScreen(
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable(enabled = !track?.channelId.isNullOrBlank()) { showChannelSheet = true }
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val avatarUrl = track?.channelThumbnailUrl
-                                    val hasChannelAvatar = !avatarUrl.isNullOrBlank() &&
-                                            avatarUrl != track?.artworkUrl &&
-                                            !avatarUrl.contains("/vi/") &&
-                                            !avatarUrl.contains("/vi_webp/") &&
-                                            !avatarUrl.contains("hqdefault") &&
-                                            !avatarUrl.contains("maxresdefault")
-                                    if (hasChannelAvatar) {
-                                        AsyncImage(
-                                            model = com.example.tsuki.ui.components.rememberAvatarImageModel(avatarUrl),
-                                            contentDescription = track?.artist,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            shape = CircleShape,
-                                            modifier = Modifier.fillMaxSize()
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = (track?.artist?.trim()?.firstOrNull()?.uppercase() ?: "T"),
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 17.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                com.example.tsuki.ui.components.ChannelAvatar(
+                                    avatarUrl = track?.channelThumbnailUrl?.takeIf { it.isNotBlank() }
+                                        ?: channelMetadata?.avatarUrl?.takeIf { it.isNotBlank() },
+                                    channelName = channelMetadata?.title?.takeIf { it.isNotBlank() } ?: track?.artist,
+                                    size = 42.dp,
+                                    excludeArtworkUrl = track?.artworkUrl
+                                )
 
                                 Spacer(modifier = Modifier.width(10.dp))
 
@@ -1227,7 +1277,9 @@ fun VideoPlayerScreen(
                                     } else {
                                         val nextSub = !isSubscribed
                                         val chName = track?.artist?.ifBlank { "Canal" } ?: "Canal"
-                                        val chThumb = track?.channelThumbnailUrl ?: channelMetadata?.avatarUrl ?: ""
+                                        val chThumb = track?.channelThumbnailUrl?.takeIf { it.isNotBlank() }
+                                            ?: channelMetadata?.avatarUrl?.takeIf { it.isNotBlank() }
+                                            ?: ""
                                         scope.launch {
                                             val ok = subscriptionRepo.toggleSubscription(
                                                 com.example.tsuki.data.local.TSukiChannelSubscription(
@@ -1298,7 +1350,7 @@ fun VideoPlayerScreen(
                                     modifier = Modifier.height(48.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        val baseLikes = dislikesData?.likes ?: 0L
+                                        val baseLikes = activeDislikesData?.likes ?: 0L
                                         val displayedLikes = if (userVote == "LIKED") baseLikes + 1 else baseLikes
 
                                         val likeSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -1371,7 +1423,7 @@ fun VideoPlayerScreen(
                                                 .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                                         )
 
-                                        val baseDislikes = dislikesData?.dislikes ?: 0L
+                                        val baseDislikes = activeDislikesData?.dislikes ?: 0L
                                         val displayedDislikes = if (userVote == "DISLIKED") baseDislikes + 1 else baseDislikes
 
                                         val dislikeSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -1538,24 +1590,31 @@ fun VideoPlayerScreen(
                             }
 
                             item {
-                                val isDownloaded = track?.let { playerController.downloadEngine.isDownloaded(it.videoId ?: it.id) } ?: false
+                                val trackVid = track?.videoId ?: track?.id
+                                val isDownloaded = remember(trackVid, offlineTracks) {
+                                    trackVid != null && (offlineTracks.any { (it.videoId ?: it.id) == trackVid } ||
+                                        playerController.downloadEngine.isDownloaded(trackVid))
+                                }
                                 ActionChip(
                                     icon = if (isDownloaded) Icons.Outlined.DownloadDone else Icons.Outlined.Download,
                                     label = if (isDownloaded) stringResource(R.string.pld_downloaded) else stringResource(R.string.common_download),
                                     onClick = {
+                                        val targetTrack = track ?: return@ActionChip
+                                        val vid = targetTrack.videoId ?: targetTrack.id
                                         if (isDownloaded) {
-                                            track?.let {
-                                                val vid = it.videoId ?: it.id
+                                            playerController.scope.launch(Dispatchers.IO) {
                                                 playerController.downloadEngine.deleteDownloadedTrack(vid)
-                                                Toast.makeText(context, context.getString(R.string.vid_video_removed), Toast.LENGTH_SHORT).show()
+                                                withContext(Dispatchers.Main) {
+                                                    Toast.makeText(context, context.getString(R.string.vid_video_removed), Toast.LENGTH_SHORT).show()
+                                                }
                                             }
                                             return@ActionChip
                                         }
-                                        scope.launch {
-                                            track?.let {
-                                                Toast.makeText(context, context.getString(R.string.vid_dl_start), Toast.LENGTH_SHORT).show()
-                                                val res = playerController.downloadEngine.downloadVideo(it)
-                                                if (res != null) {
+                                        Toast.makeText(context, context.getString(R.string.vid_dl_start), Toast.LENGTH_SHORT).show()
+                                        playerController.scope.launch(Dispatchers.IO) {
+                                            val res = playerController.downloadEngine.downloadVideo(targetTrack)
+                                            if (res != null) {
+                                                withContext(Dispatchers.Main) {
                                                     Toast.makeText(context, context.getString(R.string.vid_dl_done), Toast.LENGTH_LONG).show()
                                                 }
                                             }
@@ -1581,7 +1640,7 @@ fun VideoPlayerScreen(
                                     label = stringResource(R.string.common_share),
                                     onClick = {
                                         val videoId = track?.videoId ?: track?.id ?: ""
-                                        val posSec = currentPosition / 1000L
+                                        val posSec = playerController.currentPositionNow() / 1000L
                                         val shareUrl = if (posSec > 2L) "https://youtu.be/$videoId?t=$posSec" else "https://youtu.be/$videoId"
                                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                             putExtra(Intent.EXTRA_TEXT, shareUrl)
@@ -1593,7 +1652,7 @@ fun VideoPlayerScreen(
                             }
                         }
 
-                        if (sponsorSegments.isNotEmpty()) {
+                        if (activeSponsorSegments.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -1612,7 +1671,7 @@ fun VideoPlayerScreen(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = stringResource(R.string.vid_sponsorblock_segments, sponsorSegments.size),
+                                        text = stringResource(R.string.vid_sponsorblock_segments, activeSponsorSegments.size),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onTertiaryContainer
                                     )
@@ -1646,7 +1705,7 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                if (dataSaverActive && displayList.isEmpty() && playerState.queue.size <= 1 && !relatedRequestedForVid) {
+                if (dataSaverActive && displayList.isEmpty() && !relatedRequestedForVid) {
                     item {
                         Box(
                             modifier = Modifier
@@ -1669,9 +1728,11 @@ fun VideoPlayerScreen(
                                         relatedRequestedForVid = true
                                         scope.launch(Dispatchers.IO) {
                                             try {
-                                                val page: VideoRelatedPage = fetchRelatedPage(vid, null, cookie, visitorData)
-                                                val mapped: List<MediaTrack> = page.videos.map { item: VideoItemLite -> item.toMediaTrack() }
-                                                if (mapped.isNotEmpty()) relatedVideosCache.put(vid, mapped)
+                                                val page: VideoRelatedPage = fetchRelatedPage(vid, null, cookie, visitorData, dataSyncId)
+                                                val mapped: List<MediaTrack> = page.videos
+                                                    .map { item: VideoItemLite -> item.toMediaTrack() }
+                                                    .filter { (it.videoId ?: it.id) != vid }
+                                                    .distinctBy { it.videoId ?: it.id }
                                                 withContext(Dispatchers.Main) {
                                                     relatedVideos = mapped
                                                     relatedContinuation = page.continuation
@@ -1691,22 +1752,36 @@ fun VideoPlayerScreen(
                             }
                         }
                     }
+                } else if (!dataSaverActive && isLoadingRelated && displayList.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
                 }
 
                 itemsIndexed(
                     items = displayList,
                     key = { index, itemTrack -> "${itemTrack.id}_$index" },
                     contentType = { _, _ -> "related_video" }
-                ) { index, itemTrack ->
+                ) { _, itemTrack ->
                     RelatedVideoCard(
                         video = itemTrack,
                         onClick = {
-                            playerController.playQueue(displayList, index, true)
+                            playerController.playWithRadio(itemTrack, playAsVideo = true)
                         }
                     )
                 }
 
-                if (relatedContinuation != null && playerState.queue.size <= 1) {
+                if (relatedContinuation != null && displayList.isNotEmpty()) {
                     item {
                         Box(
                             modifier = Modifier
@@ -1727,10 +1802,13 @@ fun VideoPlayerScreen(
                                         isLoadingMoreRelated = true
                                         scope.launch(Dispatchers.IO) {
                                             try {
-                                                val nextPage: VideoRelatedPage = fetchRelatedPage(vid, cont, cookie, visitorData)
+                                                val nextPage: VideoRelatedPage = fetchRelatedPage(vid, cont, cookie, visitorData, dataSyncId)
                                                 val newTracks: List<MediaTrack> = nextPage.videos.map { item: VideoItemLite -> item.toMediaTrack() }
                                                 withContext(Dispatchers.Main) {
-                                                    relatedVideos = relatedVideos + newTracks
+                                                    val existingIds = relatedVideos.mapTo(mutableSetOf()) { it.videoId ?: it.id }
+                                                    existingIds.add(vid)
+                                                    val uniqueNew = newTracks.filter { (it.videoId ?: it.id) !in existingIds }
+                                                    relatedVideos = relatedVideos + uniqueNew
                                                     relatedContinuation = nextPage.continuation
                                                     isLoadingMoreRelated = false
                                                 }
@@ -1772,7 +1850,8 @@ fun VideoPlayerScreen(
                 channelId = track?.channelId ?: "",
                 channelName = channelMetadata?.title ?: track?.artist,
                 subscriberText = channelMetadata?.subscriberText,
-                avatarUrl = channelMetadata?.avatarUrl ?: track?.channelThumbnailUrl,
+                avatarUrl = channelMetadata?.avatarUrl?.takeIf { it.isNotBlank() }
+                    ?: track?.channelThumbnailUrl?.takeIf { it.isNotBlank() },
                 playerController = playerController,
                 onPlayVideo = { video, queue ->
                     playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), true)
@@ -2448,9 +2527,10 @@ fun VideoPlayerScreen(
     }
 
     if (showChaptersSheet) {
+        val chapTick by playerController.playbackTick.collectAsStateWithLifecycle()
         VideoChaptersSheet(
             chapters = videoChapters,
-            currentPositionMs = currentPosition,
+            currentPositionMs = chapTick.positionMs,
             onSeekTo = { posMs ->
                 playerController.mediaController?.seekTo(posMs)
             },
@@ -2473,6 +2553,120 @@ fun VideoPlayerScreen(
             onDismiss = { showSubtitleCustomizerSheet = false }
         )
     }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoSeekBarRow(
+    playerController: PlayerController,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    playbackSpeed: Float,
+    modifier: Modifier = Modifier
+) {
+    val tick by playerController.playbackTick.collectAsStateWithLifecycle()
+    val currentPosition = tick.positionMs
+    val duration = tick.durationMs
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        var videoSliderDragValue by remember { mutableStateOf<Float?>(null) }
+        val latestPosition by rememberUpdatedState(currentPosition)
+        val latestSpeed by rememberUpdatedState(playbackSpeed)
+        val latestDuration by rememberUpdatedState(duration)
+        val latestBuffering by rememberUpdatedState(isBuffering)
+        val videoLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        val interpolatedPositionState = remember { mutableLongStateOf(currentPosition) }
+        LaunchedEffect(currentPosition, isPlaying) {
+            if (!isPlaying || duration <= 0L) {
+                interpolatedPositionState.longValue = currentPosition
+            }
+        }
+        LaunchedEffect(videoLifecycleOwner, isPlaying, duration) {
+            if (isPlaying && duration > 0L) {
+                videoLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                    var lastFrameNanos = 0L
+                    while (true) {
+                        withFrameNanos { frameNanos ->
+                            val deltaMs = if (lastFrameNanos == 0L) 0L else (frameNanos - lastFrameNanos) / 1_000_000L
+                            lastFrameNanos = frameNanos
+                            interpolatedPositionState.longValue = advanceSmoothSliderPosition(
+                                currentDisplayedMs = interpolatedPositionState.longValue,
+                                targetSampleMs = latestPosition,
+                                deltaFrameMs = deltaMs,
+                                playbackSpeed = latestSpeed,
+                                durationMs = latestDuration,
+                                isPlaying = true,
+                                isBuffering = latestBuffering,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val displaySeconds by remember(duration) {
+            androidx.compose.runtime.derivedStateOf {
+                val pos = videoSliderDragValue?.let { (it * duration).toLong() }
+                    ?: interpolatedPositionState.longValue
+                (pos / 1000L).coerceAtLeast(0L)
+            }
+        }
+        Text(
+            text = formatTime(displaySeconds * 1000L),
+            color = Color.White,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+        )
+        val videoProgress by remember(duration) {
+            androidx.compose.runtime.derivedStateOf {
+                if (duration > 0L) {
+                    ((interpolatedPositionState.longValue / 100L) * 100f / duration.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+            }
+        }
+        Slider(
+            value = videoSliderDragValue ?: videoProgress,
+            onValueChange = { value ->
+                videoSliderDragValue = value
+            },
+            onValueChangeFinished = {
+                videoSliderDragValue?.let { frac ->
+                    playerController.seekTo((frac * duration).toLong())
+                }
+                videoSliderDragValue = null
+            },
+            colors = SliderDefaults.colors(
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                thumbColor = MaterialTheme.colorScheme.primary
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp)
+        )
+        Text(
+            text = formatTime(duration),
+            color = Color.White.copy(alpha = 0.85f),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoSubtitlesLiveSlot(
+    cues: List<SubtitleCue>,
+    playerController: PlayerController,
+    style: SubtitleStyle,
+    modifier: Modifier = Modifier
+) {
+    val tick by playerController.playbackTick.collectAsStateWithLifecycle()
+    VideoSubtitlesSlot(
+        cues = cues,
+        positionMs = tick.positionMs,
+        style = style,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -2570,25 +2764,27 @@ fun RelatedVideoCard(
         ) {
             if (video.artworkUrl != null) {
                 AsyncImage(
-                    model = com.example.tsuki.ui.components.rememberListImageModel(video.artworkUrl),
+                    model = com.example.tsuki.ui.components.rememberVideoCardImageModel(video.artworkUrl),
                     contentDescription = video.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = if (video.durationMs > 0) formatTime(video.durationMs) else "--:--",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                )
+            if (video.durationMs > 0L) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = formatTime(video.durationMs),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    )
+                }
             }
         }
 
@@ -2600,44 +2796,12 @@ fun RelatedVideoCard(
                 .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center
-            ) {
-                val avatarUrl = video.channelThumbnailUrl
-                val hasChannelAvatar = !avatarUrl.isNullOrBlank() &&
-                        avatarUrl != video.artworkUrl &&
-                        !avatarUrl.contains("/vi/") &&
-                        !avatarUrl.contains("/vi_webp/") &&
-                        !avatarUrl.contains("hqdefault") &&
-                        !avatarUrl.contains("maxresdefault")
-                if (hasChannelAvatar) {
-                    AsyncImage(
-                        model = com.example.tsuki.ui.components.rememberAvatarImageModel(avatarUrl),
-                        contentDescription = video.artist,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = (video.artist.trim().firstOrNull()?.uppercase() ?: "T"),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
-                        }
-                    }
-                }
-            }
+            com.example.tsuki.ui.components.ChannelAvatar(
+                avatarUrl = video.channelThumbnailUrl,
+                channelName = video.artist,
+                size = 38.dp,
+                excludeArtworkUrl = video.artworkUrl
+            )
 
             Spacer(modifier = Modifier.width(12.dp))
 
@@ -2695,21 +2859,6 @@ private fun formatTime(ms: Long): String {
     } else {
         String.format("%d:%02d", minutes, seconds)
     }
-}
-
-fun VideoItemLite.toMediaTrack(): MediaTrack {
-    val durMs = (this.durationSeconds ?: 0) * 1000L
-    return MediaTrack(
-        id = this.id,
-        title = this.title,
-        artist = this.author,
-        artworkUrl = this.thumbnailUrl,
-        durationMs = durMs,
-        videoId = this.id,
-        viewCountText = this.viewCountText,
-        publishedTimeText = this.publishedTimeText,
-        isVideoItem = true
-    )
 }
 
 @Composable

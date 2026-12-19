@@ -8,6 +8,9 @@ import android.os.Build
 import android.util.Log
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.example.tsuki.network.NewPipeDownloader
 import okhttp3.OkHttpClient
@@ -154,6 +157,17 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
 
     override fun newImageLoader(context: android.content.Context): ImageLoader {
         return ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.22)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(context.cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(120L * 1024L * 1024L)
+                    .build()
+            }
             .components {
                 add(
                     OkHttpNetworkFetcherFactory(

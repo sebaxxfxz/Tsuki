@@ -47,7 +47,7 @@ object AppLocale {
         val tag = resolveTag(storedTag)
         val locale = Locale.forLanguageTag(tag)
         Locale.setDefault(locale)
-        val config = Configuration(base.resources.configuration)
+        val config = Configuration()
         config.setLocale(locale)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             config.setLocales(LocaleList(locale))

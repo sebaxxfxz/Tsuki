@@ -1,27 +1,34 @@
 package com.example.tsuki.ui.player.shorts
 
 import android.content.Context
+import android.util.LruCache
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.ui.PlayerView
 import com.example.tsuki.data.local.VideoWatchProgressStore
 import com.example.tsuki.network.StreamResult
 import com.example.tsuki.network.YouTubeExtractor
+import com.example.tsuki.playback.YouTubeHttpDataSource
+import com.example.tsuki.playback.YouTubeLoadErrorHandlingPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 @OptIn(UnstableApi::class)
 class ShortsPlayerPool(private val context: Context) {
@@ -32,14 +39,67 @@ class ShortsPlayerPool(private val context: Context) {
     private val players = Array<ExoPlayer?>(POOL_SIZE) { null }
     private val slotVideoIds = Array<String?>(POOL_SIZE) { null }
     private val slotPageIndices = IntArray(POOL_SIZE) { -1 }
+    private val slotGenerations = IntArray(POOL_SIZE) { 0 }
+    private val preloadJobs = Array<Job?>(POOL_SIZE) { null }
+    private val slotExtractors = Array<YouTubeExtractor?>(POOL_SIZE) { null }
+    private val slotRetriedVideoIds = Array<String?>(POOL_SIZE) { null }
+    @Volatile private var isPausedByLifecycle = false
+
+    private val mediaSourceFactory: ProgressiveMediaSource.Factory by lazy {
+        val dataSourceFactory = DefaultDataSource.Factory(
+            context.applicationContext,
+            YouTubeHttpDataSource.Factory()
+        )
+        ProgressiveMediaSource.Factory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(YouTubeLoadErrorHandlingPolicy())
+    }
 
     init {
         val appContext = context.applicationContext
         for (i in 0 until POOL_SIZE) {
-            players[i] = ExoPlayer.Builder(appContext).build().apply {
-                repeatMode = Player.REPEAT_MODE_ONE
-                setAudioAttributes(AUDIO_ATTRIBUTES, true)
-            }
+            val loadControl = DefaultLoadControl.Builder()
+                .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
+                .setBufferDurationsMs(2_500, 8_000, 500, 1_000)
+                .setTargetBufferBytes(8 * 1024 * 1024)
+                .setBackBuffer(1_000, false)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            val renderersFactory = DefaultRenderersFactory(appContext)
+                .setEnableDecoderFallback(true)
+            val slotIdx = i
+            players[i] = ExoPlayer.Builder(appContext, renderersFactory)
+                .setLoadControl(loadControl)
+                .build().apply {
+                    repeatMode = Player.REPEAT_MODE_ONE
+                    setAudioAttributes(AUDIO_ATTRIBUTES, true)
+                    addListener(object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            handleSlotError(slotIdx)
+                        }
+                    })
+                }
+        }
+    }
+
+    private fun handleSlotError(slot: Int) {
+        val videoId = slotVideoIds[slot] ?: return
+        val pageIndex = slotPageIndices[slot]
+        val extractor = slotExtractors[slot] ?: return
+        if (slotRetriedVideoIds[slot] == videoId) return
+        slotRetriedVideoIds[slot] = videoId
+        evictStream(videoId)
+        YouTubeExtractor.evictStreamCache(videoId)
+        val expectedGen = slotGenerations[slot]
+        val player = players[slot] ?: return
+        val wasWantPlay = player.playWhenReady && !isPausedByLifecycle
+        poolScope.launch {
+            if (slotGenerations[slot] != expectedGen || slotVideoIds[slot] != videoId) return@launch
+            val refreshed = getStreamUrls(videoId, extractor, forceRefresh = true) ?: return@launch
+            if (slotGenerations[slot] != expectedGen || slotVideoIds[slot] != videoId) return@launch
+            val p = players[slot] ?: return@launch
+            applyStreamToPlayer(p, refreshed)
+            p.prepare()
+            p.playWhenReady = wasWantPlay && !isPausedByLifecycle
         }
     }
 
@@ -52,13 +112,35 @@ class ShortsPlayerPool(private val context: Context) {
 
     fun getVideoIdForSlot(slot: Int): String? = slotVideoIds.getOrNull(slot)
 
-    suspend fun getStreamUrls(videoId: String, extractor: YouTubeExtractor): StreamResult? {
-        streamCache[videoId]?.let { return it }
+    fun onLifecycleResumed() {
+        isPausedByLifecycle = false
+    }
+
+    suspend fun getStreamUrls(
+        videoId: String,
+        extractor: YouTubeExtractor,
+        forceRefresh: Boolean = false
+    ): StreamResult? {
+        if (!forceRefresh) {
+            val cached = synchronized(streamCacheLock) { streamCache.get(videoId) }
+            if (cached != null &&
+                System.currentTimeMillis() - cached.first < STREAM_CACHE_TTL_MS &&
+                !YouTubeExtractor.isStreamResultStale(cached.second)
+            ) {
+                return cached.second
+            }
+        }
         return withContext(Dispatchers.IO) {
             try {
                 val res = extractor.getStreamUrlsDetailed(videoId)
-                streamCache[videoId] = res
-                res
+                if (res.audioUrl != null || res.videoUrl != null || res.progressiveVideoUrl != null) {
+                    synchronized(streamCacheLock) {
+                        streamCache.put(videoId, System.currentTimeMillis() to res)
+                    }
+                    res
+                } else {
+                    null
+                }
             } catch (_: Exception) {
                 null
             }
@@ -70,23 +152,27 @@ class ShortsPlayerPool(private val context: Context) {
         videoId: String,
         extractor: YouTubeExtractor,
         playWhenReady: Boolean
-    ) {
+    ): Boolean {
         val slot = slotFor(index)
-        val player = players[slot] ?: return
+        val player = players[slot] ?: return false
+        slotExtractors[slot] = extractor
 
-        if (slotVideoIds[slot] == videoId && slotPageIndices[slot] == index) {
-            player.playWhenReady = playWhenReady
-            return
+        if (slotVideoIds[slot] == videoId && slotPageIndices[slot] == index && player.mediaItemCount > 0) {
+            player.playWhenReady = playWhenReady && !isPausedByLifecycle
+            return true
         }
+
+        preloadJobs[slot]?.cancel()
+        preloadJobs[slot] = null
+        val gen = ++slotGenerations[slot]
+        slotRetriedVideoIds[slot] = null
 
         val oldVideoId = slotVideoIds[slot]
         if (oldVideoId != null && oldVideoId != videoId) {
             val oldPos = player.currentPosition
             val oldDur = player.duration
             if (oldPos > 0L && oldDur > 0L) {
-                withContext(Dispatchers.IO) {
-                    progressStore.saveProgress(oldVideoId, oldPos, oldDur)
-                }
+                persistProgressAsync(oldVideoId, oldPos, oldDur)
             }
         }
 
@@ -97,6 +183,9 @@ class ShortsPlayerPool(private val context: Context) {
         slotPageIndices[slot] = index
 
         val savedEntry = withContext(Dispatchers.IO) { progressStore.getProgressEntry(videoId) }
+        if (slotGenerations[slot] != gen || slotVideoIds[slot] != videoId || slotPageIndices[slot] != index) {
+            return false
+        }
         val resumePos = if (savedEntry != null && VideoWatchProgressStore.shouldResume(savedEntry.positionMs, savedEntry.durationMs)) {
             savedEntry.positionMs
         } else {
@@ -104,7 +193,9 @@ class ShortsPlayerPool(private val context: Context) {
         }
 
         val streamResult = getStreamUrls(videoId, extractor)
-        if (slotVideoIds[slot] != videoId || slotPageIndices[slot] != index) return
+        if (slotGenerations[slot] != gen || slotVideoIds[slot] != videoId || slotPageIndices[slot] != index) {
+            return false
+        }
 
         if (streamResult != null) {
             applyStreamToPlayer(player, streamResult)
@@ -112,27 +203,31 @@ class ShortsPlayerPool(private val context: Context) {
             if (resumePos > 0L) {
                 player.seekTo(resumePos)
             }
-            player.playWhenReady = playWhenReady
+            player.playWhenReady = playWhenReady && !isPausedByLifecycle
+            return true
         }
+        return false
     }
 
     fun preload(index: Int, videoId: String, extractor: YouTubeExtractor) {
         if (com.example.tsuki.network.AudioQualityPolicy.dataSaverActive) return
         val slot = slotFor(index)
         if (slotVideoIds[slot] == videoId && slotPageIndices[slot] == index) return
-        poolScope.launch {
+        val expectedGen = slotGenerations[slot]
+        preloadJobs[slot]?.cancel()
+        preloadJobs[slot] = poolScope.launch {
             val streamResult = getStreamUrls(videoId, extractor) ?: return@launch
+            if (slotGenerations[slot] != expectedGen) return@launch
             if (slotVideoIds[slot] == videoId && slotPageIndices[slot] == index) return@launch
             val player = players[slot] ?: return@launch
+            if (player.isPlaying) return@launch
 
             val oldVideoId = slotVideoIds[slot]
             if (oldVideoId != null && oldVideoId != videoId) {
                 val oldPos = player.currentPosition
                 val oldDur = player.duration
                 if (oldPos > 0L && oldDur > 0L) {
-                    withContext(Dispatchers.IO) {
-                        progressStore.saveProgress(oldVideoId, oldPos, oldDur)
-                    }
+                    persistProgressAsync(oldVideoId, oldPos, oldDur)
                 }
             }
 
@@ -141,8 +236,13 @@ class ShortsPlayerPool(private val context: Context) {
             player.clearMediaItems()
             slotVideoIds[slot] = videoId
             slotPageIndices[slot] = index
+            slotExtractors[slot] = extractor
+            slotRetriedVideoIds[slot] = null
 
             val savedEntry = withContext(Dispatchers.IO) { progressStore.getProgressEntry(videoId) }
+            if (slotGenerations[slot] != expectedGen || slotVideoIds[slot] != videoId || slotPageIndices[slot] != index) {
+                return@launch
+            }
             val resumePos = if (savedEntry != null && VideoWatchProgressStore.shouldResume(savedEntry.positionMs, savedEntry.durationMs)) {
                 savedEntry.positionMs
             } else {
@@ -159,7 +259,6 @@ class ShortsPlayerPool(private val context: Context) {
     }
 
     private fun applyStreamToPlayer(player: ExoPlayer, streamResult: StreamResult) {
-        val appContext = context.applicationContext
         if (com.example.tsuki.network.AudioQualityPolicy.isActive()) {
             val chosen = com.example.tsuki.network.VideoStreamSelector.selectQualityOption(
                 qualities = streamResult.availableQualities,
@@ -170,33 +269,21 @@ class ShortsPlayerPool(private val context: Context) {
             val policyAudioUrl = streamResult.resolveAudioChoiceForPolicy()?.url ?: streamResult.audioUrl
             if (chosen != null) {
                 if (!chosen.isVideoOnly) {
-                    player.setMediaItem(MediaItem.fromUri(chosen.url))
+                    player.setMediaSource(mediaSourceFactory.createMediaSource(MediaItem.fromUri(chosen.url)))
                 } else if (policyAudioUrl != null) {
-                    val dataSourceFactory = DefaultDataSource.Factory(
-                        appContext,
-                        com.example.tsuki.playback.YouTubeHttpDataSource.Factory()
-                    )
-                    val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                        .createMediaSource(MediaItem.fromUri(chosen.url))
-                    val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                        .createMediaSource(MediaItem.fromUri(policyAudioUrl))
-                    player.setMediaSource(MergingMediaSource(videoSource, audioSource))
+                    val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(chosen.url))
+                    val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(policyAudioUrl))
+                    player.setMediaSource(MergingMediaSource(true, true, videoSource, audioSource))
                 } else {
-                    player.setMediaItem(MediaItem.fromUri(chosen.url))
+                    player.setMediaSource(mediaSourceFactory.createMediaSource(MediaItem.fromUri(chosen.url)))
                 }
                 return
             }
             val fallbackVideo = streamResult.videoUrl
             if (fallbackVideo != null && policyAudioUrl != null) {
-                val dataSourceFactory = DefaultDataSource.Factory(
-                    appContext,
-                    com.example.tsuki.playback.YouTubeHttpDataSource.Factory()
-                )
-                val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(fallbackVideo))
-                val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(policyAudioUrl))
-                player.setMediaSource(MergingMediaSource(videoSource, audioSource))
+                val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(fallbackVideo))
+                val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(policyAudioUrl))
+                player.setMediaSource(MergingMediaSource(true, true, videoSource, audioSource))
                 return
             }
         }
@@ -206,21 +293,14 @@ class ShortsPlayerPool(private val context: Context) {
         val audioUrl = streamResult.audioUrl
 
         if (progressiveUrl != null) {
-            player.setMediaItem(MediaItem.fromUri(progressiveUrl))
+            player.setMediaSource(mediaSourceFactory.createMediaSource(MediaItem.fromUri(progressiveUrl)))
         } else if (videoUrl != null && audioUrl != null) {
-            val dataSourceFactory = DefaultDataSource.Factory(
-                appContext,
-                com.example.tsuki.playback.YouTubeHttpDataSource.Factory()
-            )
-            val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(videoUrl))
-            val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(audioUrl))
-            val mergedSource = MergingMediaSource(videoSource, audioSource)
-            player.setMediaSource(mergedSource)
+            val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(videoUrl))
+            val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(audioUrl))
+            player.setMediaSource(MergingMediaSource(true, true, videoSource, audioSource))
         } else if (videoUrl != null || audioUrl != null) {
             val fallback = videoUrl ?: audioUrl!!
-            player.setMediaItem(MediaItem.fromUri(fallback))
+            player.setMediaSource(mediaSourceFactory.createMediaSource(MediaItem.fromUri(fallback)))
         }
     }
 
@@ -243,12 +323,16 @@ class ShortsPlayerPool(private val context: Context) {
     }
 
     fun play(index: Int) {
+        if (isPausedByLifecycle) return
         val slot = slotFor(index)
         players[slot]?.playWhenReady = true
     }
 
     fun pauseAll() {
+        isPausedByLifecycle = true
         for (i in 0 until POOL_SIZE) {
+            preloadJobs[i]?.cancel()
+            preloadJobs[i] = null
             val player = players[i] ?: continue
             player.playWhenReady = false
             saveSlotProgress(i)
@@ -277,7 +361,10 @@ class ShortsPlayerPool(private val context: Context) {
     }
 
     fun release() {
+        isPausedByLifecycle = true
         for (i in 0 until POOL_SIZE) {
+            preloadJobs[i]?.cancel()
+            preloadJobs[i] = null
             val player = players[i] ?: continue
             val videoId = slotVideoIds[i]
             if (videoId != null) {
@@ -287,22 +374,34 @@ class ShortsPlayerPool(private val context: Context) {
             players[i] = null
             slotVideoIds[i] = null
             slotPageIndices[i] = -1
+            slotExtractors[i] = null
+            slotRetriedVideoIds[i] = null
         }
         poolScope.cancel()
     }
 
     companion object {
         const val POOL_SIZE = 3
+        private const val STREAM_CACHE_TTL_MS = 30L * 60L * 1000L
         private val AUDIO_ATTRIBUTES = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .setUsage(C.USAGE_MEDIA)
             .build()
-        private val streamCache = ConcurrentHashMap<String, StreamResult>()
+        private val streamCacheLock = Any()
+        private val streamCache = LruCache<String, Pair<Long, StreamResult>>(60)
 
         fun slotFor(index: Int): Int = ((index % POOL_SIZE) + POOL_SIZE) % POOL_SIZE
 
+        fun evictStream(videoId: String) {
+            synchronized(streamCacheLock) {
+                streamCache.remove(videoId)
+            }
+        }
+
         fun clearCache() {
-            streamCache.clear()
+            synchronized(streamCacheLock) {
+                streamCache.evictAll()
+            }
         }
     }
 }

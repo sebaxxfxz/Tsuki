@@ -30,7 +30,8 @@ data class QualityOption(
     val height: Int,
     val isVideoOnly: Boolean = false,
     val fps: Int = 0,
-    val isHdr: Boolean = false
+    val isHdr: Boolean = false,
+    val codec: String? = null
 )
 
 data class AudioTrackOption(
@@ -254,7 +255,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                             ChannelResult(
                                 channelId = cid,
                                 name = name,
-                                avatarUrl = raw.thumbnails?.sortedByDescending { it.height }?.firstOrNull()?.url,
+                                avatarUrl = ImageUrlPolicy.normalizeImageUrl(raw.thumbnails?.sortedByDescending { it.height }?.firstOrNull()?.url),
                                 subscriberText = formatSubscriberCount(raw.subscriberCount),
                                 videoCountText = raw.streamCount?.let { formatVideoCount(it) },
                                 description = raw.description
@@ -278,7 +279,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                                 id = pid,
                                 title = title,
                                 subtitle = subtitle,
-                                thumbnailUrl = raw.thumbnails?.sortedByDescending { it.height }?.firstOrNull()?.url
+                                thumbnailUrl = ImageUrlPolicy.normalizeImageUrl(raw.thumbnails?.sortedByDescending { it.height }?.firstOrNull()?.url)
                             )
                         )
                     )
@@ -346,7 +347,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                     ChannelResult(
                         channelId = cid,
                         name = channel.name ?: return@mapNotNull null,
-                        avatarUrl = channel.thumbnails?.sortedByDescending { it.height }?.firstOrNull()?.url,
+                        avatarUrl = ImageUrlPolicy.normalizeImageUrl(channel.thumbnails?.sortedByDescending { it.height }?.firstOrNull()?.url),
                         channel.subscriberCount.takeIf { it > 0 }?.let { c ->
                             val ctx = appContext
                             when {
@@ -415,7 +416,10 @@ class YouTubeExtractor(private val appContext: Context? = null) {
         private val inFlightDetailed = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<StreamResult>>()
         private const val STREAM_CACHE_TTL_MS = 90 * 60 * 1000L
         private const val STREAM_CACHE_MAX_ENTRIES = 120
+        private const val FAST_EXTRACT_BACKOFF_MS = 5 * 60 * 1000L
+        @Volatile private var fastExtractBackoffUntilMs: Long = 0L
         private val RESOLUTION_HEIGHT_REGEX = Regex("""(\d+)p""")
+        private val CODECS_PARAM_REGEX = Regex("""codecs="([^"]+)"""")
         private val fastHttpClient: okhttp3.OkHttpClient by lazy {
             com.example.tsuki.network.SharedHttpClient.newBuilder()
                 .connectionPool(okhttp3.ConnectionPool(8, 2, java.util.concurrent.TimeUnit.MINUTES))
@@ -423,6 +427,10 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                 .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
         }
+
+        fun isStreamResultStale(result: StreamResult, nowSec: Long = System.currentTimeMillis() / 1000L): Boolean =
+            com.example.tsuki.playback.YouTubeStreamRequestPolicy.isStreamUrlNearExpiry(result.videoUrl, nowSec) ||
+                com.example.tsuki.playback.YouTubeStreamRequestPolicy.isStreamUrlNearExpiry(result.audioUrl, nowSec)
 
         fun evictStreamCache(videoId: String) {
             streamMemoryCache.remove(videoId)
@@ -446,7 +454,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
 
     suspend fun getStreamUrlsDetailed(videoId: String): StreamResult = withContext(Dispatchers.IO) {
         val cached = streamMemoryCache[videoId]
-        if (cached != null && System.currentTimeMillis() - cached.first < STREAM_CACHE_TTL_MS) {
+        if (cached != null && System.currentTimeMillis() - cached.first < STREAM_CACHE_TTL_MS && !isStreamResultStale(cached.second)) {
             return@withContext cached.second
         }
 
@@ -491,17 +499,28 @@ class YouTubeExtractor(private val appContext: Context? = null) {
     }
 
     private fun tryFastInnerTubeExtract(videoId: String): StreamResult? {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs < fastExtractBackoffUntilMs) return null
+        val visitorData: String = appContext
+            ?.let { ctx -> runCatching { com.example.tsuki.auth.YouTubeAuthManager.getInstance(ctx).activeAccount.value?.visitorData }.getOrNull() }
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
         return try {
+            val visionOsUa = runCatching {
+                org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent(null)
+            }.getOrDefault("com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)")
             val payload = org.json.JSONObject().apply {
                 put("context", org.json.JSONObject().apply {
                     put("client", org.json.JSONObject().apply {
-                        put("clientName", "ANDROID_VR")
-                        put("clientVersion", "1.60.19")
-                        put("deviceMake", "Oculus")
-                        put("deviceModel", "Quest 3")
-                        put("osName", "Android")
-                        put("osVersion", "12L")
-                        put("androidSdkVersion", 32)
+                        put("clientName", "VISIONOS")
+                        put("clientVersion", "1.02")
+                        put("clientScreen", "WATCH")
+                        put("platform", "MOBILE")
+                        put("deviceMake", "Apple")
+                        put("deviceModel", "RealityDevice14,1")
+                        put("osName", "visionOS")
+                        put("osVersion", "25.6.0.23O471")
+                        put("visitorData", visitorData)
                         put("hl", TSukiContentLocale.hl())
                         put("gl", TSukiContentLocale.gl())
                     })
@@ -514,18 +533,25 @@ class YouTubeExtractor(private val appContext: Context? = null) {
             val req = okhttp3.Request.Builder()
                 .url("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
                 .post(body)
-                .header("User-Agent", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip")
-                .header("X-YouTube-Client-Name", "28")
-                .header("X-YouTube-Client-Version", "1.60.19")
+                .header("User-Agent", visionOsUa)
+                .header("X-Goog-Visitor-Id", visitorData)
+                .header("X-YouTube-Client-Name", "101")
+                .header("X-YouTube-Client-Version", "1.02")
                 .build()
             val jsonStr = fastHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) {
+                    fastExtractBackoffUntilMs = System.currentTimeMillis() + FAST_EXTRACT_BACKOFF_MS
+                    return null
+                }
                 resp.body.string()
             }
 
             val root = org.json.JSONObject(jsonStr)
             val status = root.optJSONObject("playabilityStatus")?.optString("status")
-            if (status != "OK") return null
+            if (status != "OK") {
+                fastExtractBackoffUntilMs = System.currentTimeMillis() + FAST_EXTRACT_BACKOFF_MS
+                return null
+            }
 
             val streamingData = root.optJSONObject("streamingData") ?: return null
             val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats") ?: return null
@@ -594,14 +620,18 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                     val isHdr = qLabelRaw?.contains("HDR", ignoreCase = true) == true ||
                         mime.contains("vp9.2") || mime.contains("av01.0.09")
                     val label = VideoStreamSelector.formatQualityLabel(h, fps, isHdr, qLabelRaw)
+                    val videoCodec = CODECS_PARAM_REGEX.find(mime)?.groupValues?.get(1)
                     if (h > 0 && label.isNotBlank()) {
                         videoOnlyLabels.add(label)
-                        rawQualities.add(QualityOption(label, streamUrl, br, h, isVideoOnly = true, fps = fps, isHdr = isHdr))
+                        rawQualities.add(QualityOption(label, streamUrl, br, h, isVideoOnly = true, fps = fps, isHdr = isHdr, codec = videoCodec))
                     }
                 }
             }
 
-            if (rawAudios.isEmpty()) return null
+            if (rawAudios.isEmpty()) {
+                fastExtractBackoffUntilMs = System.currentTimeMillis() + FAST_EXTRACT_BACKOFF_MS
+                return null
+            }
 
             var bestProgressiveUrl: String? = null
             var maxProgBr = 0
@@ -675,7 +705,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
 
             val distinctQualities = rawQualities
                 .groupBy { it.label }
-                .map { (_, list) -> list.maxByOrNull { it.bitrate } ?: list.first() }
+                .mapNotNull { (_, list) -> VideoStreamSelector.pickPreferredStreamForLabel(list) }
                 .sortedWith(
                     compareByDescending<QualityOption> { it.height }
                         .thenByDescending { it.fps }
@@ -686,6 +716,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
             val videoDetails = root.optJSONObject("videoDetails")
             val title = videoDetails?.optString("title")?.takeIf { it.isNotBlank() }
             val author = videoDetails?.optString("author")?.takeIf { it.isNotBlank() }
+            val channelId = videoDetails?.optString("channelId")?.takeIf { it.isNotBlank() }
             val durationMs = (videoDetails?.optString("lengthSeconds")?.toLongOrNull() ?: 0L) * 1000L
             val thumbs = videoDetails?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
             var bestThumb: String? = null
@@ -726,6 +757,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                 selectedAudioTrack = distinctAudioTracks.firstOrNull { it.isOriginal }?.label
                     ?: appContext?.getString(R.string.xtr_audio_original)
                     ?: "Original audio",
+                channelId = channelId,
                 uploaderName = author,
                 title = title,
                 thumbnailUrl = bestThumb,
@@ -939,7 +971,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                     vs.codec?.contains("vp9.2", ignoreCase = true) == true ||
                     vs.codec?.contains("av01.0.09", ignoreCase = true) == true
                 val label = VideoStreamSelector.formatQualityLabel(h, fps, isHdr, vs.getResolution())
-                allQualities.add(QualityOption(label, u, vs.getBitrate(), h, isVideoOnly = true, fps = fps, isHdr = isHdr))
+                allQualities.add(QualityOption(label, u, vs.getBitrate(), h, isVideoOnly = true, fps = fps, isHdr = isHdr, codec = vs.codec))
             }
 
             val videoOnlyLabels = allQualities.map { it.label }.toSet()
@@ -952,24 +984,24 @@ class YouTubeExtractor(private val appContext: Context? = null) {
                     vs.codec?.contains("av01.0.09", ignoreCase = true) == true
                 val label = VideoStreamSelector.formatQualityLabel(h, fps, isHdr, vs.getResolution())
                 if (label !in videoOnlyLabels) {
-                    allQualities.add(QualityOption(label, u, vs.getBitrate(), h, isVideoOnly = false, fps = fps, isHdr = isHdr))
+                    allQualities.add(QualityOption(label, u, vs.getBitrate(), h, isVideoOnly = false, fps = fps, isHdr = isHdr, codec = vs.codec))
                 }
             }
             val distinctQualities = allQualities
                 .filter { it.url.isNotBlank() }
                 .groupBy { it.label }
-                .map { (_, list) -> list.maxByOrNull { it.bitrate } ?: list.first() }
+                .mapNotNull { (_, list) -> VideoStreamSelector.pickPreferredStreamForLabel(list) }
                 .sortedWith(
                     compareByDescending<QualityOption> { it.height }
                         .thenByDescending { it.fps }
                         .thenByDescending { it.bitrate }
                 )
 
-            val channelAvatar = info.uploaderAvatars?.maxByOrNull { it.height }?.url
+            val channelAvatar = ImageUrlPolicy.normalizeImageUrl(info.uploaderAvatars?.maxByOrNull { it.height }?.url)
             val channelId = info.uploaderUrl?.substringAfterLast("/")?.substringBefore("?")
             val uploader = info.uploaderName
             val pageTitle = info.name
-            val pageThumbnail = info.thumbnails?.maxByOrNull { it.height }?.url
+            val pageThumbnail = ImageUrlPolicy.normalizeImageUrl(info.thumbnails?.maxByOrNull { it.height }?.url)
             val pageDurationMs = (info.duration.takeIf { it > 0 } ?: 0L) * 1000L
 
             if (bestAudioUrl != null || bestVideoUrl != null) {
@@ -1021,7 +1053,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
             if (videoId.length != 11) return null
             val title = name ?: "Unknown"
             val artist = uploaderName ?: "YouTube"
-            val artwork = thumbnails.maxByOrNull { it.height }?.url ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            val artwork = ImageUrlPolicy.normalizeImageUrl(thumbnails.maxByOrNull { it.height }?.url) ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             val isLive = streamType == StreamType.LIVE_STREAM
             val isUpcoming = streamType == StreamType.NONE
             var durationSec = if (duration > 0) duration.toInt() else 0
@@ -1029,7 +1061,7 @@ class YouTubeExtractor(private val appContext: Context? = null) {
             val durationMs = durationSec * 1000L
             val viewCountText = if (viewCount > 0) formatViewCount(viewCount) else null
             val published = textualUploadDate ?: ""
-            val avatar = uploaderAvatars.maxByOrNull { it.height }?.url
+            val avatar = ImageUrlPolicy.normalizeImageUrl(uploaderAvatars.maxByOrNull { it.height }?.url)
             val channelId = uploaderUrl?.substringAfterLast("/")?.substringBefore("?") ?: ""
             MediaTrack(
                 id = videoId,

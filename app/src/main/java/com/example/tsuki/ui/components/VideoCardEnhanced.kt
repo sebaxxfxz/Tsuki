@@ -491,7 +491,7 @@ fun VideoCardEnhanced(
             }
 
             AsyncImage(
-                model = rememberListImageModel(video.artworkUrl),
+                model = rememberVideoCardImageModel(video.artworkUrl),
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 onState = { state ->
@@ -641,35 +641,13 @@ fun VideoCardEnhanced(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                val hasChannelAvatar = !video.channelThumbnailUrl.isNullOrBlank() &&
-                        video.channelThumbnailUrl != video.artworkUrl &&
-                        !video.channelThumbnailUrl.contains("/vi/") &&
-                        !video.channelThumbnailUrl.contains("/vi_webp/") &&
-                        !video.channelThumbnailUrl.contains("hqdefault") &&
-                        !video.channelThumbnailUrl.contains("maxresdefault")
-                if (hasChannelAvatar) {
-                    AsyncImage(
-                        model = rememberAvatarImageModel(video.channelThumbnailUrl),
-                        contentDescription = video.artist,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = video.artist.trim().firstOrNull()?.uppercase() ?: "T",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
-                            )
-                        }
-                    }
-                }
+                ChannelAvatar(
+                    avatarUrl = video.channelThumbnailUrl,
+                    channelName = video.artist,
+                    size = 38.dp,
+                    excludeArtworkUrl = video.artworkUrl,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             Column(

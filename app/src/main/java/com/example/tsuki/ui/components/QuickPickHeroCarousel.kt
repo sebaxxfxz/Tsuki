@@ -15,7 +15,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -69,39 +68,38 @@ fun QuickPicksHeroSection(
     val distinctTracks = remember(tracks) { tracks.distinctBy { it.id } }
     if (distinctTracks.isEmpty()) return
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val heroHeight = when {
-            maxWidth >= 840.dp -> 380.dp
-            maxWidth >= 600.dp -> 356.dp
-            else -> 332.dp
-        }
-        val heroMaxWidth = (maxWidth - 48.dp)
-            .coerceAtLeast(232.dp)
-            .coerceAtMost(440.dp)
+    val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val heroHeight = when {
+        screenWidth >= 840.dp -> 380.dp
+        screenWidth >= 600.dp -> 356.dp
+        else -> 332.dp
+    }
+    val heroMaxWidth = (screenWidth - 48.dp)
+        .coerceAtLeast(232.dp)
+        .coerceAtMost(440.dp)
 
-        HorizontalCenteredHeroCarousel(
-            state = rememberCarouselState { distinctTracks.size },
-            maxItemWidth = heroMaxWidth,
-            itemSpacing = 10.dp,
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heroHeight)
-        ) { index ->
-            val track = distinctTracks[index]
-            val isActive = track.id == currentTrackId || (!track.videoId.isNullOrBlank() && track.videoId == currentTrackId)
-            QuickPickHeroCard(
-                track = track,
-                isActive = isActive,
-                isPlaying = isPlaying,
-                onClick = {
-                    if (isActive) onTogglePlayPause() else onPlay(track)
-                },
-                onPlayButtonClick = {
-                    if (isActive) onTogglePlayPause() else onPlay(track)
-                }
-            )
-        }
+    HorizontalCenteredHeroCarousel(
+        state = rememberCarouselState { distinctTracks.size },
+        maxItemWidth = heroMaxWidth,
+        itemSpacing = 10.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heroHeight)
+    ) { index ->
+        val track = distinctTracks[index]
+        val isActive = track.id == currentTrackId || (!track.videoId.isNullOrBlank() && track.videoId == currentTrackId)
+        QuickPickHeroCard(
+            track = track,
+            isActive = isActive,
+            isPlaying = isPlaying,
+            onClick = {
+                if (isActive) onTogglePlayPause() else onPlay(track)
+            },
+            onPlayButtonClick = {
+                if (isActive) onTogglePlayPause() else onPlay(track)
+            }
+        )
     }
 }
 
@@ -131,7 +129,7 @@ private fun CarouselItemScope.QuickPickHeroCard(
             .clickable(onClick = onClick)
     ) {
         AsyncImage(
-            model = rememberHiResImageModel(track.artworkUrl),
+            model = rememberHiResImageModel(track.artworkUrl, maxPx = HERO_ARTWORK_PX),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

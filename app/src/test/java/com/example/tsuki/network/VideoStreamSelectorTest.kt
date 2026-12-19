@@ -110,4 +110,26 @@ class VideoStreamSelectorTest {
         )
         assertEquals("720p", VideoStreamSelector.selectQualityOption(onlyHigh, "1080p", isDataSaver = true, isMetered = false)?.label)
     }
+
+    @Test
+    fun pickPreferredStreamForLabel_prefersHardwareCodecsOverAv1() {
+        val candidates = listOf(
+            QualityOption("1080p", "u_av1", 9000000, 1080, isVideoOnly = true, fps = 30, codec = "av01.0.08M.08"),
+            QualityOption("1080p", "u_vp9", 4500000, 1080, isVideoOnly = true, fps = 30, codec = "vp9"),
+            QualityOption("1080p", "u_avc", 3800000, 1080, isVideoOnly = true, fps = 30, codec = "avc1.640028")
+        )
+        assertEquals("u_avc", VideoStreamSelector.pickPreferredStreamForLabel(candidates)?.url)
+
+        val vp9VsAv1 = candidates.filter { it.url != "u_avc" }
+        assertEquals("u_vp9", VideoStreamSelector.pickPreferredStreamForLabel(vp9VsAv1)?.url)
+    }
+
+    @Test
+    fun selectQualityOption_autoPrefersSdrOverHdrAtSameCap() {
+        val qualities = listOf(
+            QualityOption("1080p60 HDR", "u_hdr", 9000000, 1080, isVideoOnly = true, fps = 60, isHdr = true, codec = "vp9.2"),
+            QualityOption("1080p60", "u_sdr", 7000000, 1080, isVideoOnly = true, fps = 60, isHdr = false, codec = "avc1.64002a")
+        )
+        assertEquals("u_sdr", VideoStreamSelector.selectQualityOption(qualities, "Auto", isDataSaver = false, isMetered = false)?.url)
+    }
 }

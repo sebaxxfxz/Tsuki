@@ -174,4 +174,44 @@ class TsukiQuickPicksProviderTest {
         assertEquals(seed1, seedWithinSameDay)
         assertEquals(seed1 + 1L, seedNextDay)
     }
+
+    @Test
+    fun `selectQuickPickSeeds blends sustained local and youtube pools without video items`() {
+        val local = (1..10).map { createTrack("loc_$it", "Local $it") }
+        val yt = listOf(createTrack("yt_vid", "Vid", isVideo = true)) +
+            (1..10).map { createTrack("yt_$it", "YT $it") }
+
+        val seeds = TsukiQuickPicksProvider.selectQuickPickSeeds(
+            sustainedLocal = local,
+            youtubeCandidates = yt,
+            rng = java.util.Random(42L),
+            maxSeeds = 3
+        )
+
+        assertEquals(3, seeds.size)
+        assertEquals(3, seeds.map { it.id }.distinct().size)
+        assertTrue(seeds.none { it.isVideoItem })
+        assertTrue(seeds.any { it.id.startsWith("loc_") })
+        assertTrue(seeds.any { it.id.startsWith("yt_") })
+    }
+
+    @Test
+    fun `selectQuickPickSeeds does not pin index 0 and falls back to youtube when local empty`() {
+        val local = (1..15).map { createTrack("loc_$it", "Local $it") }
+        val yt = (1..10).map { createTrack("yt_$it", "YT $it") }
+
+        val firstSeeds = (1L..10L).map { s ->
+            TsukiQuickPicksProvider.selectQuickPickSeeds(local, yt, java.util.Random(s)).first().id
+        }.toSet()
+        assertTrue(firstSeeds.size > 1)
+
+        val fallback = TsukiQuickPicksProvider.selectQuickPickSeeds(
+            sustainedLocal = emptyList(),
+            youtubeCandidates = yt,
+            rng = java.util.Random(7L),
+            maxSeeds = 3
+        )
+        assertEquals(3, fallback.size)
+        assertTrue(fallback.all { it.id.startsWith("yt_") })
+    }
 }

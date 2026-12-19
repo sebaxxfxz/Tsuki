@@ -1,6 +1,8 @@
 package com.example.tsuki.ui.components
 
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -33,7 +35,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,7 +56,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.lazy.LazyRow
@@ -66,26 +80,107 @@ import com.example.tsuki.R
 
 
 
+private class M3PressBounceNode(
+    var interactionSource: InteractionSource,
+    var targetScale: Float
+) : Modifier.Node(), LayoutModifierNode {
+    private var animatable: Animatable<Float, AnimationVector1D>? = null
+    private var collectJob: Job? = null
+    private var animateJob: Job? = null
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    fun startCollecting() {
+        collectJob?.cancel()
+        collectJob = coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        if (animatable == null) {
+                            animatable = Animatable(1f)
+                            invalidatePlacement()
+                        }
+                        animateJob?.cancel()
+                        animateJob = coroutineScope.launch {
+                            animatable?.animateTo(targetScale, M3MotionTokens.expressiveBouncy())
+                        }
+                    }
+                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                        animateJob?.cancel()
+                        animateJob = coroutineScope.launch {
+                            val a = animatable ?: return@launch
+                            a.animateTo(1f, M3MotionTokens.expressiveBouncy())
+                            if (a.value == 1f) {
+                                animatable = null
+                                invalidatePlacement()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        val anim = animatable
+        return layout(placeable.width, placeable.height) {
+            if (anim == null) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val s = anim.value
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        animateJob?.cancel()
+        collectJob = null
+        animateJob = null
+        animatable = null
+    }
+}
+
+private data class M3PressBounceElement(
+    val interactionSource: InteractionSource,
+    val targetScale: Float
+) : ModifierNodeElement<M3PressBounceNode>() {
+    override fun create(): M3PressBounceNode = M3PressBounceNode(interactionSource, targetScale)
+
+    override fun update(node: M3PressBounceNode) {
+        node.targetScale = targetScale
+        if (node.interactionSource != interactionSource) {
+            node.interactionSource = interactionSource
+            node.startCollecting()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "m3PressBounce"
+        properties["targetScale"] = targetScale
+    }
+}
+
 @Composable
 fun Modifier.m3PressBounce(
     targetScale: Float = 0.96f,
     onClick: () -> Unit
 ): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) targetScale else 1f,
-        animationSpec = M3MotionTokens.expressiveBouncy(),
-        label = "M3PressBounceScale"
-    )
-
     return this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
+        .then(M3PressBounceElement(interactionSource, targetScale))
         .clickable(
             interactionSource = interactionSource,
             indication = ripple(),

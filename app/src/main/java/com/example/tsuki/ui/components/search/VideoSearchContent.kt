@@ -402,29 +402,11 @@ private fun SearchChannelCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(54.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    if (!channel.avatarUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = com.example.tsuki.ui.components.rememberAvatarImageModel(channel.avatarUrl),
-                            contentDescription = channel.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Text(
-                            text = channel.name.trim().firstOrNull()?.uppercase() ?: "C",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-            }
+            com.example.tsuki.ui.components.ChannelAvatar(
+                avatarUrl = channel.avatarUrl,
+                channelName = channel.name,
+                size = 54.dp
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp)

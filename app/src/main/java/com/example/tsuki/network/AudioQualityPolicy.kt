@@ -16,6 +16,7 @@ object AudioQualityPolicy {
     private val _dataSaverActiveFlow = MutableStateFlow(false)
     val dataSaverActiveFlow: StateFlow<Boolean> = _dataSaverActiveFlow
 
+    const val DATA_SAVER_TARGET_BITRATE = 60_000
     const val LOW_TARGET_BITRATE = 72_000
     const val MEDIUM_TARGET_BITRATE = 128_000
 
@@ -49,7 +50,12 @@ object AudioQualityPolicy {
     ): T? {
         if (streams.isEmpty()) return null
         return when (effectiveQuality) {
-            PlayerPreferences.AUDIO_QUALITY_LOW -> pickClosest(streams, bitrateOf, isOpus, LOW_TARGET_BITRATE)
+            PlayerPreferences.AUDIO_QUALITY_LOW -> pickClosest(
+                streams,
+                bitrateOf,
+                isOpus,
+                if (dataSaverActive) DATA_SAVER_TARGET_BITRATE else LOW_TARGET_BITRATE
+            )
             PlayerPreferences.AUDIO_QUALITY_MEDIUM -> pickClosest(streams, bitrateOf, isOpus, MEDIUM_TARGET_BITRATE)
             else -> streams.first()
         }

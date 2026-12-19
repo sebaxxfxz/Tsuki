@@ -3,21 +3,17 @@ package com.example.tsuki.playback
 import android.net.Uri
 import android.util.Log
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.OkHttpClient
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import java.util.concurrent.TimeUnit
-
-
-
-
-
-
-
 
 @UnstableApi
 class YouTubeHttpDataSource private constructor(
@@ -33,12 +29,19 @@ class YouTubeHttpDataSource private constructor(
         userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
         defaultRequestProperties = defaultHeaders,
         client = client
-    ) {
-    }
+    )
 
     private var dataSource: DataSource? = null
     private var currentUri: Uri? = null
     private var isTransferStarted = false
+    private var chunkingEnabled = false
+    private var dataSaverAudioChunking = false
+    private var originalDataSpec: DataSpec? = null
+    private var activeFactory: OkHttpDataSource.Factory? = null
+    private var nextReadPosition: Long = 0L
+    private var endPositionExclusive: Long = -1L
+    private var currentChunkBytesRead: Long = 0L
+    private var chunkIndex: Int = 0
 
     class Factory(private val client: OkHttpClient = sharedClient()) : HttpDataSource.Factory {
         private val requestProperties = HashMap<String, String>()
@@ -61,6 +64,13 @@ class YouTubeHttpDataSource private constructor(
 
     companion object {
         private const val TAG = "YouTubeHttpDataSource"
+        private const val FALLBACK_VISIONOS_UA =
+            "com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)"
+        private const val FALLBACK_IOS_UA =
+            "com.google.ios.youtube/21.03.2(iPhone16,2; U; CPU iOS 18_7_2 like Mac OS X; US)"
+        private const val FALLBACK_ANDROID_UA =
+            "com.google.android.youtube/21.03.36 (Linux; U; Android 15; US) gzip"
+
         private val clientLock = Any()
         @Volatile private var cachedClient: OkHttpClient? = null
 
@@ -68,10 +78,10 @@ class YouTubeHttpDataSource private constructor(
             cachedClient?.let { return it }
             return synchronized(clientLock) {
                 cachedClient ?: com.example.tsuki.network.SharedHttpClient.newBuilder()
-                    .connectionPool(okhttp3.ConnectionPool(8, 2, TimeUnit.MINUTES))
+                    .connectionPool(okhttp3.ConnectionPool(16, 3, TimeUnit.MINUTES))
                     .fastFallback(true)
                     .connectTimeout(8, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
                     .followRedirects(true)
                     .followSslRedirects(true)
                     .retryOnConnectionFailure(true)
@@ -83,24 +93,126 @@ class YouTubeHttpDataSource private constructor(
     @UnstableApi
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
-        currentUri = dataSpec.uri
-        val requestUserAgent = if (isYouTubeUri(dataSpec.uri)) resolveYouTubeUserAgent(dataSpec.uri) else userAgent
+        val uri = dataSpec.uri
+        currentUri = uri
+        val isYt = isYouTubeUri(uri)
+        val clientParam = if (isYt) uri.getQueryParameter("c") else null
+        val requestUserAgent = if (isYt) resolveYouTubeUserAgent(clientParam) else userAgent
         val factory = OkHttpDataSource.Factory(client).setUserAgent(requestUserAgent)
         val requestHeaders = LinkedHashMap<String, String>()
         requestHeaders.putAll(defaultRequestProperties)
-        if (isYouTubeUri(dataSpec.uri)) requestHeaders.putAll(youtubeHeaders())
+        if (isYt) requestHeaders.putAll(YouTubeStreamRequestPolicy.headersForClient(clientParam))
         if (requestHeaders.isNotEmpty()) factory.setDefaultRequestProperties(requestHeaders)
-        val newDataSource = factory.createDataSource()
-        dataSource = newDataSource
-        val bytesToRead = try {
-            newDataSource.open(dataSpec)
-        } catch (e: HttpDataSource.InvalidResponseCodeException) {
-            if (e.responseCode == 403) logForbidden(dataSpec)
-            throw e
+
+        val isDataSaverAudio = isYt &&
+            com.example.tsuki.network.AudioQualityPolicy.isActive() &&
+            (uri.getQueryParameter("mime")?.startsWith("audio/", ignoreCase = true) == true)
+        val shouldChunk = YouTubeStreamRequestPolicy.shouldChunkGooglevideo(
+            host = uri.host,
+            path = uri.path,
+            sourceParam = uri.getQueryParameter("source"),
+            rangeParam = uri.getQueryParameter("range"),
+            requestLength = dataSpec.length,
+            isDataSaverAudio = isDataSaverAudio
+        )
+
+        if (!shouldChunk) {
+            chunkingEnabled = false
+            dataSaverAudioChunking = false
+            originalDataSpec = null
+            activeFactory = null
+            val newDataSource = factory.createDataSource()
+            dataSource = newDataSource
+            val bytesToRead = try {
+                newDataSource.open(dataSpec)
+            } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                if (e.responseCode == 403) logForbidden(dataSpec)
+                throw e
+            }
+            isTransferStarted = true
+            transferStarted(dataSpec)
+            return bytesToRead
         }
+
+        val queryClen = uri.getQueryParameter("clen")?.toLongOrNull()?.takeIf { it > 0L }
+        val requestedEndExclusive = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            val reqEnd = dataSpec.position + dataSpec.length
+            if (queryClen != null) minOf(reqEnd, queryClen) else reqEnd
+        } else {
+            queryClen ?: -1L
+        }
+        if (requestedEndExclusive > 0L && dataSpec.position >= requestedEndExclusive) {
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
+
+        chunkingEnabled = true
+        dataSaverAudioChunking = isDataSaverAudio
+        originalDataSpec = dataSpec
+        activeFactory = factory
+        nextReadPosition = dataSpec.position
+        endPositionExclusive = requestedEndExclusive
+        chunkIndex = 0
+        currentChunkBytesRead = 0L
+
+        openCurrentChunk()
+
+        if (endPositionExclusive <= 0L) {
+            val contentRange = getResponseHeaders().entries
+                .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+                ?.value
+                ?.firstOrNull()
+            val totalFromHeader = YouTubeStreamRequestPolicy.parseTotalLengthFromContentRange(contentRange)
+            if (totalFromHeader != null) {
+                endPositionExclusive = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                    minOf(dataSpec.position + dataSpec.length, totalFromHeader)
+                } else {
+                    totalFromHeader
+                }
+            }
+        }
+
         isTransferStarted = true
         transferStarted(dataSpec)
-        return bytesToRead
+        return if (endPositionExclusive > 0L) {
+            (endPositionExclusive - dataSpec.position).coerceAtLeast(0L)
+        } else {
+            C.LENGTH_UNSET.toLong()
+        }
+    }
+
+    private fun openCurrentChunk(): Boolean {
+        val baseSpec = originalDataSpec ?: return false
+        val factory = activeFactory ?: return false
+        val chunkLen = YouTubeStreamRequestPolicy.computeNextChunkLength(
+            position = nextReadPosition,
+            endPositionExclusive = endPositionExclusive,
+            chunkIndex = chunkIndex,
+            isDataSaverAudio = dataSaverAudioChunking
+        )
+        if (chunkLen <= 0L) return false
+        val chunkSpec = baseSpec.buildUpon()
+            .setPosition(nextReadPosition)
+            .setLength(chunkLen)
+            .build()
+        val newDataSource = factory.createDataSource()
+        dataSource = newDataSource
+        currentChunkBytesRead = 0L
+        try {
+            newDataSource.open(chunkSpec)
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            if (e.responseCode == 403) logForbidden(chunkSpec)
+            closeCurrentChunkOnly()
+            throw e
+        } catch (e: Exception) {
+            closeCurrentChunkOnly()
+            throw e
+        }
+        return true
+    }
+
+    private fun closeCurrentChunkOnly() {
+        runCatching { dataSource?.close() }
+        dataSource = null
     }
 
     private fun logForbidden(dataSpec: DataSpec) {
@@ -116,16 +228,56 @@ class YouTubeHttpDataSource private constructor(
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        val bytesRead = dataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
-        if (bytesRead > 0) {
-            bytesTransferred(bytesRead)
+        if (length == 0) return 0
+        if (!chunkingEnabled) {
+            val bytesRead = dataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+            if (bytesRead > 0) {
+                bytesTransferred(bytesRead)
+            }
+            return bytesRead
         }
-        return bytesRead
+        while (true) {
+            if (endPositionExclusive > 0L && nextReadPosition >= endPositionExclusive) {
+                return C.RESULT_END_OF_INPUT
+            }
+            if (dataSource == null) {
+                val opened = try {
+                    openCurrentChunk()
+                } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                    if (e.responseCode == 416 && chunkIndex > 0) {
+                        return C.RESULT_END_OF_INPUT
+                    }
+                    throw e
+                }
+                if (!opened) return C.RESULT_END_OF_INPUT
+            }
+            val bytesRead = dataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+            if (bytesRead == C.RESULT_END_OF_INPUT) {
+                closeCurrentChunkOnly()
+                if ((endPositionExclusive > 0L && nextReadPosition >= endPositionExclusive) || currentChunkBytesRead == 0L) {
+                    return C.RESULT_END_OF_INPUT
+                }
+                chunkIndex++
+                continue
+            }
+            if (bytesRead > 0) {
+                nextReadPosition += bytesRead
+                currentChunkBytesRead += bytesRead
+                bytesTransferred(bytesRead)
+            }
+            return bytesRead
+        }
     }
 
     override fun close() {
-        dataSource?.close()
-        dataSource = null
+        closeCurrentChunkOnly()
+        chunkingEnabled = false
+        originalDataSpec = null
+        activeFactory = null
+        nextReadPosition = 0L
+        endPositionExclusive = -1L
+        currentChunkBytesRead = 0L
+        chunkIndex = 0
         if (isTransferStarted) {
             isTransferStarted = false
             transferEnded()
@@ -149,24 +301,12 @@ class YouTubeHttpDataSource private constructor(
         return host.contains("youtube.com") || host.contains("googlevideo.com") || host.contains("ytimg.com")
     }
 
-    private fun resolveYouTubeUserAgent(uri: Uri): String = when (uri.getQueryParameter("c")?.uppercase()) {
-        "IOS" -> "com.google.ios.youtube/21.03.1 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X;)"
-        "ANDROID", "ANDROID_CREATOR" -> "com.google.android.youtube/21.03.38 (Linux; U; Android 14) gzip"
-        "ANDROID_VR" -> "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)"
-        "VISIONOS" -> "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-        "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> "Mozilla/5.0 (PlayStation; PlayStation 4/12.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15"
-        "MWEB" -> "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)"
-        "WEB", "WEB_REMIX" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-        else -> userAgent
-    }
-
-    private fun youtubeHeaders(): Map<String, String> = mapOf(
-        "Origin" to "https://www.youtube.com",
-        "Referer" to "https://www.youtube.com/",
-        "Sec-Fetch-Dest" to "empty",
-        "Sec-Fetch-Mode" to "cors",
-        "Sec-Fetch-Site" to "cross-site",
-        "Accept-Encoding" to "identity",
-        "Accept" to "*/*"
-    )
+    private fun resolveYouTubeUserAgent(clientParam: String?): String =
+        YouTubeStreamRequestPolicy.resolveUserAgentForClient(
+            clientParam = clientParam,
+            fallbackUserAgent = userAgent,
+            androidUa = { runCatching { YoutubeParsingHelper.getAndroidUserAgent(null) }.getOrDefault(FALLBACK_ANDROID_UA) },
+            iosUa = { runCatching { YoutubeParsingHelper.getIosUserAgent(null) }.getOrDefault(FALLBACK_IOS_UA) },
+            visionOsUa = { runCatching { YoutubeParsingHelper.getVisionOsUserAgent(null) }.getOrDefault(FALLBACK_VISIONOS_UA) }
+        )
 }

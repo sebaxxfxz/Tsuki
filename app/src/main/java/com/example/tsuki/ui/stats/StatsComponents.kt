@@ -1,6 +1,7 @@
 package com.example.tsuki.ui.stats
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MusicNote
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -45,6 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +73,7 @@ import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.data.local.WrappedPeriodReport
 import com.example.tsuki.ui.components.m3FadeThrough
 import com.example.tsuki.ui.player.formatStatsTime
+import com.example.tsuki.ui.theme.LocalPureBlack
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -144,12 +150,20 @@ fun StatsPeriodSelector(
 }
 
 @Composable
+private fun statsCardColor() = MaterialTheme.colorScheme.surfaceContainer
+
+@Composable
+private fun statsCardBorder(): BorderStroke? = if (LocalPureBlack.current) {
+    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+} else {
+    null
+}
+
+@Composable
 fun StatsSkeleton(modifier: Modifier = Modifier) {
     val blockColor = MaterialTheme.colorScheme.surfaceContainerHigh
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Box(
@@ -212,9 +226,7 @@ fun StatsErrorCard(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.errorContainer,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
@@ -245,10 +257,9 @@ fun StatsEmptyCard(
 ) {
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+        color = statsCardColor(),
+        border = statsCardBorder(),
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -289,9 +300,7 @@ fun StatsHeroCard(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -348,9 +357,13 @@ fun StatsHeroCard(
                 )
             }
 
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 HeroStatCounter(
                     value = snapshot.totals.totalPlays.toString(),
@@ -392,13 +405,17 @@ private fun HeroStatCounter(
             text = value,
             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
             color = MaterialTheme.colorScheme.onPrimaryContainer,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -419,9 +436,7 @@ fun StatsWrappedCard(
     val dayFormatter = remember { SimpleDateFormat("d MMM", Locale.getDefault()) }
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (monthlyReport != null) {
@@ -435,6 +450,12 @@ fun StatsWrappedCard(
             WrappedPromoRow(
                 title = stringResource(R.string.stats_month_wrap),
                 subtitle = sub,
+                icon = Icons.Rounded.AutoAwesome,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                badgeContainerColor = MaterialTheme.colorScheme.secondary,
+                badgeContentColor = MaterialTheme.colorScheme.onSecondary,
+                border = null,
                 isNew = monthlyIsNew,
                 onClick = onOpenMonthly
             )
@@ -452,6 +473,12 @@ fun StatsWrappedCard(
             WrappedPromoRow(
                 title = stringResource(R.string.stats_week_wrap),
                 subtitle = sub,
+                icon = Icons.Rounded.DateRange,
+                containerColor = statsCardColor(),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                border = statsCardBorder(),
                 isNew = weeklyIsNew,
                 onClick = onOpenWeekly
             )
@@ -463,12 +490,19 @@ fun StatsWrappedCard(
 private fun WrappedPromoRow(
     title: String,
     subtitle: String,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    badgeContainerColor: Color,
+    badgeContentColor: Color,
+    border: BorderStroke?,
     isNew: Boolean,
     onClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
+        color = containerColor,
+        border = border,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
@@ -484,13 +518,13 @@ private fun WrappedPromoRow(
             Box(
                 modifier = Modifier
                     .size(42.dp)
-                    .background(MaterialTheme.colorScheme.secondary, CircleShape),
+                    .background(badgeContainerColor, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondary,
+                    tint = badgeContentColor,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -502,7 +536,10 @@ private fun WrappedPromoRow(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (isNew) {
                         Surface(
@@ -513,6 +550,8 @@ private fun WrappedPromoRow(
                                 text = stringResource(R.string.wrap_new_badge),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onPrimary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -521,7 +560,7 @@ private fun WrappedPromoRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.82f),
+                    color = contentColor.copy(alpha = 0.78f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -529,7 +568,7 @@ private fun WrappedPromoRow(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                tint = contentColor.copy(alpha = 0.8f)
             )
         }
     }
@@ -569,10 +608,10 @@ fun StatsActivitySection(
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = statsCardColor(),
+        border = statsCardBorder(),
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
             .semantics { contentDescription = heatmapA11y }
     ) {
         Column(
@@ -634,10 +673,9 @@ fun StatsActivitySection(
                 }
             }
 
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val detailText = selectedDayMs?.let { day ->
                     val item = byDay[day]
@@ -653,38 +691,42 @@ fun StatsActivitySection(
                     text = detailText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.width(8.dp))
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = stringResource(R.string.stats_less),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    listOf(
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                        MaterialTheme.colorScheme.primary
-                    ).forEach { color ->
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(color)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.stats_less),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        listOf(
+                            MaterialTheme.colorScheme.surfaceContainerHighest,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                            MaterialTheme.colorScheme.primary
+                        ).forEach { color ->
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(color)
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.stats_more),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = stringResource(R.string.stats_more),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
@@ -700,10 +742,11 @@ private fun StreakBadge(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (highlighted) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = if (highlighted) null else statsCardBorder(),
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -718,6 +761,7 @@ private fun StreakBadge(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = if (highlighted) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -774,10 +818,9 @@ fun StatsPatternsSection(
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+        color = statsCardColor(),
+        border = statsCardBorder(),
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -806,6 +849,10 @@ fun StatsPatternsSection(
                 labels = (0 until 24 step 3).map { String.format(Locale.US, "%02d", it) }
             )
 
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)
+            )
+
             CompactBarChart(
                 title = stringResource(R.string.stats_weekdays),
                 buckets = mondayFirstWeekdays,
@@ -823,12 +870,14 @@ private fun CompactBarChart(
 ) {
     val maxVal = remember(buckets) { buckets.maxOrNull()?.coerceAtLeast(1L) ?: 1L }
     val chartA11y = stringResource(R.string.stats_chart_a11y, title)
+    val barSpacing = if (buckets.size > 12) 2.dp else 8.dp
+    val barRadius = if (buckets.size > 12) 3.dp else 6.dp
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentDescription = chartA11y },
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = title,
@@ -838,8 +887,8 @@ private fun CompactBarChart(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(72.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                .height(84.dp),
+            horizontalArrangement = Arrangement.spacedBy(barSpacing),
             verticalAlignment = Alignment.Bottom
         ) {
             buckets.forEach { value ->
@@ -854,22 +903,39 @@ private fun CompactBarChart(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height((72f * fraction).dp)
-                        .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                        .height((84f * fraction).dp)
+                        .clip(RoundedCornerShape(topStart = barRadius, topEnd = barRadius))
                         .background(barColor)
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            labels.forEach { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        if (labels.size == buckets.size) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(barSpacing)
+            ) {
+                labels.forEach { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                labels.forEach { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -893,10 +959,9 @@ fun StatsRankingsSection(
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+        color = statsCardColor(),
+        border = statsCardBorder(),
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -905,7 +970,9 @@ fun StatsRankingsSection(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 tabs.forEachIndexed { index, label ->
@@ -919,19 +986,24 @@ fun StatsRankingsSection(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = stringResource(R.string.stats_ranking_criterion),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 if (selectedTab == 2 && firstAlbumEventMs != null) {
                     Text(
                         text = stringResource(R.string.stats_albums_since, dateFmt.format(Date(firstAlbumEventMs))),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -964,6 +1036,11 @@ fun StatsRankingsSection(
                                 circularArtwork = tab == 1,
                                 showSubtitleAsSongCount = tab == 1
                             )
+                            if (idx < list.lastIndex) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f)
+                                )
+                            }
                         }
                     }
                 }
@@ -1050,12 +1127,16 @@ private fun RankingEntryRow(
             Text(
                 text = formatStatsTime(entry.timeListenedMs),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
             )
             Text(
                 text = stringResource(R.string.wrap_plays_short, entry.plays),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -1069,10 +1150,9 @@ fun StatsDiscoveriesCard(
     if (discoveries.isEmpty()) return
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+        color = statsCardColor(),
+        border = statsCardBorder(),
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -1166,9 +1246,7 @@ fun StatsPersonalityCard(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.tertiaryContainer,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier

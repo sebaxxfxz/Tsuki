@@ -66,11 +66,18 @@ class TSukiSubscriptionFeedRepository(private val context: Context) {
             dataSyncId = account.dataSyncId
         )
         if (remote.isEmpty()) return@withContext emptyList()
+        val existingById = try {
+            subRepo.getAllSubscriptions().first().associateBy { it.channelId }
+        } catch (_: Exception) {
+            emptyMap()
+        }
         val mapped = remote.map {
+            val existingThumb = existingById[it.channelId]?.channelThumbnail.orEmpty()
+            val normalizedRemote = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(it.avatarUrl).orEmpty()
             TSukiChannelSubscription(
                 channelId = it.channelId,
                 channelName = it.channelName,
-                channelThumbnail = it.avatarUrl
+                channelThumbnail = normalizedRemote.ifBlank { existingThumb }
             )
         }
         subRepo.subscribeAll(mapped)
@@ -171,17 +178,29 @@ class TSukiSubscriptionFeedRepository(private val context: Context) {
         val semaphore = if (isSaver) kotlinx.coroutines.sync.Semaphore(
             com.example.tsuki.network.DataSaverNetworkPolicy.effectiveRssParallelism(true, 8, 2)
         ) else null
+        val subThumbById = try {
+            subRepo.getAllSubscriptions().first().associate { it.channelId to it.channelThumbnail }
+        } catch (_: Exception) {
+            emptyMap()
+        }
         supervisorScope {
             val deferred = ids.take(maxChannels).map { id ->
                 async {
+                    val savedAvatar = com.example.tsuki.network.ImageUrlPolicy.normalizeImageUrl(subThumbById[id])
                     val fetch: suspend () -> List<MediaTrack> = {
                         try {
-                            withTimeoutOrNull(8000L) {
+                            val rawList = withTimeoutOrNull(8000L) {
                                 val rss = rssClient.fetchChannelVideos(id)
                                 if (rss.isNotEmpty()) rss.take(maxItemsPerChannel)
                                 else if (!isSaver) extractor.getChannelVideos(id).take(maxItemsPerChannel)
                                 else emptyList()
                             } ?: emptyList()
+                            if (savedAvatar != null) {
+                                rawList.map { t ->
+                                    if (t.channelThumbnailUrl.isNullOrBlank()) t.copy(channelThumbnailUrl = savedAvatar)
+                                    else t
+                                }
+                            } else rawList
                         } catch (_: Exception) { emptyList() }
                     }
                     if (semaphore != null) {

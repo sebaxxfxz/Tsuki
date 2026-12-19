@@ -172,7 +172,7 @@ fun VideoCommentsSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                 ) {
-                    items(sortOptions, key = { it.title }) { opt ->
+                    itemsIndexed(sortOptions, key = { idx, opt -> "${idx}_${opt.continuationToken}" }) { _, opt ->
                         FilterChip(
                             selected = selectedSortTitle == opt.title,
                             onClick = {
@@ -518,28 +518,11 @@ private fun CommentThreadRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!comment.avatarUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = com.example.tsuki.ui.components.rememberAvatarImageModel(comment.avatarUrl),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Text(
-                        text = comment.author.take(1).uppercase(),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
+            com.example.tsuki.ui.components.ChannelAvatar(
+                avatarUrl = comment.avatarUrl,
+                channelName = comment.author,
+                size = 34.dp
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (comment.isAuthorChannelOwner) {
@@ -647,28 +630,13 @@ private fun CommentThreadRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.Top
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!reply.avatarUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = com.example.tsuki.ui.components.rememberAvatarImageModel(reply.avatarUrl),
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text(
-                                            text = reply.author.take(1).uppercase(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                                com.example.tsuki.ui.components.ChannelAvatar(
+                                    avatarUrl = reply.avatarUrl,
+                                    channelName = reply.author,
+                                    size = 24.dp,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = reply.author,

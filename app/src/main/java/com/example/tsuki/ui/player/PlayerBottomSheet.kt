@@ -33,10 +33,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -65,6 +68,11 @@ import kotlin.math.roundToInt
 
 private val BottomSheetAnimationSpec: AnimationSpec<Dp> = com.example.tsuki.ui.components.M3MotionTokens.BottomSheetSpring
 private val BottomSheetSoftAnimationSpec: AnimationSpec<Dp> = com.example.tsuki.ui.components.M3MotionTokens.BottomSheetSoftSpring
+
+internal fun resolveSheetOffsetYPx(
+    containerHeightPx: Int,
+    sheetValuePx: Int
+): Int = (containerHeightPx - sheetValuePx).coerceIn(0, containerHeightPx.coerceAtLeast(0))
 
 @Composable
 fun PlayerBottomSheet(
@@ -103,7 +111,13 @@ fun PlayerBottomSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .offset {
-                    val y = (state.expandedBound - state.value).roundToPx().coerceAtLeast(0)
+                    val containerHeightPx = constraints.maxHeight
+                    val effectiveDp = if (state.isDragging || state.isAnimating) {
+                        state.value
+                    } else {
+                        state.anchorValue(state.targetAnchor)
+                    }
+                    val y = resolveSheetOffsetYPx(containerHeightPx, effectiveDp.roundToPx())
                     IntOffset(x = 0, y = y)
                 }
                 .then(
@@ -160,11 +174,20 @@ class PlayerSheetState(
     private val coroutineScope: CoroutineScope,
     private val animatable: Animatable<Dp, AnimationVector1D>,
     private val onAnchorChanged: (Int) -> Unit,
-    val collapsedBound: Dp,
-    val dismissedBound: Dp,
-    val expandedBound: Dp,
+    initialCollapsedBound: Dp,
+    initialDismissedBound: Dp,
+    initialExpandedBound: Dp,
     initialAnchor: Int = COLLAPSED_ANCHOR,
 ) : DraggableState by draggableState {
+    var collapsedBound by mutableStateOf(initialCollapsedBound)
+        private set
+    var dismissedBound by mutableStateOf(initialDismissedBound)
+        private set
+    var expandedBound by mutableStateOf(initialExpandedBound)
+        private set
+    var isDragging by mutableStateOf(false)
+        internal set
+    val isAnimating: Boolean get() = animatable.isRunning
     val value by animatable.asState()
     var targetAnchor by mutableIntStateOf(initialAnchor)
         private set
@@ -174,8 +197,30 @@ class PlayerSheetState(
     val isExpandedOrExpanding: Boolean get() = targetAnchor == EXPANDED_ANCHOR
     val progress by derivedStateOf {
         val total = expandedBound - collapsedBound
-        if (total.value <= 0f) 0f
-        else (1f - (expandedBound - animatable.value) / total).coerceIn(0f, 1f)
+        if (total.value <= 1f) {
+            if (targetAnchor == EXPANDED_ANCHOR) 1f else 0f
+        } else {
+            (1f - (expandedBound - animatable.value) / total).coerceIn(0f, 1f)
+        }
+    }
+    fun anchorValue(anchor: Int): Dp = when (anchor) {
+        EXPANDED_ANCHOR -> expandedBound
+        COLLAPSED_ANCHOR -> collapsedBound.coerceAtMost(expandedBound)
+        DISMISSED_ANCHOR -> dismissedBound.coerceAtMost(expandedBound)
+        else -> collapsedBound.coerceAtMost(expandedBound)
+    }
+    internal fun updateBoundsSync(dismissed: Dp, collapsed: Dp, expanded: Dp) {
+        val clampedCollapsed = collapsed.coerceAtMost(expanded)
+        val clampedDismissed = dismissed.coerceAtMost(expanded)
+        dismissedBound = clampedDismissed
+        collapsedBound = clampedCollapsed
+        expandedBound = expanded
+        animatable.updateBounds(clampedDismissed, expanded)
+    }
+    internal suspend fun snapToActiveAnchor() {
+        if (!isDragging) {
+            animatable.snapTo(anchorValue(targetAnchor))
+        }
     }
     private fun updateAnchor(anchor: Int) {
         targetAnchor = anchor
@@ -268,18 +313,18 @@ fun rememberPlayerSheetState(
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
     var previousAnchor by rememberSaveable { mutableIntStateOf(initialAnchor) }
-    val animatable = remember { Animatable(0.dp, Dp.VectorConverter) }
-    return remember(dismissedBound, expandedBound, collapsedBound, coroutineScope) {
+    val clampedCollapsed = collapsedBound.coerceAtMost(expandedBound)
+    val clampedDismissed = dismissedBound.coerceAtMost(expandedBound)
+    val animatable = remember {
         val initialValue = when (previousAnchor) {
             EXPANDED_ANCHOR -> expandedBound
-            COLLAPSED_ANCHOR -> collapsedBound
-            DISMISSED_ANCHOR -> dismissedBound
-            else -> collapsedBound
+            COLLAPSED_ANCHOR -> clampedCollapsed
+            DISMISSED_ANCHOR -> clampedDismissed
+            else -> clampedCollapsed
         }
-        animatable.updateBounds(dismissedBound.coerceAtMost(expandedBound), expandedBound)
-        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            animatable.snapTo(initialValue)
-        }
+        Animatable(initialValue, Dp.VectorConverter)
+    }
+    val sheetState = remember(coroutineScope) {
         PlayerSheetState(
             draggableState = DraggableState { delta ->
                 coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -289,12 +334,19 @@ fun rememberPlayerSheetState(
             onAnchorChanged = { previousAnchor = it },
             coroutineScope = coroutineScope,
             animatable = animatable,
-            collapsedBound = collapsedBound,
-            dismissedBound = dismissedBound,
-            expandedBound = expandedBound,
+            initialCollapsedBound = clampedCollapsed,
+            initialDismissedBound = clampedDismissed,
+            initialExpandedBound = expandedBound,
             initialAnchor = previousAnchor
         )
     }
+    SideEffect {
+        sheetState.updateBoundsSync(dismissedBound, collapsedBound, expandedBound)
+    }
+    LaunchedEffect(sheetState, dismissedBound, collapsedBound, expandedBound) {
+        sheetState.snapToActiveAnchor()
+    }
+    return sheetState
 }
 
 @Composable
@@ -304,16 +356,21 @@ fun Modifier.bottomSheetDraggable(
 ): Modifier = this.pointerInput(state) {
     val velocityTracker = VelocityTracker()
     detectVerticalDragGestures(
+        onDragStart = {
+            state.isDragging = true
+        },
         onVerticalDrag = { change, dragAmount ->
             velocityTracker.addPointerInputChange(change)
             state.dispatchRawDelta(dragAmount)
         },
         onDragCancel = {
+            state.isDragging = false
             val velocity = -velocityTracker.calculateVelocity().y
             velocityTracker.resetTracking()
             state.performFling(velocity, onDismiss)
         },
         onDragEnd = {
+            state.isDragging = false
             val velocity = -velocityTracker.calculateVelocity().y
             velocityTracker.resetTracking()
             state.performFling(velocity, onDismiss)

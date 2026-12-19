@@ -128,7 +128,7 @@ class WatchHistoryDbHelper(context: Context) : SQLiteOpenHelper(context, DATABAS
 class WatchHistoryManager private constructor(context: Context) {
 
     private val appContext = context.applicationContext
-    private val dbHelper = WatchHistoryDbHelper(appContext)
+    internal val dbHelper = WatchHistoryDbHelper(appContext)
     private val _historyVersion = MutableStateFlow(System.currentTimeMillis())
     val historyVersion: StateFlow<Long> = _historyVersion.asStateFlow()
     private val snapshotCache = ConcurrentHashMap<StatsPeriod, Pair<Long, StatsSnapshot>>()
@@ -170,6 +170,68 @@ class WatchHistoryManager private constructor(context: Context) {
                 isVideoItem = entry.isVideoItem
             )
         }
+    }
+
+    suspend fun getSustainedAudioTracks(limit: Int = 25): List<MediaTrack> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<MediaTrack>()
+        val windowStart = System.currentTimeMillis() - 30L * 24L * 3600L * 1000L
+        try {
+            val db = dbHelper.readableDatabase
+            val eventsQuery = """
+                SELECT pe.video_id, pe.title, pe.artist, pe.artwork_url, SUM(pe.play_time_ms) as total_time
+                FROM ${WatchHistoryDbHelper.TABLE_PLAY_EVENTS} pe
+                LEFT JOIN ${WatchHistoryDbHelper.TABLE_HISTORY} h ON pe.video_id = h.video_id
+                WHERE pe.timestamp >= ? AND (h.is_video IS NULL OR h.is_video = 0)
+                GROUP BY pe.video_id
+                HAVING total_time >= 120000
+                ORDER BY total_time DESC
+                LIMIT ?
+            """.trimIndent()
+            db.rawQuery(eventsQuery, arrayOf(windowStart.toString(), limit.toString())).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val videoId = cursor.getString(0) ?: continue
+                    list.add(
+                        MediaTrack(
+                            id = videoId,
+                            title = cursor.getString(1) ?: "",
+                            artist = cursor.getString(2) ?: "",
+                            artworkUrl = cursor.getString(3),
+                            isLocal = false,
+                            mediaType = MediaType.STREAM_AUDIO,
+                            videoId = videoId,
+                            isVideoItem = false
+                        )
+                    )
+                }
+            }
+            db.query(
+                WatchHistoryDbHelper.TABLE_HISTORY,
+                arrayOf("video_id", "title", "artist", "artwork_url"),
+                "is_video = 0 AND (play_count >= 2 OR watch_duration >= 120000)",
+                null,
+                null,
+                null,
+                "play_count DESC, watch_duration DESC",
+                limit.toString()
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val videoId = cursor.getString(0) ?: continue
+                    list.add(
+                        MediaTrack(
+                            id = videoId,
+                            title = cursor.getString(1) ?: "",
+                            artist = cursor.getString(2) ?: "",
+                            artworkUrl = cursor.getString(3),
+                            isLocal = false,
+                            mediaType = MediaType.STREAM_AUDIO,
+                            videoId = videoId,
+                            isVideoItem = false
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+        list.distinctBy { it.videoId ?: it.id }.take(limit)
     }
 
     suspend fun getAllHistory(): List<WatchHistoryEntry> = getRecentHistory(Int.MAX_VALUE)

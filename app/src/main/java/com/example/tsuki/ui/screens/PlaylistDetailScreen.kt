@@ -130,6 +130,7 @@ import com.example.tsuki.ui.components.ShimmerTrackListRows
 import com.example.tsuki.ui.components.m3ExpressiveClickable
 import com.example.tsuki.ui.components.playlistCoverFile
 import com.example.tsuki.ui.components.rememberHiResImageModel
+import com.example.tsuki.ui.components.rememberListImageModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -247,6 +248,7 @@ fun PlaylistDetailScreen(
                     }.getOrNull()
                 }
                 if (saved != null) {
+                    com.example.tsuki.ui.components.invalidatePlaylistCoverCache(playlist.id)
                     coverFile = saved
                     android.widget.Toast.makeText(context, context.getString(R.string.pld_cover_updated), android.widget.Toast.LENGTH_SHORT).show()
                 } else {
@@ -415,7 +417,7 @@ fun PlaylistDetailScreen(
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
         }
-        context.startActivity(Intent.createChooser(sendIntent, "Compartir playlist"))
+        runCatching { context.startActivity(Intent.createChooser(sendIntent, "Compartir playlist")) }
     }
 
     fun openInYtm() {
@@ -948,7 +950,7 @@ fun PlaylistDetailScreen(
                                 ) {
                                     if (track.artworkUrl != null) {
                                         AsyncImage(
-                                            model = rememberHiResImageModel(track.artworkUrl),
+                                            model = rememberListImageModel(track.artworkUrl),
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -1201,7 +1203,7 @@ fun PlaylistDetailScreen(
                         ) {
                             if (sheetTrack.artworkUrl != null) {
                                 AsyncImage(
-                                    model = rememberHiResImageModel(sheetTrack.artworkUrl),
+                                    model = rememberListImageModel(sheetTrack.artworkUrl),
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
