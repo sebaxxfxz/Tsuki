@@ -247,8 +247,8 @@ class CrossfadeController(private val context: Context) {
                 val progress = (elapsed.toFloat() / actualFadeMs).coerceIn(0f, 1f)
                 val gains = equalPowerGains(progress)
                 withContext(Dispatchers.Main) {
-                    primary.volume = gains.outgoing
-                    secondaryPlayer.volume = gains.incoming
+                    primary.volume = gains.outgoing.coerceIn(0f, 1f)
+                    secondaryPlayer.volume = gains.incoming.coerceIn(0f, 1f)
                 }
 
                 if (progress >= 1f) break
@@ -483,10 +483,12 @@ class CrossfadeController(private val context: Context) {
                 return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(
-                        arrayOf(
-                            com.example.tsuki.playback.audio.SleepFadeAudioProcessor(),
-                            com.example.tsuki.playback.audio.NormalizationAudioProcessor()
+                    .setAudioProcessorChain(
+                        com.example.tsuki.playback.audio.SafeAudioProcessorChain(
+                            arrayOf(
+                                com.example.tsuki.playback.audio.SleepFadeAudioProcessor(),
+                                com.example.tsuki.playback.audio.NormalizationAudioProcessor()
+                            )
                         )
                     )
                     .build()
@@ -496,7 +498,7 @@ class CrossfadeController(private val context: Context) {
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
+            .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(5000)
             .setSeekForwardIncrementMs(5000)

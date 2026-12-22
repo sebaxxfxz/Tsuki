@@ -41,6 +41,8 @@ class LyricsPreloadManager(context: Context) {
                         durationSeconds = track.durationSeconds,
                         preferredProvider = preferredProvider
                     )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.d("LyricsPreload", "Preload failed for ${track.title}: ${e.message}")
                 }

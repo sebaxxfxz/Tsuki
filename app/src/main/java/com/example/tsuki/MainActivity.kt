@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -140,6 +141,9 @@ class MainActivity : ComponentActivity() {
     internal val isInSystemPipFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
     companion object {
         val pendingWidgetIntent = kotlinx.coroutines.flow.MutableStateFlow<Intent?>(null)
+        internal const val TRENDING_CACHE_TTL_MS = 10L * 60L * 1000L
+        @Volatile internal var cachedTrendingMusic: List<MediaTrack> = emptyList()
+        @Volatile internal var cachedTrendingAtMs: Long = 0L
     }
 
     private val appearancePreferences by lazy { AppearancePreferences(this) }
@@ -560,7 +564,17 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 return@launch
             }
             try {
-                val fetched = youtubeExtractor.getHomeMusic()
+                val now = System.currentTimeMillis()
+                val fetched = if (MainActivity.cachedTrendingMusic.isNotEmpty() && (now - MainActivity.cachedTrendingAtMs) < MainActivity.TRENDING_CACHE_TTL_MS) {
+                    MainActivity.cachedTrendingMusic
+                } else {
+                    youtubeExtractor.getHomeMusic().also {
+                        if (it.isNotEmpty()) {
+                            MainActivity.cachedTrendingMusic = it
+                            MainActivity.cachedTrendingAtMs = System.currentTimeMillis()
+                        }
+                    }
+                }
                 withContext(Dispatchers.Main) {
                     trendingMusic = fetched
                     isLoadingMusic = false
@@ -1086,7 +1100,9 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                     progressProvider = miniProgressProvider,
                                     liveColors = miniLiveColors,
                                     silkArtworkState = miniSilkState,
-                                    modifier = Modifier.fillMaxWidth(playerCustom.miniPlayerStyle.widthFraction())
+                                    modifier = Modifier
+                                        .fillMaxWidth(playerCustom.miniPlayerStyle.widthFraction())
+                                        .widthIn(max = 560.dp)
                                 )
                             }
                         }

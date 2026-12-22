@@ -1512,7 +1512,34 @@ private fun InlineLyricsStageV9(
                 modifier = Modifier.size(36.dp)
             )
         } else {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Surface(
+                        shape = chipChrome.wideShape,
+                        color = chipChrome.container,
+                        border = chipChrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
+                        modifier = Modifier
+                            .clip(chipChrome.wideShape)
+                            .clickable {
+                                val providers = playerController.availableLyricsProviders
+                                val idx = providers.indexOf(playerState.lyricsProvider)
+                                playerController.setPreferredLyricsProvider(providers[(idx + 1) % providers.size])
+                            }
+                    ) {
+                        Text(
+                            text = stringResource(R.string.player_lyrics_from, playerState.lyricsProvider),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = chipChrome.content,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 SyncedLyricsView(
                     lyrics = lyrics,
                     currentPositionMs = currentPosition,
@@ -1524,29 +1551,10 @@ private fun InlineLyricsStageV9(
                     videoId = track.id,
                     inlineMode = inlineMode,
                     verticalFade = true,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Surface(
-                    shape = chipChrome.wideShape,
-                    color = chipChrome.container,
-                    border = chipChrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(top = 6.dp, start = 4.dp)
-                        .clip(chipChrome.wideShape)
-                        .clickable {
-                            val providers = playerController.availableLyricsProviders
-                            val idx = providers.indexOf(playerState.lyricsProvider)
-                            playerController.setPreferredLyricsProvider(providers[(idx + 1) % providers.size])
-                        }
-                ) {
-                    Text(
-                        text = stringResource(R.string.player_lyrics_from, playerState.lyricsProvider),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = chipChrome.content,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
             }
         }
     }

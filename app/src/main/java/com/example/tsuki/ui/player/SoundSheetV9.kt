@@ -153,6 +153,7 @@ internal fun V9SoundSheetV9(
         playerController.setPlaybackSpeed(1f)
         playerController.setPlaybackPitch(0)
         playerController.setLoudnessNormalizerLevel(0)
+        playerController.setCrossfadeEnabled(false)
         playerController.setSkipSilenceEnabled(false)
     }
 
@@ -448,7 +449,10 @@ internal fun V9SoundSheetV9(
                                 val streams = ui.availableAudioStreams
                                 if (streams.isNotEmpty()) {
                                     val codecs = streams.mapNotNull { it.codec?.takeIf { c -> c.isNotBlank() } }.distinct()
-                                    val bitrates = streams.map { it.bitrate }.distinct().sortedDescending()
+                                    val bitrates = streams
+                                        .map { it.bitrate }
+                                        .sortedDescending()
+                                        .distinctBy { if (it >= 1000) it / 1000 else it }
                                     Text(
                                         text = stringResource(R.string.sound_stream),
                                         style = MaterialTheme.typography.labelMedium,

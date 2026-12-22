@@ -1276,7 +1276,7 @@ private fun SettingsCategoryCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 148.dp)
+            .height(172.dp)
             .semantics { role = Role.Button }
             .m3PressBounce(targetScale = 0.97f, onClick = onClick)
     ) {

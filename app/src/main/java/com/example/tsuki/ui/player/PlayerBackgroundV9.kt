@@ -148,20 +148,30 @@ fun PlayerBackgroundV9(
         }.getOrDefault(true)
     }
 
+    val powerSaveMode = remember(context) {
+        runCatching {
+            val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isPowerSaveMode == true
+        }.getOrDefault(false)
+    }
+
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var phase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(lifecycleOwner, isPlaying, effectiveStyle, motionEnabled, systemMotionEnabled) {
-        if (!isPlaying || !motionEnabled || !systemMotionEnabled || (effectiveStyle != PlayerBackgroundStyle.MESH && effectiveStyle != PlayerBackgroundStyle.BLUR)) {
+    LaunchedEffect(lifecycleOwner, isPlaying, effectiveStyle, motionEnabled, systemMotionEnabled, powerSaveMode) {
+        if (!isPlaying || !motionEnabled || !systemMotionEnabled || powerSaveMode || (effectiveStyle != PlayerBackgroundStyle.MESH && effectiveStyle != PlayerBackgroundStyle.BLUR)) {
             return@LaunchedEffect
         }
         lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             var lastNanos = 0L
             while (true) {
+                kotlinx.coroutines.delay(66L)
                 withFrameNanos { frameNanos ->
-                    if (lastNanos != 0L) {
+                    if (lastNanos == 0L) {
+                        lastNanos = frameNanos
+                    } else {
                         phase = advanceBackdropPhase(phase, frameNanos - lastNanos, true)
+                        lastNanos = frameNanos
                     }
-                    lastNanos = frameNanos
                 }
             }
         }
@@ -306,89 +316,58 @@ private fun BlurredArtworkBackdrop(
                     com.example.tsuki.ui.components.optimizeListThumbnail(artworkUrl) ?: artworkUrl
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val request = remember(bgUrl, context) {
-                    ImageRequest.Builder(context)
+            var blurredBitmap by remember(bgUrl) { mutableStateOf(legacyBlurCache.get(bgUrl)) }
+            LaunchedEffect(bgUrl) {
+                val cached = legacyBlurCache.get(bgUrl)
+                if (cached != null) {
+                    blurredBitmap = cached
+                    return@LaunchedEffect
+                }
+                val computed = withContext(Dispatchers.Default) {
+                    val loader = SingletonImageLoader.get(context)
+                    val request = ImageRequest.Builder(context)
                         .data(bgUrl)
                         .diskCacheKey(bgUrl)
-                        .size(160, 160)
-                        .crossfade(500)
+                        .size(64, 64)
+                        .allowHardware(false)
                         .build()
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val t = phaseProvider()
-                            scaleX = 1.38f + 0.04f * sin(t)
-                            scaleY = 1.38f + 0.04f * cos(t)
-                            translationX = size.width * 0.03f * sin(t * 0.9f)
-                            translationY = size.height * 0.025f * cos(t * 0.8f)
+                    val result = withContext(Dispatchers.IO) { loader.execute(request) }
+                    if (result is SuccessResult) {
+                        val raw = when (val img = result.image) {
+                            is BitmapImage -> img.bitmap
+                            is coil3.DrawableImage -> (img.drawable as? BitmapDrawable)?.bitmap
+                                ?: runCatching { img.drawable.toBitmap() }.getOrNull()
+                            else -> null
                         }
-                ) {
-                    AsyncImage(
-                        model = request,
+                        raw?.let { fastBoxBlur(it, radius = 5)?.asImageBitmap() }
+                    } else null
+                }
+                if (computed != null) {
+                    legacyBlurCache.put(bgUrl, computed)
+                    blurredBitmap = computed
+                }
+            }
+
+            Crossfade(
+                targetState = blurredBitmap,
+                animationSpec = tween(500),
+                label = "artworkBlurCrossfade"
+            ) { bmp ->
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .blur(56.dp, BlurredEdgeTreatment.Rectangle)
-                    )
-                }
-            } else {
-                var blurredBitmap by remember(bgUrl) { mutableStateOf(legacyBlurCache.get(bgUrl)) }
-                LaunchedEffect(bgUrl) {
-                    val cached = legacyBlurCache.get(bgUrl)
-                    if (cached != null) {
-                        blurredBitmap = cached
-                        return@LaunchedEffect
-                    }
-                    val computed = withContext(Dispatchers.Default) {
-                        val loader = SingletonImageLoader.get(context)
-                        val request = ImageRequest.Builder(context)
-                            .data(bgUrl)
-                            .diskCacheKey(bgUrl)
-                            .size(48, 48)
-                            .allowHardware(false)
-                            .build()
-                        val result = withContext(Dispatchers.IO) { loader.execute(request) }
-                        if (result is SuccessResult) {
-                            val raw = when (val img = result.image) {
-                                is BitmapImage -> img.bitmap
-                                is coil3.DrawableImage -> (img.drawable as? BitmapDrawable)?.bitmap
-                                    ?: runCatching { img.drawable.toBitmap() }.getOrNull()
-                                else -> null
+                            .graphicsLayer {
+                                val t = phaseProvider()
+                                scaleX = 1.35f + 0.04f * sin(t)
+                                scaleY = 1.35f + 0.04f * cos(t)
+                                translationX = size.width * 0.03f * sin(t * 0.9f)
+                                translationY = size.height * 0.025f * cos(t * 0.8f)
                             }
-                            raw?.let { fastBoxBlur(it, radius = 4)?.asImageBitmap() }
-                        } else null
-                    }
-                    if (computed != null) {
-                        legacyBlurCache.put(bgUrl, computed)
-                        blurredBitmap = computed
-                    }
-                }
-
-                Crossfade(
-                    targetState = blurredBitmap,
-                    animationSpec = tween(500),
-                    label = "legacyBlurCrossfade"
-                ) { bmp ->
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val t = phaseProvider()
-                                    scaleX = 1.35f + 0.04f * sin(t)
-                                    scaleY = 1.35f + 0.04f * cos(t)
-                                    translationX = size.width * 0.03f * sin(t * 0.9f)
-                                    translationY = size.height * 0.025f * cos(t * 0.8f)
-                                }
-                        )
-                    }
+                    )
                 }
             }
         }

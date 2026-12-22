@@ -159,4 +159,100 @@ class BackgroundTransitionPolicyTest {
         assertFalse(BackgroundTransitionPolicy.shouldAbortCrossfadeNotifyEnded(callerHandlesAdvance = true))
         assertTrue(BackgroundTransitionPolicy.shouldAbortCrossfadeNotifyEnded(callerHandlesAdvance = false))
     }
+
+    @Test
+    fun shouldStopServiceOnTaskRemoved_keepsAliveWhenPlayingBufferingOrTransitioning() {
+        assertFalse(
+            BackgroundTransitionPolicy.shouldStopServiceOnTaskRemoved(
+                isPlaying = true,
+                playWhenReady = true,
+                playbackState = Player.STATE_READY,
+                isTransitioningTrack = false
+            )
+        )
+        assertFalse(
+            BackgroundTransitionPolicy.shouldStopServiceOnTaskRemoved(
+                isPlaying = false,
+                playWhenReady = true,
+                playbackState = Player.STATE_BUFFERING,
+                isTransitioningTrack = false
+            )
+        )
+        assertFalse(
+            BackgroundTransitionPolicy.shouldStopServiceOnTaskRemoved(
+                isPlaying = false,
+                playWhenReady = false,
+                playbackState = Player.STATE_ENDED,
+                isTransitioningTrack = true
+            )
+        )
+        assertTrue(
+            BackgroundTransitionPolicy.shouldStopServiceOnTaskRemoved(
+                isPlaying = false,
+                playWhenReady = false,
+                playbackState = Player.STATE_READY,
+                isTransitioningTrack = false
+            )
+        )
+        assertTrue(
+            BackgroundTransitionPolicy.shouldStopServiceOnTaskRemoved(
+                isPlaying = false,
+                playWhenReady = false,
+                playbackState = Player.STATE_IDLE,
+                isTransitioningTrack = false
+            )
+        )
+        assertTrue(
+            BackgroundTransitionPolicy.shouldStopServiceOnTaskRemoved(
+                isPlaying = false,
+                playWhenReady = true,
+                playbackState = Player.STATE_ENDED,
+                isTransitioningTrack = false
+            )
+        )
+    }
+
+    @Test
+    fun shouldAutoSkipAfterFinalFailure_blocksSkipInBackgroundOrNetworkOrVideo() {
+        assertTrue(
+            BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
+                isVideoMode = false,
+                isInForeground = true,
+                isNetworkError = false,
+                isOnline = true
+            )
+        )
+        assertFalse(
+            BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
+                isVideoMode = false,
+                isInForeground = false,
+                isNetworkError = false,
+                isOnline = true
+            )
+        )
+        assertFalse(
+            BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
+                isVideoMode = false,
+                isInForeground = true,
+                isNetworkError = true,
+                isOnline = true
+            )
+        )
+        assertFalse(
+            BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
+                isVideoMode = false,
+                isInForeground = true,
+                isNetworkError = false,
+                isOnline = false
+            )
+        )
+        assertFalse(
+            BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
+                isVideoMode = true,
+                isInForeground = true,
+                isNetworkError = false,
+                isOnline = true
+            )
+        )
+    }
 }

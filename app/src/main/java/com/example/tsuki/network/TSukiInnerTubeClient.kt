@@ -85,6 +85,25 @@ private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140
 
 private val AUTO_LIST_IDS = setOf("SE", "LM")
 
+internal fun formatSubtitleRuns(texts: Iterable<String?>): String =
+    texts.asSequence()
+        .mapNotNull { it?.trim() }
+        .filter { it.isNotEmpty() && it != "•" && it != "·" }
+        .joinToString(" • ")
+
+internal fun cleanCachedSubtitle(raw: String): String =
+    formatSubtitleRuns(raw.split("•"))
+
+private fun JsonArray.joinCleanSubtitleRuns(): String =
+    formatSubtitleRuns(map { it.jsonObject["text"]?.jsonPrimitive?.content })
+
+private object PlaylistFetchCache {
+    const val LM_TTL_MS = 20_000L
+    @Volatile var lmKey: String = ""
+    @Volatile var lmSavedAtMs: Long = 0L
+    @Volatile var lmTracks: List<MediaTrack> = emptyList()
+}
+
 object TSukiContentLocale {
     @Volatile var languageTag: String? = null
     @Volatile var countryCode: String? = null
@@ -3385,7 +3404,7 @@ class TSukiInnerTubeClient private constructor() {
                         val id = rawId.removePrefix("VL")
                         if (id in AUTO_LIST_IDS) return@let
                         val title = r["title"]?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content ?: return@let
-                        val subtitle = r["subtitle"]?.jsonObject?.get("runs")?.jsonArray?.joinToString(" • ") { it.jsonObject["text"]?.jsonPrimitive?.content ?: "" } ?: ""
+                        val subtitle = r["subtitle"]?.jsonObject?.get("runs")?.jsonArray?.joinCleanSubtitleRuns() ?: ""
                         val thumb = extractTwoRowThumbnail(r)
                         out.add(TSukiPlaylist(id, title, subtitle, thumb))
                     }
@@ -3440,7 +3459,7 @@ class TSukiInnerTubeClient private constructor() {
                 val title = renderer["title"]?.jsonObject?.get("runs")?.jsonArray
                     ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content ?: continue
                 val subtitle = renderer["subtitle"]?.jsonObject?.get("runs")?.jsonArray
-                    ?.joinToString(" • ") { it.jsonObject["text"]?.jsonPrimitive?.content ?: "" } ?: ""
+                    ?.joinCleanSubtitleRuns() ?: ""
                 val thumb = extractTwoRowThumbnail(renderer)
                 playlists.add(TSukiPlaylist(id, title, subtitle, thumb))
             }
@@ -3459,7 +3478,7 @@ class TSukiInnerTubeClient private constructor() {
                 val subtitle = renderer["flexColumns"]?.jsonArray?.getOrNull(1)
                     ?.jsonObject?.get("musicResponsiveListItemFlexColumnRenderer")?.jsonObject
                     ?.get("text")?.jsonObject?.get("runs")?.jsonArray
-                    ?.joinToString(" • ") { it.jsonObject["text"]?.jsonPrimitive?.content ?: "" } ?: ""
+                    ?.joinCleanSubtitleRuns() ?: ""
                 val thumb = renderer["thumbnail"]?.jsonObject?.get("musicThumbnailRenderer")?.jsonObject
                     ?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
                     ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
@@ -3508,6 +3527,14 @@ class TSukiInnerTubeClient private constructor() {
         maxTracks: Int = Int.MAX_VALUE
     ): List<MediaTrack> = withContext(Dispatchers.IO) {
         if (playlistId.isBlank()) return@withContext emptyList()
+        val cacheKey = if (playlistId == "LM") "$cookie|${dataSyncId.orEmpty()}|$maxTracks" else ""
+        if (playlistId == "LM") {
+            val now = System.currentTimeMillis()
+            val cached = PlaylistFetchCache.lmTracks
+            if (cached.isNotEmpty() && PlaylistFetchCache.lmKey == cacheKey && (now - PlaylistFetchCache.lmSavedAtMs) < PlaylistFetchCache.LM_TTL_MS) {
+                return@withContext cached
+            }
+        }
         val browseId = if (playlistId.startsWith("VL") || playlistId.startsWith("RD")) playlistId else "VL$playlistId"
         try {
             val allTracks = mutableListOf<MediaTrack>()
@@ -3533,6 +3560,11 @@ class TSukiInnerTubeClient private constructor() {
                 }
             }
             Log.d(TAG, "fetchPlaylistTracks id=$playlistId result=${allTracks.size} pages=${pages + 1}")
+            if (playlistId == "LM" && allTracks.isNotEmpty()) {
+                PlaylistFetchCache.lmKey = cacheKey
+                PlaylistFetchCache.lmSavedAtMs = System.currentTimeMillis()
+                PlaylistFetchCache.lmTracks = allTracks
+            }
             allTracks
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

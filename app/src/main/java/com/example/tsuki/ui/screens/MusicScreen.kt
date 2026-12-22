@@ -434,6 +434,9 @@ fun MusicScreen(
 
     var showAccountDialog by remember { mutableStateOf(false) }
     val musicSearchViewModel: com.example.tsuki.ui.viewmodels.MusicSearchViewModel = viewModel()
+    val playlistsRowState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver
+    ) { androidx.compose.foundation.lazy.LazyListState() }
     val searchState by musicSearchViewModel.uiState.collectAsStateWithLifecycle()
     var selectedArtistId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var selectedArtistChannelId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
@@ -650,7 +653,11 @@ fun MusicScreen(
             System.currentTimeMillis() - cached.savedAt < 24L * 60L * 60_000L
         ) {
             if (personalizedSections.isEmpty() && cached.sections.isNotEmpty()) personalizedSections = cached.sections
-            if (userPlaylists.isEmpty() && cached.playlists.isNotEmpty()) userPlaylists = cached.playlists
+            if (userPlaylists.isEmpty() && cached.playlists.isNotEmpty()) {
+                userPlaylists = cached.playlists.map {
+                    it.copy(subtitle = com.example.tsuki.network.cleanCachedSubtitle(it.subtitle))
+                }
+            }
             if (cloudHistoryTracks.isEmpty() && cached.history.isNotEmpty()) {
                 cloudHistoryTracks = cached.history
                 MusicHomeMemory.history = cached.history
@@ -667,8 +674,15 @@ fun MusicScreen(
             }
             val discoveryAge = System.currentTimeMillis() - (if (cached.discoverySavedAt > 0L) cached.discoverySavedAt else cached.savedAt)
             if (communityPlaylists.isEmpty() && cached.communityPlaylists.isNotEmpty()) {
-                communityPlaylists = cached.communityPlaylists
-                MusicHomeMemory.communityPlaylists = cached.communityPlaylists
+                val cleanedCommunity = cached.communityPlaylists.map { entry ->
+                    entry.copy(
+                        playlist = entry.playlist.copy(
+                            subtitle = com.example.tsuki.network.cleanCachedSubtitle(entry.playlist.subtitle)
+                        )
+                    )
+                }
+                communityPlaylists = cleanedCommunity
+                MusicHomeMemory.communityPlaylists = cleanedCommunity
             }
             if (featuredArtists.isEmpty() && cached.featuredArtists.isNotEmpty()) {
                 featuredArtists = cached.featuredArtists
@@ -838,8 +852,16 @@ fun MusicScreen(
                     communityPlaylists = foundPlaylists.map { CommunityPlaylistEntry(playlist = it) }
                 }
                 val cookieVal = cookie.orEmpty()
-                val firstBatch = foundPlaylists.take(4)
-                val secondBatch = foundPlaylists.drop(4)
+                val enrichablePlaylists = foundPlaylists.filterNot {
+                    it.id.startsWith("RDCLAK") || it.id.startsWith("RDTMAK")
+                }
+                if (com.example.tsuki.network.AudioQualityPolicy.isActive()) {
+                    val liteEntries = foundPlaylists.map { CommunityPlaylistEntry(playlist = it, previewTracks = emptyList()) }
+                    communityPlaylists = liteEntries
+                    MusicHomeMemory.communityPlaylists = liteEntries
+                } else {
+                val firstBatch = enrichablePlaylists.take(4)
+                val secondBatch = enrichablePlaylists.drop(4)
 
                 val firstEnriched = withContext(Dispatchers.IO) {
                     coroutineScope {
@@ -888,6 +910,7 @@ fun MusicScreen(
                 val finalEntries = if (withTracks.isNotEmpty()) withTracks else allEnriched
                 communityPlaylists = finalEntries
                 MusicHomeMemory.communityPlaylists = finalEntries
+                }
             }
         }
 
@@ -1927,6 +1950,7 @@ fun MusicScreen(
                             onClick = { showAccountDialog = true }
                         )
                         LazyRow(
+                            state = playlistsRowState,
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {

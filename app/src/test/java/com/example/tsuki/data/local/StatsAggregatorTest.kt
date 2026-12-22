@@ -235,4 +235,23 @@ class StatsAggregatorTest {
         assertEquals(4, merged.topSongs.first().plays)
         assertEquals(650_000L, merged.topSongs.first().timeListenedMs)
     }
+
+    @Test
+    fun `uniqueSongs and uniqueArtists exclude sub-threshold zero-play entries so totals stay consistent`() {
+        val base = utcMs(2026, Calendar.MARCH, 15, 14, 0)
+        val events = listOf(
+            RawPlayEvent("v1", "Played A", "Artist A", "Alb A", null, base, 60_000L, "s1"),
+            RawPlayEvent("v2", "Played B", "Artist B", "Alb B", null, base + 120_000L, 60_000L, "s2"),
+            RawPlayEvent("v3", "Skip C", "Artist C", "Alb C", null, base + 240_000L, 5_000L, "s3"),
+            RawPlayEvent("v4", "Skip D", "Artist D", "Alb D", null, base + 360_000L, 3_000L, "s4"),
+            RawPlayEvent("v5", "Skip E", "Artist E", "Alb E", null, base + 480_000L, 4_000L, "s5")
+        )
+
+        val agg = StatsAggregator.aggregateEvents(events, timeZone = utc)
+
+        assertEquals(2, agg.totals.totalPlays)
+        assertEquals(2, agg.totals.uniqueSongs)
+        assertEquals(2, agg.totals.uniqueArtists)
+        assertTrue(agg.totals.uniqueSongs <= agg.totals.totalPlays)
+    }
 }

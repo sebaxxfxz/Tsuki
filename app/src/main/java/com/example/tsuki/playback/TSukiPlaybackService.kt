@@ -158,7 +158,6 @@ class TSukiPlaybackService : MediaLibraryService() {
     @Volatile private var isTransitioningTrack: Boolean = false
     private val transitionLock = Any()
     private var transitionWakeLock: android.os.PowerManager.WakeLock? = null
-    private var transitionWifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private val transitionTimeoutRunnable = Runnable { endTrackTransition() }
 
     fun applyAudioOutputPreference(preference: AudioOutputPreference?, persist: Boolean): Boolean {
@@ -195,7 +194,7 @@ class TSukiPlaybackService : MediaLibraryService() {
     }
 
     fun beginTrackTransition(timeoutMs: Long = BackgroundTransitionPolicy.TRANSITION_WAKELOCK_TIMEOUT_MS) {
-        val clampedTimeout = timeoutMs.coerceIn(5_000L, 45_000L)
+        val clampedTimeout = timeoutMs.coerceIn(5_000L, 25_000L)
         isTransitioningTrack = true
         serviceMainHandler.removeCallbacks(transitionTimeoutRunnable)
         serviceMainHandler.postDelayed(transitionTimeoutRunnable, clampedTimeout)
@@ -213,26 +212,6 @@ class TSukiPlaybackService : MediaLibraryService() {
                     wl.acquire(clampedTimeout)
                 }
             }
-            runCatching {
-                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-                if (wm != null) {
-                    val wifiLock = transitionWifiLock ?: wm.createWifiLock(
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                            android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                        } else {
-                            @Suppress("DEPRECATION")
-                            android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                        },
-                        "tsuki:track_transition_wifi"
-                    ).apply {
-                        setReferenceCounted(false)
-                        transitionWifiLock = this
-                    }
-                    if (!wifiLock.isHeld) {
-                        wifiLock.acquire()
-                    }
-                }
-            }
         }
         serviceMainHandler.post { repromoteForeground() }
     }
@@ -245,12 +224,6 @@ class TSukiPlaybackService : MediaLibraryService() {
                 val wl = transitionWakeLock
                 if (wl != null && wl.isHeld) {
                     wl.release()
-                }
-            }
-            runCatching {
-                val wifiLock = transitionWifiLock
-                if (wifiLock != null && wifiLock.isHeld) {
-                    wifiLock.release()
                 }
             }
         }
@@ -316,7 +289,7 @@ class TSukiPlaybackService : MediaLibraryService() {
         }
         val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
             .setAudioOffloadMode(mode)
-            .setIsGaplessSupportRequired(true)
+            .setIsGaplessSupportRequired(false)
             .setIsSpeedChangeSupportRequired(false)
             .build()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -349,8 +322,8 @@ class TSukiPlaybackService : MediaLibraryService() {
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
             .setBufferDurationsMs(
-                15_000,
-                30_000,
+                60_000,
+                120_000,
                 1_500,
                 3_000
             )
@@ -368,10 +341,12 @@ class TSukiPlaybackService : MediaLibraryService() {
                 return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(
-                        arrayOf(
-                            com.example.tsuki.playback.audio.SleepFadeAudioProcessor(),
-                            com.example.tsuki.playback.audio.NormalizationAudioProcessor()
+                    .setAudioProcessorChain(
+                        com.example.tsuki.playback.audio.SafeAudioProcessorChain(
+                            arrayOf(
+                                com.example.tsuki.playback.audio.SleepFadeAudioProcessor(),
+                                com.example.tsuki.playback.audio.NormalizationAudioProcessor()
+                            )
                         )
                     )
                     .build()
@@ -382,7 +357,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             .setMediaSourceFactory(mergedMediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(5000)
             .setSeekForwardIncrementMs(5000)
@@ -735,25 +710,30 @@ class TSukiPlaybackService : MediaLibraryService() {
                 }
         }
         serviceScope?.launch {
-            combine(
-                eqPrefs.eqEnabled,
-                eqPrefs.loudnessNormalizerLevel,
-                eqPrefs.skipSilenceEnabled,
-                eqPrefs.crossfadeEnabled,
+            val playbackParamsFlow = combine(
                 controller.uiState.map {
                     Triple(
                         it.isVideoMode,
                         it.playbackSpeed,
                         it.playbackPitchSemitones
                     )
-                }.distinctUntilChanged()
-            ) { eqOn, normLevel, skipSilence, crossfadeOn, (isVideo, speed, pitch) ->
+                }.distinctUntilChanged(),
+                controller.sleepTimerState.map { it.endsAtMillis != null }.distinctUntilChanged()
+            ) { params, sleepActive -> params to sleepActive }
+            combine(
+                eqPrefs.eqEnabled,
+                eqPrefs.loudnessNormalizerLevel,
+                eqPrefs.skipSilenceEnabled,
+                eqPrefs.crossfadeEnabled,
+                playbackParamsFlow
+            ) { eqOn, normLevel, skipSilence, crossfadeOn, (params, sleepActive) ->
+                val (isVideo, speed, pitch) = params
                 AudioOffloadPolicy.shouldEnableOffload(
                     eqEnabled = eqOn,
                     normalizerLevel = normLevel,
                     skipSilenceEnabled = skipSilence,
                     crossfadeEnabled = crossfadeOn,
-                    sleepFadeActive = false,
+                    sleepFadeActive = sleepActive,
                     playbackSpeed = speed,
                     playbackPitchSemitones = pitch,
                     isVideoMode = isVideo
@@ -775,7 +755,28 @@ class TSukiPlaybackService : MediaLibraryService() {
         return START_STICKY
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            PlayerController.peekInstance()?.persistCurrentQueueSnapshot()
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val shouldStop = if (::player.isInitialized) {
+            BackgroundTransitionPolicy.shouldStopServiceOnTaskRemoved(
+                isPlaying = player.isPlaying,
+                playWhenReady = player.playWhenReady,
+                playbackState = player.playbackState,
+                isTransitioningTrack = isTransitioningTrack
+            )
+        } else {
+            true
+        }
+        if (!shouldStop) {
+            repromoteForeground()
+            return
+        }
         endTrackTransition()
         if (::player.isInitialized) {
             player.pause()

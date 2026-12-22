@@ -248,9 +248,9 @@ fun M3WavySlider(
     val wavePath = remember { androidx.compose.ui.graphics.Path() }
 
     val isWaveActive = (isPlaying || isBuffering) && waveAmplitude > 0.dp
-    val phase: Float = if (isWaveActive) {
+    val phaseState: androidx.compose.runtime.State<Float>? = if (isWaveActive) {
         val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "M3WaveAnimation")
-        val animPhase by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = (2 * Math.PI).toFloat(),
             animationSpec = androidx.compose.animation.core.infiniteRepeatable(
@@ -259,8 +259,7 @@ fun M3WavySlider(
             ),
             label = "M3WavePhase"
         )
-        animPhase
-    } else 0f
+    } else null
 
     val targetAmp = when {
         isBuffering && !isPlaying -> with(density) { (waveAmplitude * 0.4f).toPx() }
@@ -352,6 +351,7 @@ fun M3WavySlider(
             }
 
             if (progressX > 0f) {
+                val phase = phaseState?.value ?: 0f
                 wavePath.reset()
                 val stepPx = 4f
                 var x = 0f

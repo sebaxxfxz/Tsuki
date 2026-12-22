@@ -412,7 +412,7 @@ fun LibraryScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         LibrarySectionTile(
-                            title = stringResource(R.string.chan_playlists),
+                            title = stringResource(R.string.lib_local_playlists),
                             subtitle = playlistSummaries.size.toString(),
                             icon = Icons.AutoMirrored.Rounded.QueueMusic,
                             accentContainer = MaterialTheme.colorScheme.primaryContainer,

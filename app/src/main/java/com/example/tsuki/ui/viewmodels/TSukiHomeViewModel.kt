@@ -44,6 +44,8 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
     private val historyManager     = WatchHistoryManager.getInstance(application)
     private val downloadEngine     = com.example.tsuki.playback.DownloadEngine.getInstance(application)
     private val authManager        = com.example.tsuki.auth.YouTubeAuthManager.getInstance(application)
+    private val homePreferences    = com.example.tsuki.data.local.HomePreferences(application)
+    private var initialFeedLoaded  = false
 
     private val _uiState = MutableStateFlow(TSukiHomeUiState())
     val uiState: StateFlow<TSukiHomeUiState> = _uiState.asStateFlow()
@@ -52,7 +54,15 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
     private var baseForYouContinuation: String? = null
 
     init {
-        loadFeed()
+        viewModelScope.launch {
+            homePreferences.contentMode.collect { mode ->
+                val isMusicOnly = mode == com.example.tsuki.data.local.HomePreferences.CONTENT_MODE_MUSIC_ONLY
+                if (!isMusicOnly && !initialFeedLoaded) {
+                    initialFeedLoaded = true
+                    loadFeed()
+                }
+            }
+        }
         viewModelScope.launch {
             authManager.awaitInitialized()
             var lastAccountKey: String? = authManager.activeAccount.value?.id
@@ -63,7 +73,9 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
                     basePersonalizedSections = emptyList()
                     baseForYouContinuation = null
                     _uiState.value = _uiState.value.copy(selectedChipTitle = null)
-                    refresh()
+                    if (initialFeedLoaded) {
+                        refresh()
+                    }
                 }
             }
         }

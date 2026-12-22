@@ -65,15 +65,16 @@ fun hasPlaybackPositionAdvanced(
 fun smootherstep(progress: Float): Float {
     if (!progress.isFinite() || progress <= 0f) return 0f
     if (progress >= 1f) return 1f
-    return progress * progress * progress * (progress * (progress * 6f - 15f) + 10f)
+    val value = progress * progress * progress * (progress * (progress * 6f - 15f) + 10f)
+    return value.coerceIn(0f, 1f)
 }
 
 fun equalPowerGains(progress: Float): EqualPowerGains {
     val shaped = smootherstep(progress)
     val angle = shaped * 1.5707963267948966
     return EqualPowerGains(
-        outgoing = cos(angle).toFloat(),
-        incoming = sin(angle).toFloat()
+        outgoing = cos(angle).toFloat().coerceIn(0f, 1f),
+        incoming = sin(angle).toFloat().coerceIn(0f, 1f)
     )
 }
 

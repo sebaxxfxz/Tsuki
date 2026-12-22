@@ -341,7 +341,7 @@ class PlayerController private constructor(private val context: Context) {
     private var preExtendedForIndex: Int = -1
     @Volatile private var lastCrossfadeHandoffTrackId: String? = null
     @Volatile private var lastCrossfadeHandoffAtMs: Long = 0L
-    private val MAX_RETRY_PER_SONG = 4
+    private val MAX_RETRY_PER_SONG = 2
     private val RADIO_REFILL_THRESHOLD = 3
     private val RADIO_REFILL_INSERT_COUNT = 4
     private val BASE_RETRY_MS = 2000L
@@ -411,6 +411,7 @@ class PlayerController private constructor(private val context: Context) {
 
     private fun maybePrebufferNextTrack(posMs: Long, durMs: Long) {
         if (dataSaverActive) return
+        if (preAppendedKey != null) return
         if (durMs <= 0L) return
         val remaining = durMs - posMs
         if (remaining !in 1..15_000L) return
@@ -1082,7 +1083,7 @@ class PlayerController private constructor(private val context: Context) {
         Log.d("PlayerController", "Retry $mediaId ${currentRetry+1}/$MAX_RETRY_PER_SONG in ${delayMs}ms")
         pendingRetryJob?.cancel()
         val expectedGen = playGeneration.get()
-        TSukiPlaybackService.instance?.beginTrackTransition(delayMs + 20_000L)
+        TSukiPlaybackService.instance?.beginTrackTransition(delayMs + 10_000L)
         val livePos = mediaController?.currentPosition?.takeIf { it > 2_000L }
         val tickPos = _playbackTick.value.positionMs.takeIf { it > 2_000L }
         val savedPos = lastKnownPositionForMediaId?.takeIf { it.first == mediaId }?.second?.takeIf { it > 2_000L }
@@ -1121,27 +1122,35 @@ class PlayerController private constructor(private val context: Context) {
     private fun handleFinalFailure(mediaId: String) {
         Log.w("PlayerController", "Max retries exhausted for $mediaId")
         retryCountMap.remove(mediaId)
-        if (networkBlockedIds.contains(mediaId) && !connectivityObserver.isCurrentlyOnline()) {
-            networkBlockedIds.remove(mediaId)
-            val livePos = mediaController?.currentPosition?.takeIf { it > 2_000L }
-            val tickPos = _playbackTick.value.positionMs.takeIf { it > 2_000L }
-            val savedPos = lastKnownPositionForMediaId?.takeIf { it.first == mediaId }?.second?.takeIf { it > 2_000L }
-            val pos = livePos ?: tickPos ?: savedPos ?: -1L
-            waitingForNetworkMediaId = mediaId
-            waitingForNetworkPositionMs = pos
-            TSukiPlaybackService.instance?.endTrackTransition()
-            try { mediaController?.pause() } catch (_: Exception) {}
-            _uiState.update { it.copy(isBuffering = false, isPlaying = false, errorMessage = context.getString(R.string.pc_offline_retry)) }
-            return
-        }
-        if (_uiState.value.isVideoMode) {
+        val wasNetworkError = networkBlockedIds.remove(mediaId)
+        val isOnline = connectivityObserver.isCurrentlyOnline()
+        val isInFg = com.example.tsuki.util.AppForegroundState.isInForeground.value
+        val shouldAutoSkip = BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
+            isVideoMode = _uiState.value.isVideoMode,
+            isInForeground = isInFg,
+            isNetworkError = wasNetworkError,
+            isOnline = isOnline
+        )
+        if (!shouldAutoSkip) {
+            if (wasNetworkError || !isOnline) {
+                val livePos = mediaController?.currentPosition?.takeIf { it > 2_000L }
+                val tickPos = _playbackTick.value.positionMs.takeIf { it > 2_000L }
+                val savedPos = lastKnownPositionForMediaId?.takeIf { it.first == mediaId }?.second?.takeIf { it > 2_000L }
+                val pos = livePos ?: tickPos ?: savedPos ?: -1L
+                waitingForNetworkMediaId = mediaId
+                waitingForNetworkPositionMs = pos
+            }
             TSukiPlaybackService.instance?.endTrackTransition()
             try { mediaController?.pause() } catch (_: Exception) {}
             _uiState.update {
                 it.copy(
                     isBuffering = false,
                     isPlaying = false,
-                    errorMessage = "Error de reproducción. Toca Reintentar."
+                    errorMessage = if (wasNetworkError || !isOnline) {
+                        context.getString(R.string.pc_offline_retry)
+                    } else {
+                        "Error de reproducción. Toca Reintentar."
+                    }
                 )
             }
             return
@@ -2031,6 +2040,8 @@ class PlayerController private constructor(private val context: Context) {
     private fun scheduleNextTrackPrecache() {
         nextTrackPrecacheJob?.cancel()
         if (dataSaverActive) return
+        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) return
+        if (!com.example.tsuki.util.AppForegroundState.isInForeground.value) return
         val state = _uiState.value
         if (state.isVideoMode) return
         val next = state.queue.getOrNull(state.queueIndex + 1) ?: return
@@ -2876,13 +2887,19 @@ class PlayerController private constructor(private val context: Context) {
         }
     }
 
+    private fun applyPlaybackParameters(
+        newSpeed: Float,
+        newPitchSemitones: Int
+    ) {
+        val pitchFactor = Math.pow(2.0, newPitchSemitones / 12.0).toFloat()
+        val params = androidx.media3.common.PlaybackParameters(newSpeed, pitchFactor)
+        mediaController?.playbackParameters = params
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 3f)
         val currentPitch = _uiState.value.playbackPitchSemitones
-        val pitchFactor = Math.pow(2.0, currentPitch / 12.0).toFloat()
-        mediaController?.let { controller ->
-            controller.playbackParameters = androidx.media3.common.PlaybackParameters(clamped, pitchFactor)
-        }
+        applyPlaybackParameters(clamped, currentPitch)
         _uiState.update { it.copy(playbackSpeed = clamped) }
         scope.launch { playerPreferences.setPlaybackSpeed(clamped) }
     }
@@ -2890,10 +2907,7 @@ class PlayerController private constructor(private val context: Context) {
     fun setPlaybackPitch(semitones: Int) {
         val clamped = semitones.coerceIn(-6, 6)
         val currentSpeed = _uiState.value.playbackSpeed
-        val pitchFactor = Math.pow(2.0, clamped / 12.0).toFloat()
-        mediaController?.let { controller ->
-            controller.playbackParameters = androidx.media3.common.PlaybackParameters(currentSpeed, pitchFactor)
-        }
+        applyPlaybackParameters(currentSpeed, clamped)
         _uiState.update { it.copy(playbackPitchSemitones = clamped) }
         scope.launch { playerPreferences.setPlaybackPitchSemitones(clamped) }
     }
@@ -2901,10 +2915,7 @@ class PlayerController private constructor(private val context: Context) {
     fun setAudioPreset(speed: Float, semitones: Int) {
         val clampedSpeed = speed.coerceIn(0.25f, 3f)
         val clampedPitch = semitones.coerceIn(-6, 6)
-        val pitchFactor = Math.pow(2.0, clampedPitch / 12.0).toFloat()
-        mediaController?.let { controller ->
-            controller.playbackParameters = androidx.media3.common.PlaybackParameters(clampedSpeed, pitchFactor)
-        }
+        applyPlaybackParameters(clampedSpeed, clampedPitch)
         _uiState.update { it.copy(playbackSpeed = clampedSpeed, playbackPitchSemitones = clampedPitch) }
         scope.launch {
             playerPreferences.setPlaybackSpeed(clampedSpeed)
@@ -3095,6 +3106,17 @@ class PlayerController private constructor(private val context: Context) {
             )
         }
         scheduleQueueSave()
+    }
+
+    fun persistCurrentQueueSnapshot() {
+        val s = _uiState.value
+        if (s.queue.isEmpty()) return
+        val pos = try {
+            mediaController?.currentPosition ?: _playbackTick.value.positionMs
+        } catch (_: Exception) { _playbackTick.value.positionMs }
+        scope.launch(Dispatchers.IO) {
+            runCatching { queuePersistence.save(s.queue, s.queueIndex, pos, s.isPlaying) }
+        }
     }
 
     private fun scheduleQueueSave() {

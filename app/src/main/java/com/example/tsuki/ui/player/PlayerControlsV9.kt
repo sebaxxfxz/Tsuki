@@ -1164,6 +1164,7 @@ fun PlayerSliderV9(
             lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
                 var lastFrameNanos = 0L
                 while (true) {
+                    kotlinx.coroutines.delay(120L)
                     withFrameNanos { frameNanos ->
                         val deltaMs = if (lastFrameNanos == 0L) 0L else (frameNanos - lastFrameNanos) / 1_000_000L
                         lastFrameNanos = frameNanos

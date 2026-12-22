@@ -89,6 +89,28 @@ class CrossfadeHandoffPolicyTest {
     }
 
     @Test
+    fun smootherstepAndEqualPowerGains_stayStrictlyWithinUnitIntervalNearBoundaries() {
+        var nearOne = Math.nextDown(1f)
+        repeat(500) {
+            val s = smootherstep(nearOne)
+            assertTrue("smootherstep($nearOne)=$s out of [0,1]", s in 0f..1f)
+            val g = equalPowerGains(nearOne)
+            assertTrue("outgoing($nearOne)=${g.outgoing} out of [0,1]", g.outgoing in 0f..1f)
+            assertTrue("incoming($nearOne)=${g.incoming} out of [0,1]", g.incoming in 0f..1f)
+            nearOne = Math.nextDown(nearOne)
+        }
+        var nearZero = 0f
+        repeat(500) {
+            val s = smootherstep(nearZero)
+            assertTrue("smootherstep($nearZero)=$s out of [0,1]", s in 0f..1f)
+            val g = equalPowerGains(nearZero)
+            assertTrue("outgoing($nearZero)=${g.outgoing} out of [0,1]", g.outgoing in 0f..1f)
+            assertTrue("incoming($nearZero)=${g.incoming} out of [0,1]", g.incoming in 0f..1f)
+            nearZero = Math.nextUp(nearZero)
+        }
+    }
+
+    @Test
     fun clampSeekTargetMs_leavesSafeTailMargin() {
         assertEquals(178_000L, clampSeekTargetMs(179_900L, 180_000L))
         assertEquals(90_000L, clampSeekTargetMs(90_000L, 180_000L))

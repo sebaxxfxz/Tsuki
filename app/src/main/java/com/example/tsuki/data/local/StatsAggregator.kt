@@ -347,8 +347,8 @@ object StatsAggregator {
             totals = WatchHistoryManager.ListeningTotals(
                 totalPlays = totalPlays,
                 totalTimeListenedMs = totalMs,
-                uniqueSongs = songsById.size,
-                uniqueArtists = artistsByKey.size
+                uniqueSongs = songsById.values.count { it.plays > 0 },
+                uniqueArtists = artistsByKey.values.count { it.plays > 0 }
             ),
             topSongs = topSongs,
             topArtists = topArtists,
@@ -675,8 +675,8 @@ object StatsAggregator {
             totals = WatchHistoryManager.ListeningTotals(
                 totalPlays = totalPlays,
                 totalTimeListenedMs = totalTimeMs,
-                uniqueSongs = mergedSongs.size + extraSongs,
-                uniqueArtists = mergedArtists.size + extraArtists
+                uniqueSongs = (mergedSongs.values.count { it.plays > 0 } + extraSongs).coerceAtMost(totalPlays),
+                uniqueArtists = (mergedArtists.values.count { it.plays > 0 } + extraArtists).coerceAtMost(totalPlays)
             ),
             topSongs = sortedRollupSongs.map {
                 WatchHistoryManager.TopEntry(it.title, it.subtitle, it.artworkUrl, it.plays, it.timeListenedMs)

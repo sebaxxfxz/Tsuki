@@ -1,5 +1,7 @@
 package com.example.tsuki.playback
 
+import androidx.media3.common.Player
+
 enum class PreLoadPlayerAction {
     NONE,
     PAUSE
@@ -27,7 +29,7 @@ class EndedTransitionGuard {
 }
 
 object BackgroundTransitionPolicy {
-    const val TRANSITION_WAKELOCK_TIMEOUT_MS = 25_000L
+    const val TRANSITION_WAKELOCK_TIMEOUT_MS = 15_000L
     const val AUTO_TRANSITION_SEEK_RESET_THRESHOLD_MS = 1_000L
     const val MAX_EXTRACTION_RETRIES = 2
 
@@ -35,6 +37,20 @@ object BackgroundTransitionPolicy {
         startInForegroundRequired: Boolean,
         isTransitioningTrack: Boolean
     ): Boolean = startInForegroundRequired || isTransitioningTrack
+
+    fun shouldStopServiceOnTaskRemoved(
+        isPlaying: Boolean,
+        playWhenReady: Boolean,
+        playbackState: Int,
+        isTransitioningTrack: Boolean
+    ): Boolean = !isPlaying && !isTransitioningTrack && !(playWhenReady && playbackState == Player.STATE_BUFFERING)
+
+    fun shouldAutoSkipAfterFinalFailure(
+        isVideoMode: Boolean,
+        isInForeground: Boolean,
+        isNetworkError: Boolean,
+        isOnline: Boolean
+    ): Boolean = !isVideoMode && isInForeground && !isNetworkError && isOnline
 
     fun resolvePreLoadPlayerAction(
         isPlaying: Boolean,

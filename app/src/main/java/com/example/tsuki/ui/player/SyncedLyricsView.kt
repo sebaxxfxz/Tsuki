@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -71,7 +74,9 @@ fun SyncedLyricsView(
     livePositionProvider: (() -> Long)? = null,
     videoId: String? = null,
     inlineMode: Boolean = false,
-    verticalFade: Boolean = false
+    verticalFade: Boolean = false,
+    showEditButton: Boolean = true,
+    onEditRequested: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -163,7 +168,7 @@ fun SyncedLyricsView(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Añadir letra",
+                            text = stringResource(R.string.lyrics_add),
                             modifier = Modifier.padding(start = 6.dp),
                             style = MaterialTheme.typography.labelMedium
                         )
@@ -187,7 +192,7 @@ fun SyncedLyricsView(
         } else {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val hasTiming = remember(currentLyrics) { currentLyrics.hasTimedLyrics() }
-                val topPad = if (inlineMode) (maxHeight * 0.28f).coerceAtLeast(36.dp) else 90.dp
+                val topPad = if (inlineMode) (maxHeight * 0.24f).coerceAtLeast(36.dp) else 56.dp
                 val bottomPad = if (inlineMode) (maxHeight * 0.42f).coerceAtLeast(72.dp) else 160.dp
                 val sidePad = if (inlineMode) 12.dp else 20.dp
                 val density = LocalDensity.current
@@ -283,9 +288,9 @@ fun SyncedLyricsView(
             }
         }
 
-        if (currentLyrics.isNotEmpty()) {
+        if (currentLyrics.isNotEmpty() && showEditButton) {
             IconButton(
-                onClick = { showEditor = true },
+                onClick = { if (onEditRequested != null) onEditRequested() else showEditor = true },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(8.dp)
@@ -293,7 +298,7 @@ fun SyncedLyricsView(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Edit,
-                    contentDescription = "Edit lyrics",
+                    contentDescription = stringResource(R.string.lyrics_edit),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                     modifier = Modifier.size(18.dp)
                 )
