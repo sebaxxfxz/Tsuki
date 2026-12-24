@@ -25,10 +25,11 @@ suspend fun resolveCanvasUrls(
     title: String,
     artist: String,
     album: String? = null,
-    preferVertical: Boolean = false
+    preferVertical: Boolean = false,
+    durationMs: Long? = null
 ): Pair<String?, String?>? {
     if (com.example.tsuki.network.AudioQualityPolicy.isActive()) return null
-    val artwork = resolutionEngine.resolveForTrack(trackId, title, artist, album) ?: return null
+    val artwork = resolutionEngine.resolveForTrack(trackId, title, artist, album, durationMs) ?: return null
     return preparePlaybackUrls(cacheKey = trackId, artwork = artwork, preferVertical = preferVertical)
 }
 
@@ -61,15 +62,17 @@ fun rememberCanvasUrls(
     title: String?,
     artist: String?,
     album: String? = null,
-    preferVertical: Boolean = false
+    preferVertical: Boolean = false,
+    durationMs: Long? = null
 ): Pair<String?, String?>? {
     var urls by remember(trackId, preferVertical) { mutableStateOf<Pair<String?, String?>?>(null) }
-    LaunchedEffect(trackId, title, artist, album, preferVertical) {
+    val hasDuration = (durationMs ?: 0L) > 0L
+    LaunchedEffect(trackId, title, artist, album, preferVertical, hasDuration) {
         if (trackId.isNullOrBlank() || title.isNullOrBlank() || artist.isNullOrBlank()) {
             urls = null
             return@LaunchedEffect
         }
-        urls = resolveCanvasUrls(trackId, title, artist, album, preferVertical)
+        urls = resolveCanvasUrls(trackId, title, artist, album, preferVertical, durationMs)
     }
     return urls
 }

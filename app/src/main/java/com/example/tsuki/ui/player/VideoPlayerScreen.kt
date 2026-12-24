@@ -1,5 +1,6 @@
 package com.example.tsuki.ui.player
 
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.lifecycle.repeatOnLifecycle
 
 import android.app.Activity
@@ -221,7 +222,8 @@ fun VideoPlayerScreen(
     onMinimizeToPip: () -> Unit = onDismiss,
     onEnterSystemPip: () -> Unit = {},
     attachVideoSurface: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    viewModel: com.example.tsuki.ui.viewmodels.VideoPlayerViewModel = org.koin.compose.viewmodel.koinViewModel()
 ) {
     val context = LocalContext.current
     val activity = remember(context) {
@@ -272,51 +274,27 @@ fun VideoPlayerScreen(
         }
     }
     var isDescriptionExpanded by remember { mutableStateOf(false) }
-    val subscriptionRepo = remember { com.example.tsuki.data.local.TSukiSubscriptionRepository.getInstance(context) }
-    val favoritesManager = remember { com.example.tsuki.data.local.FavoritesManager.getInstance(context) }
-    var isSaved by remember(track?.id) { mutableStateOf(false) }
-    LaunchedEffect(track?.id) {
-        val vid = track?.videoId ?: track?.id ?: return@LaunchedEffect
-        isSaved = favoritesManager.isFavorite(vid)
-    }
-    var userVote by remember(track?.id) { mutableStateOf<String?>(null) }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isSaved = uiState.isSaved
+    val userVote = uiState.userVote
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showAudioTrackSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showChannelSheet by remember(track?.channelId) { mutableStateOf(false) }
-    var videoDescription by remember(track?.id) { mutableStateOf<String?>(null) }
-    val innerTubeClient = remember { com.example.tsuki.network.TSukiInnerTubeClient.getInstance() }
-    var channelMetadata by remember(track?.channelId) { mutableStateOf<com.example.tsuki.network.TSukiInnerTubeClient.ChannelMetadata?>(null) }
+    val videoDescription = uiState.videoDescription
+    val channelMetadata = uiState.channelMetadata
     val activeChannelId = track?.channelId?.takeIf { it.isNotBlank() }.orEmpty()
     val isSubscribed by remember(activeChannelId) {
-        if (activeChannelId.isNotBlank()) subscriptionRepo.isSubscribed(activeChannelId)
-        else kotlinx.coroutines.flow.flowOf(false)
+        viewModel.isSubscribedFlow(activeChannelId)
     }.collectAsStateWithLifecycle(initialValue = false)
-    LaunchedEffect(track?.id) {
-        val vid = track?.videoId ?: track?.id ?: return@LaunchedEffect
-        delay(350L)
-        withContext(Dispatchers.IO) {
-            try { videoDescription = innerTubeClient.fetchVideoDescription(vid) } catch (e: Exception) { e.printStackTrace() }
-        }
-    }
-    LaunchedEffect(track?.channelId) {
-        val cid = track?.channelId ?: return@LaunchedEffect
-        if (!cid.startsWith("UC")) return@LaunchedEffect
-        delay(350L)
-        withContext(Dispatchers.IO) {
-            try { channelMetadata = innerTubeClient.fetchChannelMetadata(cid) } catch (e: Exception) { e.printStackTrace() }
-        }
-    }
     val playbackSpeed = playerState.playbackSpeed
 
-    val authManager = remember { com.example.tsuki.auth.YouTubeAuthManager.getInstance(context) }
-    val cookie by authManager.cookie.collectAsStateWithLifecycle(initialValue = null)
-    val visitorData by authManager.visitorData.collectAsStateWithLifecycle(initialValue = null)
-    val dataSyncId by authManager.dataSyncId.collectAsStateWithLifecycle(initialValue = null)
-    val activeAccount by authManager.activeAccount.collectAsStateWithLifecycle()
+    val cookie by viewModel.cookie.collectAsStateWithLifecycle()
+    val visitorData by viewModel.visitorData.collectAsStateWithLifecycle()
+    val dataSyncId by viewModel.dataSyncId.collectAsStateWithLifecycle()
+    val activeAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
 
-    val watchProgressStore = remember { VideoWatchProgressStore.getInstance(context) }
     var hasResumedProgress by remember(track?.id) { mutableStateOf(false) }
 
     LaunchedEffect(track?.id) {
@@ -325,12 +303,9 @@ fun VideoPlayerScreen(
             val dur = playerController.playbackTick.map { it.durationMs }.first { it > 0L }
             val livePos = playerController.mediaController?.currentPosition ?: playerController.currentPositionNow()
             if (livePos < 3000L) {
-                val savedPos = watchProgressStore.getProgress(vid)
-                if (savedPos != null && VideoWatchProgressStore.shouldResume(savedPos, dur)) {
-                    val target = VideoWatchProgressStore.resolveStartPosition(savedPos, dur)
-                    if (target > 0L) {
-                        playerController.mediaController?.seekTo(target)
-                    }
+                val target = viewModel.resolveResumePosition(vid, dur)
+                if (target != null) {
+                    playerController.mediaController?.seekTo(target)
                 }
             }
             lastAutoResumedVideoId = vid
@@ -338,154 +313,35 @@ fun VideoPlayerScreen(
         }
     }
 
-    var relatedVideos by remember(track?.id) { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var relatedContinuation by remember(track?.id) { mutableStateOf<String?>(null) }
-    var isLoadingMoreRelated by remember(track?.id) { mutableStateOf(false) }
-    val youtubeExtractor = remember { YouTubeExtractor() }
-
-    var captionTracks by remember(track?.id) { mutableStateOf<List<VideoCaptionTrack>>(emptyList()) }
-    var selectedCaptionTrack by remember(track?.id) { mutableStateOf<VideoCaptionTrack?>(null) }
-    var subtitleCues by remember(track?.id) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    val relatedVideos = uiState.relatedVideos
+    val relatedContinuation = uiState.relatedContinuation
+    val isLoadingMoreRelated = uiState.isLoadingMoreRelated
+    val captionTracks = uiState.captionTracks
+    val selectedCaptionTrack = uiState.selectedCaptionTrack
+    val subtitleCues = uiState.subtitleCues
     var showSubtitleTrackSheet by remember { mutableStateOf(false) }
     var showSubtitleCustomizerSheet by remember { mutableStateOf(false) }
     val subtitlePrefs = remember(context) { SubtitlePreferences(context) }
     val subtitleStyle by subtitlePrefs.styleFlow.collectAsStateWithLifecycle(initialValue = SubtitleStyle())
 
-    var videoChapters by remember(track?.id) { mutableStateOf<List<VideoChapter>>(emptyList()) }
+    val videoChapters = uiState.videoChapters
     var showChaptersSheet by remember { mutableStateOf(false) }
     val dataSaverActive by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
-    var captionsLoadedForVid by remember(track?.id) { mutableStateOf(false) }
-    var chaptersLoadedForVid by remember(track?.id) { mutableStateOf(false) }
-    var relatedRequestedForVid by remember(track?.id) { mutableStateOf(false) }
-    var isLoadingRelated by remember(track?.id) { mutableStateOf(false) }
+    val captionsLoadedForVid = uiState.captionsLoaded
+    val chaptersLoadedForVid = uiState.chaptersLoaded
+    val relatedRequestedForVid = uiState.relatedRequested
+    val isLoadingRelated = uiState.isLoadingRelated
 
     LaunchedEffect(track?.id, cookie, visitorData, dataSyncId, dataSaverActive) {
-        val t = track ?: return@LaunchedEffect
-        val vid = t.videoId ?: t.id
-        if (vid.isBlank()) return@LaunchedEffect
-
-        val cached = getCachedRelatedPage(vid, cookie, dataSyncId)
-        if (cached != null && cached.videos.isNotEmpty()) {
-            relatedVideos = cached.videos
-                .map { it.toMediaTrack() }
-                .filter { (it.videoId ?: it.id) != vid }
-                .distinctBy { it.videoId ?: it.id }
-            relatedContinuation = cached.continuation
-            relatedRequestedForVid = true
-            isLoadingRelated = false
-        } else if (!dataSaverActive) {
-            isLoadingRelated = true
-            relatedRequestedForVid = true
-            delay(200L)
-            withContext(Dispatchers.IO) {
-                try {
-                    val page: VideoRelatedPage = fetchRelatedPage(vid, null, cookie, visitorData, dataSyncId)
-                    if (page.videos.isNotEmpty()) {
-                        val mapped: List<MediaTrack> = page.videos
-                            .map { item: VideoItemLite -> item.toMediaTrack() }
-                            .filter { (it.videoId ?: it.id) != vid }
-                            .distinctBy { it.videoId ?: it.id }
-                        withContext(Dispatchers.Main) {
-                            relatedVideos = mapped
-                            relatedContinuation = page.continuation
-                        }
-                    } else {
-                        val query = if (t.artist.isNotBlank()) t.artist else t.title
-                        val results = youtubeExtractor.searchVideos(query)
-                            .filter { (it.videoId ?: it.id) != vid }
-                            .distinctBy { it.videoId ?: it.id }
-                        withContext(Dispatchers.Main) {
-                            relatedVideos = results
-                            relatedContinuation = null
-                        }
-                    }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    val query = if (t.artist.isNotBlank()) t.artist else t.title
-                    val results = youtubeExtractor.searchVideos(query)
-                        .filter { (it.videoId ?: it.id) != vid }
-                        .distinctBy { it.videoId ?: it.id }
-                    withContext(Dispatchers.Main) {
-                        relatedVideos = results
-                        relatedContinuation = null
-                    }
-                } finally {
-                    withContext(Dispatchers.Main) {
-                        isLoadingRelated = false
-                    }
-                }
-            }
-        }
-
-        if (!dataSaverActive) {
-            delay(350L)
-            withContext(Dispatchers.IO) {
-                try {
-                    val tracks = fetchCaptionTracks(vid, cookie, visitorData)
-                    withContext(Dispatchers.Main) {
-                        captionTracks = tracks
-                        captionsLoadedForVid = true
-                    }
-                } catch (_: Exception) {}
-            }
-
-            withContext(Dispatchers.IO) {
-                try {
-                    val chapters = fetchVideoChapters(vid, cookie, visitorData)
-                    withContext(Dispatchers.Main) {
-                        videoChapters = chapters
-                        chaptersLoadedForVid = true
-                    }
-                } catch (_: Exception) {}
-            }
-        }
+        viewModel.bindTrack(track, dataSaverActive)
     }
 
     LaunchedEffect(showSubtitleTrackSheet, track?.id) {
-        if (!showSubtitleTrackSheet || captionsLoadedForVid) return@LaunchedEffect
-        val vid = track?.videoId ?: track?.id ?: return@LaunchedEffect
-        if (vid.isBlank()) return@LaunchedEffect
-        captionsLoadedForVid = true
-        withContext(Dispatchers.IO) {
-            try {
-                val tracks = fetchCaptionTracks(vid, cookie, visitorData)
-                withContext(Dispatchers.Main) { captionTracks = tracks }
-            } catch (_: Exception) {}
-        }
+        if (showSubtitleTrackSheet) viewModel.ensureCaptionsLoaded(track?.videoId ?: track?.id)
     }
 
     LaunchedEffect(showChaptersSheet, track?.id) {
-        if (!showChaptersSheet || chaptersLoadedForVid) return@LaunchedEffect
-        val vid = track?.videoId ?: track?.id ?: return@LaunchedEffect
-        if (vid.isBlank()) return@LaunchedEffect
-        chaptersLoadedForVid = true
-        withContext(Dispatchers.IO) {
-            try {
-                val chapters = fetchVideoChapters(vid, cookie, visitorData)
-                withContext(Dispatchers.Main) { videoChapters = chapters }
-            } catch (_: Exception) {}
-        }
-    }
-
-    LaunchedEffect(selectedCaptionTrack) {
-        val capTrack = selectedCaptionTrack
-        if (capTrack == null) {
-            subtitleCues = emptyList()
-        } else {
-            withContext(Dispatchers.IO) {
-                try {
-                    val vtt = fetchCaptionText(capTrack)
-                    val cues = parseVttToCues(vtt)
-                    withContext(Dispatchers.Main) {
-                        subtitleCues = cues
-                    }
-                } catch (_: Exception) {
-                    withContext(Dispatchers.Main) {
-                        subtitleCues = emptyList()
-                    }
-                }
-            }
-        }
+        if (showChaptersSheet) viewModel.ensureChaptersLoaded(track?.videoId ?: track?.id)
     }
 
     val window = activity?.window
@@ -1123,7 +979,7 @@ fun VideoPlayerScreen(
                         isPlaying = isPlaying,
                         currentPositionMs = { playerController.currentPositionNow() },
                         durationMs = { playerController.playbackTick.value.durationMs },
-                        store = watchProgressStore
+                        store = viewModel.watchProgressStore
                     )
                 }
             }
@@ -1280,15 +1136,7 @@ fun VideoPlayerScreen(
                                         val chThumb = track?.channelThumbnailUrl?.takeIf { it.isNotBlank() }
                                             ?: channelMetadata?.avatarUrl?.takeIf { it.isNotBlank() }
                                             ?: ""
-                                        scope.launch {
-                                            val ok = subscriptionRepo.toggleSubscription(
-                                                com.example.tsuki.data.local.TSukiChannelSubscription(
-                                                    channelId = activeChannelId,
-                                                    channelName = chName,
-                                                    channelThumbnail = chThumb
-                                                ),
-                                                subscribe = nextSub
-                                            )
+                                        viewModel.toggleSubscription(activeChannelId, chName, chThumb, nextSub) { ok ->
                                             Toast.makeText(
                                                 context,
                                                 if (!ok) "Error al sincronizar suscripción"
@@ -1375,29 +1223,13 @@ fun VideoPlayerScreen(
                                                     interactionSource = likeSource,
                                                     indication = ripple(),
                                                     onClick = {
-                                                        val vid = track?.videoId ?: track?.id
-                                                        if (vid.isNullOrBlank()) return@clickable
-                                                        val prevVote = userVote
-                                                        val nextVote = if (prevVote == "LIKED") null else "LIKED"
-                                                        scope.launch {
-                                                            val account = authManager.getActiveAccount()
-                                                            if (account == null || !com.example.tsuki.auth.hasValidAuthCookie(account.cookie)) {
-                                                                Toast.makeText(context, context.getString(R.string.toast_sign_in_like_yt), Toast.LENGTH_SHORT).show()
-                                                                return@launch
-                                                            }
-                                                            userVote = nextVote
-                                                            val ok = innerTubeClient.setVideoRating(
-                                                                videoId = vid,
-                                                                rating = if (nextVote == "LIKED") "LIKE" else "INDIFFERENT",
-                                                                cookie = account.cookie,
-                                                                visitorData = account.visitorData,
-                                                                dataSyncId = account.dataSyncId
-                                                            )
-                                                            if (!ok) {
-                                                                userVote = prevVote
-                                                                Toast.makeText(context, context.getString(R.string.toast_like_update_failed), Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        }
+                                                        val vid = track?.videoId ?: track?.id ?: return@clickable
+                                                        viewModel.voteVideo(
+                                                            videoId = vid,
+                                                            voteType = "LIKED",
+                                                            onRequireAuth = { Toast.makeText(context, context.getString(R.string.toast_sign_in_like_yt), Toast.LENGTH_SHORT).show() },
+                                                            onFailed = { Toast.makeText(context, context.getString(R.string.toast_like_update_failed), Toast.LENGTH_SHORT).show() }
+                                                        )
                                                     }
                                                 )
                                                 .padding(horizontal = 14.dp, vertical = 8.dp)
@@ -1448,29 +1280,13 @@ fun VideoPlayerScreen(
                                                     interactionSource = dislikeSource,
                                                     indication = ripple(),
                                                     onClick = {
-                                                        val vid = track?.videoId ?: track?.id
-                                                        if (vid.isNullOrBlank()) return@clickable
-                                                        val prevVote = userVote
-                                                        val nextVote = if (prevVote == "DISLIKED") null else "DISLIKED"
-                                                        scope.launch {
-                                                            val account = authManager.getActiveAccount()
-                                                            if (account == null || !com.example.tsuki.auth.hasValidAuthCookie(account.cookie)) {
-                                                                Toast.makeText(context, context.getString(R.string.toast_sign_in_vote_yt), Toast.LENGTH_SHORT).show()
-                                                                return@launch
-                                                            }
-                                                            userVote = nextVote
-                                                            val ok = innerTubeClient.setVideoRating(
-                                                                videoId = vid,
-                                                                rating = if (nextVote == "DISLIKED") "DISLIKE" else "INDIFFERENT",
-                                                                cookie = account.cookie,
-                                                                visitorData = account.visitorData,
-                                                                dataSyncId = account.dataSyncId
-                                                            )
-                                                            if (!ok) {
-                                                                userVote = prevVote
-                                                                Toast.makeText(context, context.getString(R.string.toast_vote_failed), Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        }
+                                                        val vid = track?.videoId ?: track?.id ?: return@clickable
+                                                        viewModel.voteVideo(
+                                                            videoId = vid,
+                                                            voteType = "DISLIKED",
+                                                            onRequireAuth = { Toast.makeText(context, context.getString(R.string.toast_sign_in_vote_yt), Toast.LENGTH_SHORT).show() },
+                                                            onFailed = { Toast.makeText(context, context.getString(R.string.toast_vote_failed), Toast.LENGTH_SHORT).show() }
+                                                        )
                                                     }
                                                 )
                                                 .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1574,13 +1390,10 @@ fun VideoPlayerScreen(
                                     tint = if (isSaved) MaterialTheme.colorScheme.primary else null,
                                     onClick = {
                                         track?.let { t ->
-                                            val newState = !isSaved
-                                            isSaved = newState
-                                            scope.launch {
-                                                favoritesManager.toggleFavorite(t)
+                                            viewModel.toggleSaved(t) { added ->
                                                 Toast.makeText(
                                                     context,
-                                                    if (newState) context.getString(R.string.vid_saved_fav) else context.getString(R.string.vid_removed_fav),
+                                                    if (added) context.getString(R.string.vid_saved_fav) else context.getString(R.string.vid_removed_fav),
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                             }
@@ -1720,31 +1533,7 @@ fun VideoPlayerScreen(
                                 )
                             } else {
                                 OutlinedButton(
-                                    onClick = {
-                                        val t = track ?: return@OutlinedButton
-                                        val vid = t.videoId ?: t.id
-                                        if (vid.isBlank()) return@OutlinedButton
-                                        isLoadingRelated = true
-                                        relatedRequestedForVid = true
-                                        scope.launch(Dispatchers.IO) {
-                                            try {
-                                                val page: VideoRelatedPage = fetchRelatedPage(vid, null, cookie, visitorData, dataSyncId)
-                                                val mapped: List<MediaTrack> = page.videos
-                                                    .map { item: VideoItemLite -> item.toMediaTrack() }
-                                                    .filter { (it.videoId ?: it.id) != vid }
-                                                    .distinctBy { it.videoId ?: it.id }
-                                                withContext(Dispatchers.Main) {
-                                                    relatedVideos = mapped
-                                                    relatedContinuation = page.continuation
-                                                    isLoadingRelated = false
-                                                }
-                                            } catch (_: Exception) {
-                                                withContext(Dispatchers.Main) {
-                                                    isLoadingRelated = false
-                                                }
-                                            }
-                                        }
-                                    },
+                                    onClick = { viewModel.loadRelatedOnDemand(track) },
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Text("Cargar vídeos relacionados")
@@ -1796,29 +1585,7 @@ fun VideoPlayerScreen(
                                 )
                             } else {
                                 OutlinedButton(
-                                    onClick = {
-                                        val cont = relatedContinuation ?: return@OutlinedButton
-                                        val vid = track?.videoId ?: track?.id ?: return@OutlinedButton
-                                        isLoadingMoreRelated = true
-                                        scope.launch(Dispatchers.IO) {
-                                            try {
-                                                val nextPage: VideoRelatedPage = fetchRelatedPage(vid, cont, cookie, visitorData, dataSyncId)
-                                                val newTracks: List<MediaTrack> = nextPage.videos.map { item: VideoItemLite -> item.toMediaTrack() }
-                                                withContext(Dispatchers.Main) {
-                                                    val existingIds = relatedVideos.mapTo(mutableSetOf()) { it.videoId ?: it.id }
-                                                    existingIds.add(vid)
-                                                    val uniqueNew = newTracks.filter { (it.videoId ?: it.id) !in existingIds }
-                                                    relatedVideos = relatedVideos + uniqueNew
-                                                    relatedContinuation = nextPage.continuation
-                                                    isLoadingMoreRelated = false
-                                                }
-                                            } catch (_: Exception) {
-                                                withContext(Dispatchers.Main) {
-                                                    isLoadingMoreRelated = false
-                                                }
-                                            }
-                                        }
-                                    },
+                                    onClick = { viewModel.loadMoreRelated(track) },
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Text("Cargar más vídeos")
@@ -1869,668 +1636,50 @@ fun VideoPlayerScreen(
         }
     }
 
-        if (showQualitySheet) {
-            val sheetState = rememberModalBottomSheetState()
-            ModalBottomSheet(
-                onDismissRequest = { showQualitySheet = false },
-                sheetState = sheetState,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp)
-                        .padding(bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column {
-                            Text(
-                                stringResource(R.string.vid_quality_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                stringResource(R.string.vid_quality_sub),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                    val effectiveQualities = playerState.availableQualities.filter { it.url.isNotBlank() }
-
-                    val sel = playerState.selectedQuality
-                    val isAutoSelected = sel.equals("Auto", ignoreCase = true)
-
-                    Surface(
-                        onClick = {
-                            playerController.setQuality("Auto")
-                            Toast.makeText(context, context.getString(R.string.vid_quality_auto), Toast.LENGTH_SHORT).show()
-                            showQualitySheet = false
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isAutoSelected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        border = if (isAutoSelected) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (isAutoSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = stringResource(R.string.vid_selected),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            } else {
-                                Spacer(Modifier.size(20.dp))
-                            }
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.vid_quality_auto_row),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (isAutoSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isAutoSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                            else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = stringResource(R.string.vid_quality_auto_sub),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    if (effectiveQualities.isEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Calidad automática activa. No hay variantes manuales reportadas para este stream.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 420.dp)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                        effectiveQualities.forEach { q ->
-                        val isSel = !isAutoSelected && q.label.equals(sel, ignoreCase = true)
-                        Surface(
-                            onClick = {
-                                playerController.setQuality(q.label)
-                                Toast.makeText(context, context.getString(R.string.vid_quality_to, q.label), Toast.LENGTH_SHORT).show()
-                                showQualitySheet = false
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isSel) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            border = if (isSel) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    if (isSel) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = stringResource(R.string.vid_selected),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    } else {
-                                        Spacer(Modifier.size(20.dp))
-                                    }
-                                    Text(
-                                        text = q.label,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer
-                                                else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                if (q.height >= 720 || q.fps >= 48 || q.isHdr) {
-                                    val badgeLabel = buildString {
-                                        append(
-                                            when {
-                                                q.height >= 2160 -> "4K"
-                                                q.height >= 1440 -> "2K"
-                                                q.height >= 1080 -> "FHD"
-                                                else -> "HD"
-                                            }
-                                        )
-                                        if (q.fps >= 48) append(" ${q.fps}fps")
-                                        if (q.isHdr) append(" HDR")
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                        modifier = Modifier.padding(start = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = badgeLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                        }
-                    }
-                }
-            }
-        }
+    if (showQualitySheet) {
+        VideoQualitySheet(
+            playerState = playerState,
+            playerController = playerController,
+            onDismiss = { showQualitySheet = false }
+        )
+    }
 
     if (showAudioTrackSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showAudioTrackSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Headphones,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.vid_tracks_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Text(
-                    text = stringResource(R.string.vid_tracks_sub),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                val audioTracks = playerState.availableAudioTracks
-                if (audioTracks.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.vid_tracks_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 420.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                    audioTracks.forEach { audioOption ->
-                        val isSelected = audioOption.label.equals(playerState.selectedAudioTrack, ignoreCase = true)
-                        Surface(
-                            onClick = {
-                                playerController.setAudioTrack(audioOption)
-                                Toast.makeText(context, context.getString(R.string.vid_lang_changed, audioOption.label), Toast.LENGTH_SHORT).show()
-                                showAudioTrackSheet = false
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            border = if (isSelected) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = stringResource(R.string.vid_selected),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    } else {
-                                        Spacer(Modifier.size(20.dp))
-                                    }
-                                    Column {
-                                        Text(
-                                            text = audioOption.label,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                                    else MaterialTheme.colorScheme.onSurface
-                                        )
-                                        if (audioOption.bitrate > 0) {
-                                            Text(
-                                                text = "${audioOption.bitrate / 1000} kbps",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-
-                                val roleBadge = when {
-                                    audioOption.isOriginal -> stringResource(R.string.vid_original)
-                                    audioOption.isAutoDubbed -> "Auto"
-                                    audioTracks.size > 1 -> "Doblado"
-                                    else -> null
-                                }
-                                if (roleBadge != null) {
-                                    Surface(
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Text(
-                                            text = roleBadge,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    }
-                }
-            }
-        }
+        VideoAudioTrackSheet(
+            playerState = playerState,
+            playerController = playerController,
+            onDismiss = { showAudioTrackSheet = false }
+        )
     }
 
     if (showSettingsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.vid_settings_title),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(bottom = 4.dp))
-
-                Surface(
-                    onClick = {
-                        showSettingsSheet = false
-                        showQualitySheet = true
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.vid_quality_title),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = playerState.selectedQuality,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = {
-                        showSettingsSheet = false
-                        showAudioTrackSheet = true
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Headphones,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.vid_tracks_title),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
-                        ) {
-                            Text(
-                                text = playerState.selectedAudioTrack ?: stringResource(R.string.vid_original),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = {
-                        val nextMode = when (videoResizeMode) {
-                            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        }
-                        setResizeModeWithFeedback(nextMode)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AspectRatio,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.vid_aspect_ratio),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
-                        ) {
-                            Text(
-                                text = when (videoResizeMode) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> stringResource(R.string.vid_aspect_zoom)
-                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> stringResource(R.string.vid_aspect_fill)
-                                    else -> stringResource(R.string.vid_aspect_fit)
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Speed,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.vid_speed, playbackSpeed.toString()),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                            items(speeds.size) { i ->
-                                val s = speeds[i]
-                                val isSelected = playbackSpeed == s
-                                Surface(
-                                    onClick = {
-                                        playerController.setPlaybackSpeed(s)
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                                    border = if (isSelected) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                ) {
-                                    Text(
-                                        text = "${s}x",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (captionTracks.isNotEmpty()) {
-                    Surface(
-                        onClick = {
-                            showSettingsSheet = false
-                            showSubtitleTrackSheet = true
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ClosedCaption,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Text(
-                                    text = "Subtítulos",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Text(
-                                text = selectedCaptionTrack?.label ?: "Desactivados",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = {
-                        showSettingsSheet = false
-                        onEnterSystemPip()
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Fullscreen,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column {
-                            Text(
-                                text = stringResource(R.string.vid_pip),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = stringResource(R.string.vid_pip_sub),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = {
-                        showSettingsSheet = false
-                        playerController.setPlayerMode(PlayerMode.AudioOnly)
-                        Toast.makeText(context, context.getString(R.string.vid_audio_only_on), Toast.LENGTH_SHORT).show()
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column {
-                            Text(
-                                text = stringResource(R.string.vid_background),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = stringResource(R.string.vid_background_sub),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        VideoSettingsSheet(
+            playerState = playerState,
+            playerController = playerController,
+            playbackSpeed = playbackSpeed,
+            videoResizeMode = videoResizeMode,
+            captionTracks = captionTracks,
+            selectedCaptionTrack = selectedCaptionTrack,
+            setResizeModeWithFeedback = ::setResizeModeWithFeedback,
+            onOpenQuality = { showQualitySheet = true },
+            onOpenAudioTrack = { showAudioTrackSheet = true },
+            onOpenSubtitles = { showSubtitleTrackSheet = true },
+            onEnterSystemPip = onEnterSystemPip,
+            onDismiss = { showSettingsSheet = false }
+        )
     }
-
     if (showChaptersSheet) {
-        val chapTick by playerController.playbackTick.collectAsStateWithLifecycle()
+        val activeChapterStartMs by remember(playerController, videoChapters) {
+            playerController.playbackTick
+                .map { tick ->
+                    val positionSec = tick.positionMs / 1000L
+                    (videoChapters.lastOrNull { positionSec >= it.startTimeSeconds }?.startTimeSeconds ?: -1) * 1000L
+                }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = -1000L)
         VideoChaptersSheet(
             chapters = videoChapters,
-            currentPositionMs = chapTick.positionMs,
+            currentPositionMs = activeChapterStartMs,
             onSeekTo = { posMs ->
                 playerController.mediaController?.seekTo(posMs)
             },
@@ -2542,7 +1691,7 @@ fun VideoPlayerScreen(
         VideoSubtitleTrackSheet(
             tracks = captionTracks,
             selectedTrack = selectedCaptionTrack,
-            onSelectTrack = { selectedCaptionTrack = it },
+            onSelectTrack = { viewModel.selectCaptionTrack(it) },
             onOpenCustomizer = { showSubtitleCustomizerSheet = true },
             onDismiss = { showSubtitleTrackSheet = false }
         )
@@ -2553,318 +1702,5 @@ fun VideoPlayerScreen(
             onDismiss = { showSubtitleCustomizerSheet = false }
         )
     }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun VideoSeekBarRow(
-    playerController: PlayerController,
-    isPlaying: Boolean,
-    isBuffering: Boolean,
-    playbackSpeed: Float,
-    modifier: Modifier = Modifier
-) {
-    val tick by playerController.playbackTick.collectAsStateWithLifecycle()
-    val currentPosition = tick.positionMs
-    val duration = tick.durationMs
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        var videoSliderDragValue by remember { mutableStateOf<Float?>(null) }
-        val latestPosition by rememberUpdatedState(currentPosition)
-        val latestSpeed by rememberUpdatedState(playbackSpeed)
-        val latestDuration by rememberUpdatedState(duration)
-        val latestBuffering by rememberUpdatedState(isBuffering)
-        val videoLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-        val interpolatedPositionState = remember { mutableLongStateOf(currentPosition) }
-        LaunchedEffect(currentPosition, isPlaying) {
-            if (!isPlaying || duration <= 0L) {
-                interpolatedPositionState.longValue = currentPosition
-            }
-        }
-        LaunchedEffect(videoLifecycleOwner, isPlaying, duration) {
-            if (isPlaying && duration > 0L) {
-                videoLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-                    var lastFrameNanos = 0L
-                    while (true) {
-                        withFrameNanos { frameNanos ->
-                            val deltaMs = if (lastFrameNanos == 0L) 0L else (frameNanos - lastFrameNanos) / 1_000_000L
-                            lastFrameNanos = frameNanos
-                            interpolatedPositionState.longValue = advanceSmoothSliderPosition(
-                                currentDisplayedMs = interpolatedPositionState.longValue,
-                                targetSampleMs = latestPosition,
-                                deltaFrameMs = deltaMs,
-                                playbackSpeed = latestSpeed,
-                                durationMs = latestDuration,
-                                isPlaying = true,
-                                isBuffering = latestBuffering,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        val displaySeconds by remember(duration) {
-            androidx.compose.runtime.derivedStateOf {
-                val pos = videoSliderDragValue?.let { (it * duration).toLong() }
-                    ?: interpolatedPositionState.longValue
-                (pos / 1000L).coerceAtLeast(0L)
-            }
-        }
-        Text(
-            text = formatTime(displaySeconds * 1000L),
-            color = Color.White,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-        )
-        val videoProgress by remember(duration) {
-            androidx.compose.runtime.derivedStateOf {
-                if (duration > 0L) {
-                    ((interpolatedPositionState.longValue / 100L) * 100f / duration.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-            }
-        }
-        Slider(
-            value = videoSliderDragValue ?: videoProgress,
-            onValueChange = { value ->
-                videoSliderDragValue = value
-            },
-            onValueChangeFinished = {
-                videoSliderDragValue?.let { frac ->
-                    playerController.seekTo((frac * duration).toLong())
-                }
-                videoSliderDragValue = null
-            },
-            colors = SliderDefaults.colors(
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                thumbColor = MaterialTheme.colorScheme.primary
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 8.dp)
-        )
-        Text(
-            text = formatTime(duration),
-            color = Color.White.copy(alpha = 0.85f),
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-        )
-    }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun VideoSubtitlesLiveSlot(
-    cues: List<SubtitleCue>,
-    playerController: PlayerController,
-    style: SubtitleStyle,
-    modifier: Modifier = Modifier
-) {
-    val tick by playerController.playbackTick.collectAsStateWithLifecycle()
-    VideoSubtitlesSlot(
-        cues = cues,
-        positionMs = tick.positionMs,
-        style = style,
-        modifier = modifier
-    )
-}
-
-@Composable
-fun ActionChip(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    tint: Color? = null,
-    isSelected: Boolean = false
-) {
-    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
-        ),
-        label = "ActionChipScale"
-    )
-
-    Surface(
-        onClick = onClick,
-        interactionSource = interactionSource,
-        shape = RoundedCornerShape(50),
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                else if (tint != null) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                else MaterialTheme.colorScheme.surfaceContainerHighest,
-        border = if (isSelected) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = Modifier
-            .height(48.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                modifier = Modifier.size(18.dp),
-                tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                       else tint ?: MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium),
-                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else tint ?: MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
-fun RelatedVideoCard(
-    video: MediaTrack,
-    onClick: () -> Unit
-) {
-    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
-        ),
-        label = "RelatedCardScale"
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(),
-                onClick = onClick
-            )
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(18.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-        ) {
-            if (video.artworkUrl != null) {
-                AsyncImage(
-                    model = com.example.tsuki.ui.components.rememberVideoCardImageModel(video.artworkUrl),
-                    contentDescription = video.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            if (video.durationMs > 0L) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = formatTime(video.durationMs),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            com.example.tsuki.ui.components.ChannelAvatar(
-                avatarUrl = video.channelThumbnailUrl,
-                channelName = video.artist,
-                size = 38.dp,
-                excludeArtworkUrl = video.artworkUrl
-            )
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = video.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = 14.sp),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                val subInfo = buildString {
-                    append(video.artist)
-                    if (!video.viewCountText.isNullOrBlank()) {
-                        append(" • ")
-                        append(video.viewCountText)
-                    }
-                    if (!video.publishedTimeText.isNullOrBlank()) {
-                        append(" • ")
-                        append(video.publishedTimeText)
-                    }
-                }
-
-                Text(
-                    text = subInfo,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-        }
-    }
-}
-
-private fun formatCount(count: Long): String {
-    return when {
-        count >= 1_000_000 -> String.format("%.1fM", count / 1_000_000.0)
-        count >= 1_000 -> String.format("%.1fK", count / 1_000.0)
-        else -> count.toString()
-    }
-}
-
-private fun formatTime(ms: Long): String {
-    val totalSeconds = ms / 1000
-    val seconds = totalSeconds % 60
-    val minutes = (totalSeconds / 60) % 60
-    val hours = totalSeconds / 3600
-    return if (hours > 0) {
-        String.format("%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format("%d:%02d", minutes, seconds)
-    }
-}
-
-@Composable
-fun VideoRelatedPagedSlot(
-    videoId: String,
-    modifier: Modifier = Modifier
-) {
 }
 

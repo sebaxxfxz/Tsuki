@@ -19,7 +19,7 @@ import java.io.OutputStreamWriter
 
 class TSukiBackupRepository(private val context: Context) {
 
-    private val subRepo = TSukiSubscriptionRepository.getInstance(context)
+    private val subRepo = com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>()
 
     suspend fun exportSubscriptionsAsNewPipe(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         try {
@@ -162,7 +162,7 @@ class TSukiBackupRepository(private val context: Context) {
         try {
             val subs = subRepo.getAllSubscriptions().first()
             val fav = HomePreferences(context).favoriteChannels.first()
-            val history = WatchHistoryManager.getInstance(context).getRecentHistory(200)
+            val history = com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentHistory(200)
             val root = JSONObject()
             root.put("subscriptions", JSONArray().apply {
                 (if (subs.isNotEmpty()) subs else fav.mapNotNull { e ->

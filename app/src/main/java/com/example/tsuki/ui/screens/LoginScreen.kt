@@ -94,7 +94,7 @@ private fun collectMergedCookies(cookieManager: CookieManager, sources: List<Str
 @Composable
 fun LoginScreen(
     authManager: YouTubeAuthManager,
-    innerTubeClient: TSukiInnerTubeClient = remember { TSukiInnerTubeClient.getInstance() },
+    innerTubeClient: TSukiInnerTubeClient = remember { com.example.tsuki.di.koinGet<TSukiInnerTubeClient>() },
     onLoginSuccess: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier

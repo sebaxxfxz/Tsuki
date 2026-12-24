@@ -7,7 +7,7 @@ import com.example.tsuki.network.TSukiInnerTubeClient
 object YouTubeLyricsProvider : LyricsProvider {
     override val name: String = "YouTube"
     private const val TAG = "YouTubeLyrics"
-    private val client by lazy { TSukiInnerTubeClient.getInstance() }
+    private val client by lazy { com.example.tsuki.di.koinGet<TSukiInnerTubeClient>() }
 
     override suspend fun getLyrics(
         id: String,

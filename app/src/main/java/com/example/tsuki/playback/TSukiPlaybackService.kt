@@ -64,6 +64,7 @@ class TSukiPlaybackService : MediaLibraryService() {
     companion object {
         const val COMMAND_SET_AUDIO_OUTPUT = "com.example.tsuki.SET_AUDIO_OUTPUT"
         const val EXTRA_AUDIO_OUTPUT_AUTO = "auto"
+        private const val ANDROID_AUTO_PACKAGE = "com.google.android.projection.gearhead"
         const val EXTRA_AUDIO_DEVICE_TYPE = "device_type"
         const val EXTRA_AUDIO_DEVICE_NAME = "device_name"
         const val EXTRA_AUDIO_DEVICE_ADDRESS = "device_address"
@@ -155,6 +156,7 @@ class TSukiPlaybackService : MediaLibraryService() {
         private set
     @Volatile private var currentPreferredAudioPref: AudioOutputPreference? = null
     private var routeDeviceCallback: AudioDeviceCallback? = null
+    private var volumeKeys: ScreenOffVolumeKeySession? = null
     @Volatile private var isTransitioningTrack: Boolean = false
     private val transitionLock = Any()
     private var transitionWakeLock: android.os.PowerManager.WakeLock? = null
@@ -319,18 +321,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-            .setBufferDurationsMs(
-                60_000,
-                120_000,
-                1_500,
-                3_000
-            )
-            .setTargetBufferBytes(32 * 1024 * 1024)
-            .setBackBuffer(3_000, false)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        val loadControl = AudioBurstLoadControl(60_000, 120_000, 1_500, 3_000, 32 * 1024 * 1024, 3_000)
 
         val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -357,7 +348,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             .setMediaSourceFactory(mergedMediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(5000)
             .setSeekForwardIncrementMs(5000)
@@ -387,6 +378,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                volumeKeys?.update()
                 if (isPlaying) {
                     endTrackTransition()
                     serviceMainHandler.post { repromoteForeground() }
@@ -443,6 +435,7 @@ class TSukiPlaybackService : MediaLibraryService() {
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
+            putExtra("open_player", true)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val sessionActivityPendingIntent = PendingIntent.getActivity(
@@ -459,25 +452,25 @@ class TSukiPlaybackService : MediaLibraryService() {
             override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
                 super.setShuffleModeEnabled(shuffleModeEnabled)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    PlayerController.getInstance(this@TSukiPlaybackService).setShuffleInternal(shuffleModeEnabled)
+                    com.example.tsuki.di.koinGet<PlayerController>().setShuffleInternal(shuffleModeEnabled)
                 }
             }
 
             override fun setRepeatMode(repeatMode: Int) {
                 super.setRepeatMode(repeatMode)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    PlayerController.getInstance(this@TSukiPlaybackService).setRepeatModeInternal(repeatMode)
+                    com.example.tsuki.di.koinGet<PlayerController>().setRepeatModeInternal(repeatMode)
                 }
             }
 
             override fun hasNextMediaItem(): Boolean {
-                val ctrl = PlayerController.getInstance(this@TSukiPlaybackService)
+                val ctrl = com.example.tsuki.di.koinGet<PlayerController>()
                 val s = ctrl.uiState.value
                 return s.queue.isNotEmpty() && (s.queueIndex < s.queue.lastIndex || s.repeatMode != Player.REPEAT_MODE_OFF || s.shuffleEnabled)
             }
 
             override fun hasPreviousMediaItem(): Boolean {
-                val ctrl = PlayerController.getInstance(this@TSukiPlaybackService)
+                val ctrl = com.example.tsuki.di.koinGet<PlayerController>()
                 val s = ctrl.uiState.value
                 return s.queue.isNotEmpty() && (s.queueIndex > 0 || s.repeatMode != Player.REPEAT_MODE_OFF || s.shuffleEnabled)
             }
@@ -485,28 +478,28 @@ class TSukiPlaybackService : MediaLibraryService() {
             override fun seekToNextMediaItem() {
                 android.util.Log.d("TSukiMediaButton", "seekToNextMediaItem")
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    PlayerController.getInstance(this@TSukiPlaybackService).playNext()
+                    com.example.tsuki.di.koinGet<PlayerController>().playNext()
                 }
             }
 
             override fun seekToPreviousMediaItem() {
                 android.util.Log.d("TSukiMediaButton", "seekToPreviousMediaItem")
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    PlayerController.getInstance(this@TSukiPlaybackService).playPrevious()
+                    com.example.tsuki.di.koinGet<PlayerController>().playPrevious()
                 }
             }
 
             override fun seekToNext() {
                 android.util.Log.d("TSukiMediaButton", "seekToNext")
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    PlayerController.getInstance(this@TSukiPlaybackService).playNext()
+                    com.example.tsuki.di.koinGet<PlayerController>().playNext()
                 }
             }
 
             override fun seekToPrevious() {
                 android.util.Log.d("TSukiMediaButton", "seekToPrevious")
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    PlayerController.getInstance(this@TSukiPlaybackService).playPrevious()
+                    com.example.tsuki.di.koinGet<PlayerController>().playPrevious()
                 }
             }
 
@@ -579,9 +572,28 @@ class TSukiPlaybackService : MediaLibraryService() {
             }
         }
 
+        volumeKeys = ScreenOffVolumeKeySession(
+            context = this,
+            player = { delegatingForwardingPlayer },
+            isCarConnected = {
+                mediaLibrarySession?.connectedControllers
+                    ?.any { it.packageName == ANDROID_AUTO_PACKAGE } == true
+            }
+        )
+        serviceScope?.launch {
+            eqPrefs.volumeKeyTrackSkip.collect { enabled ->
+                withContext(Dispatchers.Main) { volumeKeys?.enabled = enabled }
+            }
+        }
+
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val devCb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                volumeKeys?.update()
+            }
+
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                volumeKeys?.update()
                 val activePref = currentPreferredAudioPref ?: return
                 if (resolveAudioDeviceInfo(this@TSukiPlaybackService, activePref) == null) {
                     serviceMainHandler.post {
@@ -634,7 +646,7 @@ class TSukiPlaybackService : MediaLibraryService() {
         }
 
         setMediaNotificationProvider(cachingProvider)
-        val controller = PlayerController.getInstance(this@TSukiPlaybackService)
+        val controller = com.example.tsuki.di.koinGet<PlayerController>()
         serviceScope?.launch {
             controller.uiState
                 .map { Triple(it.shuffleEnabled, it.repeatMode, it.isPlaying) }
@@ -692,7 +704,7 @@ class TSukiPlaybackService : MediaLibraryService() {
                     }
                     val fav = if (sig.mediaId.isNotBlank()) {
                         runCatching {
-                            com.example.tsuki.data.local.FavoritesManager.getInstance(this@TSukiPlaybackService).isFavorite(sig.mediaId)
+                            com.example.tsuki.di.koinGet<com.example.tsuki.data.local.FavoritesManager>().isFavorite(sig.mediaId)
                         }.getOrDefault(false)
                     } else false
                     com.example.tsuki.ui.widget.TSukiWidgetManager.onPlaybackStateChanged(
@@ -843,6 +855,8 @@ class TSukiPlaybackService : MediaLibraryService() {
             }
         }
         activePlayerListener = null
+        volumeKeys?.release()
+        volumeKeys = null
         if (instance === this) {
             instance = null
         }

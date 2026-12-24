@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xtr_audio_original">Audio original</string>
+    <string name="xtr_subs_exact">%1$d suscriptores</string>
+    <string name="xtr_subs_k">%1$s K suscriptores</string>
+    <string name="xtr_subs_m">%1$s M suscriptores</string>
+    <string name="xtr_suffix_dubbed"> (Doblado)</string>
+    <string name="xtr_suffix_original"> (Original)</string>
+    <string name="xtr_track_n">Pista %1$d</string>
+    <string name="xtr_videos_exact">%1$d videos</string>
+    <string name="xtr_videos_k">%1$s K videos</string>
+    <string name="xtr_videos_m">%1$s M videos</string>
+</resources>

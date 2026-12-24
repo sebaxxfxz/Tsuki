@@ -56,7 +56,8 @@ object AppleMusicCanvas : AppleCanvasGateway {
             artist = artist,
             album = album,
             storefront = storefront,
-            type = "albums"
+            type = "albums",
+            durationMs = null
         )
     }
 
@@ -64,18 +65,20 @@ object AppleMusicCanvas : AppleCanvasGateway {
         song: String,
         artist: String,
         album: String?,
-        storefront: String
+        storefront: String,
+        durationMs: Long?
     ): CanvasArtwork? = withContext(Dispatchers.IO) {
         searchAndFetchMotion(
             term = song,
             artist = artist,
             album = album,
             storefront = storefront,
-            type = "songs"
+            type = "songs",
+            durationMs = durationMs
         )
     }
 
-    private suspend fun executeAmpGet(
+    internal suspend fun executeAmpGet(
         url: String,
         configure: HttpRequestBuilder.() -> Unit
     ): HttpResponse? {
@@ -106,7 +109,8 @@ object AppleMusicCanvas : AppleCanvasGateway {
         artist: String,
         album: String?,
         storefront: String,
-        type: String
+        type: String,
+        durationMs: Long?
     ): CanvasArtwork? {
         return runCatching {
             var query = if (term.contains(artist, ignoreCase = true)) term else "$artist $term"
@@ -129,24 +133,23 @@ object AppleMusicCanvas : AppleCanvasGateway {
                 ?: return@runCatching null
 
             val isAlbumSearch = type == "albums"
-            val scored = AppleEditorialParser.scoreSearchResults(
+            val winners = AppleEditorialParser.rankSearchResults(
                 results = results,
                 term = term,
                 artist = artist,
                 album = album,
-                isAlbumSearch = isAlbumSearch
+                isAlbumSearch = isAlbumSearch,
+                durationMs = durationMs
             )
 
-            for ((score, obj) in scored) {
-                if (score < 12) continue
+            for (obj in winners) {
                 val attributes = obj["attributes"]?.jsonObject ?: continue
                 val resultArtistName = attributes["artistName"]?.jsonPrimitive?.contentOrNull ?: ""
-                val resultName = attributes["name"]?.jsonPrimitive?.contentOrNull ?: term
-                val collectionName = attributes["collectionName"]?.jsonPrimitive?.contentOrNull
+                val resultName = attributes["name"]?.jsonPrimitive?.contentOrNull ?: continue
                 val albumId = AppleEditorialParser.extractAlbumId(obj, attributes)
                 if (albumId == null || albumId.startsWith("pl.")) continue
 
-                val editorialVideo = attributes["editorialVideo"]?.jsonObject
+                val editorialVideo = AppleEditorialParser.editorialVideoOf(obj, attributes)
                 if (editorialVideo != null) {
                     val urls = AppleEditorialParser.extractEditorialVideoUrls(editorialVideo)
                     if (!urls.first.isNullOrBlank() || !urls.second.isNullOrBlank()) {
@@ -154,7 +157,11 @@ object AppleMusicCanvas : AppleCanvasGateway {
                             name = resultName,
                             artist = resultArtistName,
                             albumId = albumId,
-                            albumName = if (isAlbumSearch) resultName else collectionName,
+                            albumName = if (isAlbumSearch) {
+                                resultName
+                            } else {
+                                AppleEditorialParser.albumNameOf(obj, attributes)
+                            },
                             animated = urls.first,
                             animatedVertical = urls.second
                         )
@@ -176,6 +183,14 @@ object AppleMusicCanvas : AppleCanvasGateway {
             if (it is CancellationException) throw it
             Log.w("AppleMusicCanvas", "search failed: ${it.message}")
         }.getOrNull()
+    }
+
+    internal suspend fun fetchAlbumName(albumId: String, storefront: String): String? {
+        if (albumId.isBlank()) return null
+        val response = executeAmpGet("$BASE_URL/v1/catalog/$storefront/albums/$albumId") {} ?: return null
+        if (response.status.value !in 200..299) return null
+        val album = parseObject(response.bodyAsText())?.get("data")?.jsonArray?.firstOrNull()?.jsonObject
+        return album?.get("attributes")?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
     }
 
     private suspend fun fetchAlbumMotion(
@@ -237,7 +252,8 @@ object ProxyCanvasClient : ProxyCanvasGateway {
     override suspend fun fetchBySong(
         song: String,
         artist: String,
-        storefront: String
+        storefront: String,
+        durationMs: Long?
     ): CanvasArtwork? = withContext(Dispatchers.IO) {
         runCatching {
             val response = AppleMusicCanvas.httpClient.get("https://artwork.boidu.dev/") {
@@ -251,18 +267,11 @@ object ProxyCanvasClient : ProxyCanvasGateway {
                 json.decodeFromString<JsonObject>(response.bodyAsText())
             }.getOrNull() ?: return@runCatching null
 
-            val animated = root["animated"]?.jsonPrimitive?.contentOrNull
-            val vertical = root["animatedVertical"]?.jsonPrimitive?.contentOrNull
-            if (animated.isNullOrBlank() && vertical.isNullOrBlank()) return@runCatching null
-
-            CanvasArtwork(
-                name = root["name"]?.jsonPrimitive?.contentOrNull ?: song,
-                artist = root["artist"]?.jsonPrimitive?.contentOrNull ?: artist,
-                albumId = root["albumId"]?.jsonPrimitive?.contentOrNull ?: "",
-                albumName = root["albumName"]?.jsonPrimitive?.contentOrNull,
-                animated = animated,
-                animatedVertical = vertical
-            )
+            val artwork = ProxyArtworkParser.parse(root) ?: return@runCatching null
+            if (artwork.albumName != null) return@runCatching artwork
+            val albumName = AppleMusicCanvas.fetchAlbumName(artwork.albumId, storefront)
+                ?: return@runCatching null
+            artwork.copy(albumName = albumName)
         }.onFailure {
             if (it is CancellationException) throw it
             Log.w("ProxyCanvasClient", "proxy failed: ${it.message}")

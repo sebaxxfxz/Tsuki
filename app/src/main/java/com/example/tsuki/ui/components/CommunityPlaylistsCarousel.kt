@@ -82,7 +82,7 @@ fun CommunityPlaylistsCarousel(
 
     HorizontalCenteredHeroCarousel(
         state = rememberCarouselState { distinctEntries.size },
-        maxItemWidth = heroMaxWidth,
+        preferredItemWidth = heroMaxWidth,
         itemSpacing = 10.dp,
         contentPadding = PaddingValues(horizontal = 16.dp),
         modifier = modifier
@@ -154,7 +154,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                     CommunityMosaicCover(
                         playlistThumb = entry.playlist.thumbnailUrl,
                         tracks = entry.previewTracks,
-                        modifier = Modifier.size(112.dp)
+                        modifier = Modifier.size(112.dp).tsukiSharedArtwork(entry.playlist.id)
                     )
 
                     Column(
@@ -222,19 +222,25 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                         }
                     } else {
                         tracks.forEach { track ->
+                            val nowPlaying = LocalNowPlaying.current
+                            val isCurrent = nowPlaying.matches(track)
+                            val flightSource = rememberFlightSource(track, 12f)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onPlayTrack(track) }
+                                    .clickable {
+                                        flightSource.launch()
+                                        onPlayTrack(track)
+                                    }
                                     .padding(vertical = 2.dp)
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.size(48.dp)
+                                    modifier = Modifier.size(48.dp).then(flightSource.modifier)
                                 ) {
                                     AsyncImage(
                                         model = rememberListImageModel(track.artworkUrl),
@@ -242,6 +248,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    if (isCurrent) NowPlayingVeil(nowPlaying.isPlaying)
                                 }
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -251,7 +258,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                                         text = track.title,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )

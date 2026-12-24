@@ -81,7 +81,7 @@ fun ArtistChannelsCarousel(
                         1.5.dp,
                         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                     ),
-                    modifier = Modifier.size(112.dp)
+                    modifier = Modifier.size(112.dp).tsukiSharedArtwork(artist.browseId)
                 ) {
                     if (avatarUrl.isNullOrBlank()) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -153,10 +153,10 @@ fun FeaturedAlbumsCarousel(
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shadowElevation = 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
+                        .tsukiSharedArtwork(album.browseId)
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         AsyncImage(

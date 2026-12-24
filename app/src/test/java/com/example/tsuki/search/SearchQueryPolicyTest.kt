@@ -48,10 +48,10 @@ class SearchQueryPolicyTest {
     }
 
     @Test
-    fun normalizeSuggestionsCapsAtSixAndRemovesDuplicatesAndExactMatch() {
-        val raw = listOf("daft", "daft punk", "DAFT PUNK", "daft 1", "daft 2", "daft 3", "daft 4", "daft 5", "daft 6")
+    fun normalizeSuggestionsCapsAtMaxAndRemovesDuplicatesAndExactMatch() {
+        val raw = listOf("daft", "daft punk", "DAFT PUNK", "daft 1", "daft 2", "daft 3", "daft 4", "daft 5", "daft 6", "daft 7", "daft 8")
         val results = SearchQueryPolicy.normalizeSuggestions(raw, "daft")
-        assertEquals(6, results.size)
+        assertEquals(SearchQueryPolicy.MAX_SUGGESTIONS, results.size)
         assertFalse(results.any { it.text.equals("daft", ignoreCase = true) })
         assertEquals("daft punk", results.first().text)
     }

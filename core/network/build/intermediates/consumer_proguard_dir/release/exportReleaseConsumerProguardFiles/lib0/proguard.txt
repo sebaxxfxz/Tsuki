@@ -1,0 +1,3 @@
+-keep class com.example.tsuki.network.** { *; }
+-keep class com.example.tsuki.artist.** { *; }
+-keep class com.example.tsuki.search.** { *; }

@@ -1,9 +1,8 @@
 package com.example.tsuki.ui.viewmodels
 
-import android.app.Application
 import androidx.compose.runtime.Immutable
-import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.tsuki.auth.YouTubeAuthManager
 import com.example.tsuki.data.local.SearchHistoryStore
@@ -64,15 +63,15 @@ data class VideoSearchUiState(
 }
 
 class VideoSearchViewModel(
-    application: Application,
-    private val savedStateHandle: SavedStateHandle
-) : AndroidViewModel(application) {
+    private val savedStateHandle: SavedStateHandle,
+    private val connectivity: ConnectivityObserver,
+    private val historyStore: SearchHistoryStore,
+    private val authManager: YouTubeAuthManager,
+    private val innerTubeClient: TSukiInnerTubeClient,
+    private val suggestClient: SearchSuggestClient,
+    extractor: YouTubeExtractor
+) : ViewModel() {
 
-    private val connectivity = ConnectivityObserver.getInstance(application)
-    private val historyStore = SearchHistoryStore(application)
-    private val authManager = YouTubeAuthManager(application)
-    private val innerTubeClient = TSukiInnerTubeClient.getInstance()
-    private val suggestClient = SearchSuggestClient(innerTubeClient)
     private val coordinator = SearchRequestCoordinator(viewModelScope)
 
     @Volatile
@@ -81,7 +80,7 @@ class VideoSearchViewModel(
     private val engine = VideoSearchEngine(
         DefaultVideoSearchDataSource(
             innerTubeClient = innerTubeClient,
-            extractor = YouTubeExtractor(),
+            extractor = extractor,
             authProvider = { authContext }
         )
     )

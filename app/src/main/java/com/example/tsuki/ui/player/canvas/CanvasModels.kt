@@ -23,14 +23,14 @@ data class CanvasArtwork(
 
 interface AppleCanvasGateway {
     suspend fun fetchByAlbum(album: String, artist: String, storefront: String): CanvasArtwork?
-    suspend fun fetchBySong(song: String, artist: String, album: String?, storefront: String): CanvasArtwork?
+    suspend fun fetchBySong(song: String, artist: String, album: String?, storefront: String, durationMs: Long? = null): CanvasArtwork?
 }
 
 interface ProxyCanvasGateway {
-    suspend fun fetchBySong(song: String, artist: String, storefront: String): CanvasArtwork?
+    suspend fun fetchBySong(song: String, artist: String, storefront: String, durationMs: Long? = null): CanvasArtwork?
 }
 
 interface TidalCanvasGateway {
-    suspend fun fetchBySong(song: String, artist: String, album: String?): CanvasArtwork?
+    suspend fun fetchBySong(song: String, artist: String, album: String?, durationMs: Long? = null): CanvasArtwork?
     suspend fun fetchByAlbum(album: String, artist: String): CanvasArtwork?
 }

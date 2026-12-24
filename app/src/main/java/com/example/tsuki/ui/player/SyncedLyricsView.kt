@@ -84,11 +84,11 @@ fun SyncedLyricsView(
     var currentLyrics by remember(lyrics) { mutableStateOf(lyrics) }
 
     val resolvedVideoId = videoId ?: runCatching {
-        com.example.tsuki.playback.PlayerController.getInstance(context).uiState.value.currentTrack?.id
+        com.example.tsuki.di.koinGet<com.example.tsuki.playback.PlayerController>().uiState.value.currentTrack?.id
     }.getOrNull().orEmpty()
 
     val currentTrack = runCatching {
-        com.example.tsuki.playback.PlayerController.getInstance(context).uiState.value.currentTrack
+        com.example.tsuki.di.koinGet<com.example.tsuki.playback.PlayerController>().uiState.value.currentTrack
     }.getOrNull()
 
     val lyricsPrefs = remember { com.example.tsuki.data.local.PlayerPreferences(context) }
@@ -201,7 +201,8 @@ fun SyncedLyricsView(
                     val smoothPosState = rememberSmoothPositionState(
                         basePositionMsProvider = livePositionProvider ?: { currentPositionMs },
                         isPlaying = isPlaying,
-                        playbackSpeed = playbackSpeed
+                        playbackSpeed = playbackSpeed,
+                        tickIntervalMs = 200L
                     )
                     val derivedIndex by remember(currentLyrics, lyricsSyncOffset) {
                         androidx.compose.runtime.derivedStateOf {
@@ -318,7 +319,7 @@ fun SyncedLyricsView(
                         val artist = currentTrack?.artist.orEmpty()
                         val id = if (resolvedVideoId.isNotEmpty()) resolvedVideoId else (currentTrack?.id.orEmpty())
                         if (id.isNotEmpty()) {
-                            com.example.tsuki.data.local.LyricsDatabase.getInstance(context)
+                            com.example.tsuki.di.koinGet<com.example.tsuki.data.local.LyricsDatabase>()
                                 .saveLyrics(id, title, artist, lrcString, "USER")
                         }
                     }

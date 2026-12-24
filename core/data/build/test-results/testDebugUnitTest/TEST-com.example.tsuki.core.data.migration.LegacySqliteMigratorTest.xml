@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.tsuki.core.data.migration.LegacySqliteMigratorTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-24T03:14:08.024Z" hostname="device" time="0.036">
+  <properties/>
+  <testcase name="isolatesCorruptedLegacyDatabaseAndMigratesHealthyOnes" classname="com.example.tsuki.core.data.migration.LegacySqliteMigratorTest" time="0.023"/>
+  <testcase name="migratesAllEightLegacyDatabasesAndTwelveTables" classname="com.example.tsuki.core.data.migration.LegacySqliteMigratorTest" time="0.012"/>
+  <testcase name="respectsDisabledFlag" classname="com.example.tsuki.core.data.migration.LegacySqliteMigratorTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

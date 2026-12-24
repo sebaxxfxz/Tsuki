@@ -48,7 +48,8 @@ object TidalCanvasClient : TidalCanvasGateway {
     override suspend fun fetchBySong(
         song: String,
         artist: String,
-        album: String?
+        album: String?,
+        durationMs: Long?
     ): CanvasArtwork? = withContext(Dispatchers.IO) {
         val query = buildString {
             if (!album.isNullOrBlank()) {
@@ -67,7 +68,9 @@ object TidalCanvasClient : TidalCanvasGateway {
             types = "TRACKS",
             songValidation = song,
             artistValidation = artist,
-            albumValidation = null
+            albumValidation = null,
+            durationMs = durationMs,
+            albumHint = album
         )
     }
 
@@ -90,7 +93,9 @@ object TidalCanvasClient : TidalCanvasGateway {
         types: String,
         songValidation: String?,
         artistValidation: String?,
-        albumValidation: String?
+        albumValidation: String?,
+        durationMs: Long? = null,
+        albumHint: String? = null
     ): CanvasArtwork? {
         return runCatching {
             val response = httpClient.get(BASE_URL) {
@@ -107,7 +112,9 @@ object TidalCanvasClient : TidalCanvasGateway {
                 types = types,
                 songValidation = songValidation,
                 artistValidation = artistValidation,
-                albumValidation = albumValidation
+                albumValidation = albumValidation,
+                durationMs = durationMs,
+                albumHint = albumHint
             )
         }.onFailure {
             if (it is CancellationException) throw it

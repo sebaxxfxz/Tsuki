@@ -17,7 +17,13 @@ import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.ln
 
-class TSukiNeuroEngine private constructor(private val appContext: Context) {
+class TSukiNeuroEngine(context: Context) {
+
+    private val appContext: Context = context.applicationContext
+
+    init {
+        activeInstance = this
+    }
 
     companion object {
         private const val TAG = "TSukiNeuroEngine"
@@ -60,17 +66,14 @@ class TSukiNeuroEngine private constructor(private val appContext: Context) {
         private const val PERSONA_STABILITY_THRESHOLD = 3
         private const val PERSONA_MAX_STABILITY = 10
 
-        @Volatile private var instance: TSukiNeuroEngine? = null
-
-        fun getInstance(context: Context): TSukiNeuroEngine =
-            instance ?: synchronized(this) {
-                instance ?: TSukiNeuroEngine(context.applicationContext).also { instance = it }
-            }
+        @Volatile private var activeInstance: TSukiNeuroEngine? = null
 
         private fun requireInstance(): TSukiNeuroEngine =
-            instance ?: error("TSukiNeuroEngine not initialized. Call getInstance(context) first.")
+            activeInstance
+                ?: com.example.tsuki.di.koinGetOrNull<TSukiNeuroEngine>()
+                ?: error("TSukiNeuroEngine not initialized.")
 
-        suspend fun initialize(context: Context) = getInstance(context).initialize()
+        suspend fun initialize(context: Context) = requireInstance().initialize()
         suspend fun rank(candidates: List<MediaTrack>): List<MediaTrack> =
             requireInstance().rank(candidates, emptySet())
         suspend fun rank(candidates: List<MediaTrack>, userSubs: Set<String>): List<MediaTrack> =
@@ -82,10 +85,10 @@ class TSukiNeuroEngine private constructor(private val appContext: Context) {
         suspend fun completeOnboarding(selectedTopics: Set<String>) =
             requireInstance().completeOnboarding(selectedTopics)
         suspend fun bootstrapFromSubscriptions(context: Context, channelNames: List<String>) =
-            getInstance(context).bootstrapFromSubscriptions(channelNames)
+            requireInstance().bootstrapFromSubscriptions(channelNames)
         suspend fun getBrainSnapshot(): TSukiBrain = requireInstance().getBrainSnapshot()
         fun getPersona(brain: TSukiBrain): TSukiPersona = requireInstance().getPersona(brain)
-        suspend fun resetBrain(context: Context? = null) = if (context != null) getInstance(context).resetBrain() else requireInstance().resetBrain()
+        suspend fun resetBrain(context: Context? = null) = requireInstance().resetBrain()
         val TOPIC_CATEGORIES get() = TSukiTopicCatalog.TOPIC_CATEGORIES
     }
 

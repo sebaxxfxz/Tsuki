@@ -51,7 +51,7 @@ data class VideoWatchProgress(
         get() = VideoWatchProgressStore.isWatched(progressFraction)
 }
 
-class VideoWatchProgressStore private constructor(private val context: Context) {
+class VideoWatchProgressStore(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -188,15 +188,6 @@ class VideoWatchProgressStore private constructor(private val context: Context) 
         const val END_RESTART_PERCENT = 0.98f
         const val MAX_LIVE_DURATION_MS = 4 * 60 * 60 * 1000L
 
-        @Volatile
-        private var instance: VideoWatchProgressStore? = null
-
-        fun getInstance(context: Context): VideoWatchProgressStore {
-            return instance ?: synchronized(this) {
-                instance ?: VideoWatchProgressStore(context.applicationContext).also { instance = it }
-            }
-        }
-
         fun shouldResume(positionMs: Long, durationMs: Long): Boolean {
             if (positionMs <= MIN_RESUME_POSITION_MS) return false
             if (durationMs > 0L) {
@@ -242,7 +233,7 @@ fun WatchProgressSaveEffect(
     isPlaying: Boolean,
     currentPositionMs: () -> Long,
     durationMs: () -> Long,
-    store: VideoWatchProgressStore = VideoWatchProgressStore.getInstance(LocalContext.current)
+    store: VideoWatchProgressStore = com.example.tsuki.di.koinGet<VideoWatchProgressStore>()
 ) {
     val currentPositionProvider by rememberUpdatedState(currentPositionMs)
     val durationProvider by rememberUpdatedState(durationMs)

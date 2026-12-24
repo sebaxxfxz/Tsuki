@@ -1,25 +1,30 @@
 package com.example.tsuki.data.local
 
-import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import com.example.tsuki.core.data.db.TsukiDatabase
+import com.example.tsuki.core.data.db.dao.WatchHistoryDao
+import com.example.tsuki.core.data.db.entities.PlayEventEntity
+import com.example.tsuki.core.data.db.entities.WatchHistoryEntity
+import com.example.tsuki.core.data.mapper.RoomEntityMappers.toAudioMediaTrack
+import com.example.tsuki.core.data.mapper.RoomEntityMappers.toMediaTrack
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.domain.model.MediaType
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-import java.util.Calendar
-import java.util.concurrent.ConcurrentHashMap
-
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Calendar
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class WatchHistoryEntry(
     val videoId: String,
@@ -32,103 +37,14 @@ data class WatchHistoryEntry(
     val watchDurationMs: Long
 )
 
-class WatchHistoryDbHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
-
-    override fun onConfigure(db: SQLiteDatabase) {
-        super.onConfigure(db)
-        db.enableWriteAheadLogging()
-    }
-
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_HISTORY (
-                video_id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                artist TEXT NOT NULL,
-                artwork_url TEXT,
-                is_video INTEGER NOT NULL DEFAULT 0,
-                play_count INTEGER NOT NULL DEFAULT 1,
-                last_played INTEGER NOT NULL,
-                watch_duration INTEGER NOT NULL DEFAULT 0
-            )
-            """.trimIndent()
-        )
-        db.execSQL(SQL_CREATE_PLAY_EVENTS)
-        createIndexes(db)
-        db.execSQL(SQL_CREATE_MONTHLY_ROLLUPS)
-    }
-
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            db.execSQL(SQL_CREATE_PLAY_EVENTS)
-        }
-        if (oldVersion < 3) {
-            runCatching {
-                db.execSQL("ALTER TABLE $TABLE_PLAY_EVENTS ADD COLUMN session_id TEXT")
-            }
-        }
-        if (oldVersion < 4) {
-            runCatching {
-                db.execSQL("ALTER TABLE $TABLE_PLAY_EVENTS ADD COLUMN album TEXT NOT NULL DEFAULT ''")
-            }
-            createIndexes(db)
-            runCatching {
-                db.execSQL(SQL_CREATE_MONTHLY_ROLLUPS)
-            }
-        }
-    }
-
-    private fun createIndexes(db: SQLiteDatabase) {
-        runCatching {
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_play_events_timestamp ON $TABLE_PLAY_EVENTS(timestamp)")
-        }
-        runCatching {
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_play_events_video_id ON $TABLE_PLAY_EVENTS(video_id)")
-        }
-        runCatching {
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_play_events_session_id ON $TABLE_PLAY_EVENTS(session_id)")
-        }
-    }
-
-    companion object {
-        const val DATABASE_NAME = "tsuki_history.db"
-        const val DATABASE_VERSION = 4
-        const val TABLE_HISTORY = "watch_history"
-        const val TABLE_PLAY_EVENTS = "play_events"
-        const val TABLE_MONTHLY_ROLLUPS = "monthly_rollups"
-        private val SQL_CREATE_PLAY_EVENTS = """
-            CREATE TABLE IF NOT EXISTS play_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                video_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                artist TEXT NOT NULL,
-                artwork_url TEXT,
-                timestamp INTEGER NOT NULL,
-                play_time_ms INTEGER NOT NULL DEFAULT 0,
-                session_id TEXT,
-                album TEXT NOT NULL DEFAULT ''
-            )
-        """.trimIndent()
-        private val SQL_CREATE_MONTHLY_ROLLUPS = """
-            CREATE TABLE IF NOT EXISTS monthly_rollups (
-                month_start_ms INTEGER PRIMARY KEY,
-                total_time_ms INTEGER NOT NULL DEFAULT 0,
-                total_plays INTEGER NOT NULL DEFAULT 0,
-                unique_songs INTEGER NOT NULL DEFAULT 0,
-                unique_artists INTEGER NOT NULL DEFAULT 0,
-                top_songs_json TEXT NOT NULL DEFAULT '[]',
-                top_artists_json TEXT NOT NULL DEFAULT '[]',
-                updated_at_ms INTEGER NOT NULL DEFAULT 0
-            )
-        """.trimIndent()
-    }
-}
-
-class WatchHistoryManager private constructor(context: Context) {
+class WatchHistoryManager(
+    context: Context,
+    private val db: TsukiDatabase,
+    private val scrobbleCoordinator: com.example.tsuki.data.scrobble.ScrobbleCoordinator
+) {
 
     private val appContext = context.applicationContext
-    internal val dbHelper = WatchHistoryDbHelper(appContext)
+    internal val dao: WatchHistoryDao = db.watchHistoryDao()
     private val _historyVersion = MutableStateFlow(System.currentTimeMillis())
     val historyVersion: StateFlow<Long> = _historyVersion.asStateFlow()
     private val snapshotCache = ConcurrentHashMap<StatsPeriod, Pair<Long, StatsSnapshot>>()
@@ -137,10 +53,10 @@ class WatchHistoryManager private constructor(context: Context) {
     var privateMode: Boolean = false
         private set
 
-    private val privacyScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+    private val privacyScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     init {
-        val prefs = PlayerPreferences(context.applicationContext)
+        val prefs = PlayerPreferences(appContext)
         privacyScope.launch {
             prefs.privateMode.collect { privateMode = it }
         }
@@ -176,60 +92,8 @@ class WatchHistoryManager private constructor(context: Context) {
         val list = mutableListOf<MediaTrack>()
         val windowStart = System.currentTimeMillis() - 30L * 24L * 3600L * 1000L
         try {
-            val db = dbHelper.readableDatabase
-            val eventsQuery = """
-                SELECT pe.video_id, pe.title, pe.artist, pe.artwork_url, SUM(pe.play_time_ms) as total_time
-                FROM ${WatchHistoryDbHelper.TABLE_PLAY_EVENTS} pe
-                LEFT JOIN ${WatchHistoryDbHelper.TABLE_HISTORY} h ON pe.video_id = h.video_id
-                WHERE pe.timestamp >= ? AND (h.is_video IS NULL OR h.is_video = 0)
-                GROUP BY pe.video_id
-                HAVING total_time >= 120000
-                ORDER BY total_time DESC
-                LIMIT ?
-            """.trimIndent()
-            db.rawQuery(eventsQuery, arrayOf(windowStart.toString(), limit.toString())).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val videoId = cursor.getString(0) ?: continue
-                    list.add(
-                        MediaTrack(
-                            id = videoId,
-                            title = cursor.getString(1) ?: "",
-                            artist = cursor.getString(2) ?: "",
-                            artworkUrl = cursor.getString(3),
-                            isLocal = false,
-                            mediaType = MediaType.STREAM_AUDIO,
-                            videoId = videoId,
-                            isVideoItem = false
-                        )
-                    )
-                }
-            }
-            db.query(
-                WatchHistoryDbHelper.TABLE_HISTORY,
-                arrayOf("video_id", "title", "artist", "artwork_url"),
-                "is_video = 0 AND (play_count >= 2 OR watch_duration >= 120000)",
-                null,
-                null,
-                null,
-                "play_count DESC, watch_duration DESC",
-                limit.toString()
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val videoId = cursor.getString(0) ?: continue
-                    list.add(
-                        MediaTrack(
-                            id = videoId,
-                            title = cursor.getString(1) ?: "",
-                            artist = cursor.getString(2) ?: "",
-                            artworkUrl = cursor.getString(3),
-                            isLocal = false,
-                            mediaType = MediaType.STREAM_AUDIO,
-                            videoId = videoId,
-                            isVideoItem = false
-                        )
-                    )
-                }
-            }
+            list.addAll(dao.getSustainedAudioFromEvents(windowStart, 120000L, limit).map { it.toAudioMediaTrack() })
+            list.addAll(dao.getTopPlayedAudio(limit).map { it.toMediaTrack() })
         } catch (_: Exception) {}
         list.distinctBy { it.videoId ?: it.id }.take(limit)
     }
@@ -238,39 +102,18 @@ class WatchHistoryManager private constructor(context: Context) {
 
     suspend fun insertEntry(entry: WatchHistoryEntry) = withContext(Dispatchers.IO) {
         try {
-            val db = dbHelper.writableDatabase
-            db.beginTransaction()
-            try {
-                val exists = db.query(
-                    WatchHistoryDbHelper.TABLE_HISTORY,
-                    arrayOf("video_id"),
-                    "video_id = ?",
-                    arrayOf(entry.videoId),
-                    null, null, null
-                ).use { it.moveToFirst() }
-                if (exists) {
-                    db.execSQL(
-                        "UPDATE ${WatchHistoryDbHelper.TABLE_HISTORY} SET play_count = MAX(play_count, ?), " +
-                            "last_played = MAX(last_played, ?), watch_duration = MAX(watch_duration, ?) WHERE video_id = ?",
-                        arrayOf<Any>(entry.playCount, entry.lastPlayedTimestamp, entry.watchDurationMs, entry.videoId)
-                    )
-                } else {
-                    val values = ContentValues().apply {
-                        put("video_id", entry.videoId)
-                        put("title", entry.title)
-                        put("artist", entry.artist)
-                        put("artwork_url", entry.artworkUrl)
-                        put("is_video", if (entry.isVideoItem) 1 else 0)
-                        put("play_count", entry.playCount)
-                        put("last_played", entry.lastPlayedTimestamp)
-                        put("watch_duration", entry.watchDurationMs)
-                    }
-                    db.insert(WatchHistoryDbHelper.TABLE_HISTORY, null, values)
-                }
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
-            }
+            dao.insertOrMergeHistory(
+                WatchHistoryEntity(
+                    videoId = entry.videoId,
+                    title = entry.title,
+                    artist = entry.artist,
+                    artworkUrl = entry.artworkUrl,
+                    isVideo = if (entry.isVideoItem) 1 else 0,
+                    playCount = entry.playCount,
+                    lastPlayed = entry.lastPlayedTimestamp,
+                    watchDuration = entry.watchDurationMs
+                )
+            )
             _historyVersion.value = System.currentTimeMillis()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -280,52 +123,21 @@ class WatchHistoryManager private constructor(context: Context) {
     suspend fun recordPlayback(track: MediaTrack, watchDurationMs: Long = 0L) = withContext(Dispatchers.IO) {
         if (privateMode) return@withContext
         try {
-            val db = dbHelper.writableDatabase
             val videoId = track.videoId ?: track.id
             val now = System.currentTimeMillis()
-
-            db.beginTransaction()
-            try {
-                var playCount = 1
-                var existingDuration = 0L
-                db.query(
-                    WatchHistoryDbHelper.TABLE_HISTORY,
-                    arrayOf("play_count", "watch_duration"),
-                    "video_id = ?",
-                    arrayOf(videoId),
-                    null, null, null
-                ).use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        playCount = cursor.getInt(0) + 1
-                        existingDuration = cursor.getLong(1)
-                    }
-                }
-
-                val values = ContentValues().apply {
-                    put("video_id", videoId)
-                    put("title", track.title)
-                    put("artist", track.artist)
-                    put("artwork_url", track.artworkUrl)
-                    put("is_video", if (track.isVideoItem) 1 else 0)
-                    put("play_count", playCount)
-                    put("last_played", now)
-                    put("watch_duration", existingDuration + watchDurationMs)
-                }
-
-                db.insertWithOnConflict(
-                    WatchHistoryDbHelper.TABLE_HISTORY,
-                    null,
-                    values,
-                    SQLiteDatabase.CONFLICT_REPLACE
-                )
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
-            }
+            dao.recordPlayback(
+                videoId = videoId,
+                title = track.title,
+                artist = track.artist,
+                artworkUrl = track.artworkUrl,
+                isVideo = track.isVideoItem,
+                nowMs = now,
+                watchDurationMs = watchDurationMs
+            )
             _historyVersion.value = now
             try {
                 if (watchDurationMs > 0 && !privateMode) {
-                    com.example.tsuki.data.scrobble.ScrobbleCoordinator.getInstance(appContext)
+                    scrobbleCoordinator
                         .onPlaybackProgress(
                             title = track.title,
                             artist = track.artist,
@@ -341,140 +153,37 @@ class WatchHistoryManager private constructor(context: Context) {
     }
 
     suspend fun getRecentHistory(limit: Int = 30): List<WatchHistoryEntry> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<WatchHistoryEntry>()
         try {
-            val db = dbHelper.readableDatabase
-            db.query(
-                WatchHistoryDbHelper.TABLE_HISTORY,
-                null, null, null, null, null,
-                "last_played DESC",
-                limit.toString()
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    list.add(
-                        WatchHistoryEntry(
-                            videoId = cursor.getString(cursor.getColumnIndexOrThrow("video_id")),
-                            title = cursor.getString(cursor.getColumnIndexOrThrow("title")),
-                            artist = cursor.getString(cursor.getColumnIndexOrThrow("artist")),
-                            artworkUrl = cursor.getString(cursor.getColumnIndexOrThrow("artwork_url")),
-                            isVideoItem = cursor.getInt(cursor.getColumnIndexOrThrow("is_video")) == 1,
-                            playCount = cursor.getInt(cursor.getColumnIndexOrThrow("play_count")),
-                            lastPlayedTimestamp = cursor.getLong(cursor.getColumnIndexOrThrow("last_played")),
-                            watchDurationMs = cursor.getLong(cursor.getColumnIndexOrThrow("watch_duration"))
-                        )
-                    )
-                }
-            }
+            dao.getRecentHistory(limit).map { it.toEntry() }
         } catch (e: Exception) {
             e.printStackTrace()
+            emptyList()
         }
-        list
     }
 
     suspend fun getMostPlayedTracks(limit: Int = 15, days: Int = 14): List<MediaTrack> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<WatchHistoryEntry>()
         try {
-            val db = dbHelper.readableDatabase
             val cutoff = System.currentTimeMillis() - days * 24L * 3600L * 1000L
-            db.query(
-                WatchHistoryDbHelper.TABLE_HISTORY,
-                null,
-                "last_played > ?",
-                arrayOf(cutoff.toString()),
-                null, null,
-                "play_count DESC, last_played DESC",
-                limit.toString()
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    list.add(
-                        WatchHistoryEntry(
-                            videoId = cursor.getString(cursor.getColumnIndexOrThrow("video_id")),
-                            title = cursor.getString(cursor.getColumnIndexOrThrow("title")),
-                            artist = cursor.getString(cursor.getColumnIndexOrThrow("artist")),
-                            artworkUrl = cursor.getString(cursor.getColumnIndexOrThrow("artwork_url")),
-                            isVideoItem = cursor.getInt(cursor.getColumnIndexOrThrow("is_video")) == 1,
-                            playCount = cursor.getInt(cursor.getColumnIndexOrThrow("play_count")),
-                            lastPlayedTimestamp = cursor.getLong(cursor.getColumnIndexOrThrow("last_played")),
-                            watchDurationMs = cursor.getLong(cursor.getColumnIndexOrThrow("watch_duration"))
-                        )
-                    )
-                }
-            }
+            dao.getMostPlayedSince(cutoff, limit).map { it.toMediaTrack() }
         } catch (e: Exception) {
             e.printStackTrace()
-        }
-        list.map { entry ->
-            MediaTrack(
-                id = entry.videoId,
-                title = entry.title,
-                artist = entry.artist,
-                artworkUrl = entry.artworkUrl,
-                isLocal = false,
-                mediaType = if (entry.isVideoItem) MediaType.STREAM_VIDEO else MediaType.STREAM_AUDIO,
-                videoId = entry.videoId,
-                isVideoItem = entry.isVideoItem
-            )
+            emptyList()
         }
     }
 
     suspend fun getForgottenFavorites(limit: Int = 20): List<MediaTrack> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<WatchHistoryEntry>()
         try {
-            val db = dbHelper.readableDatabase
             val cutoff = System.currentTimeMillis() - 14L * 24L * 3600L * 1000L
-            db.query(
-                WatchHistoryDbHelper.TABLE_HISTORY,
-                null,
-                "last_played < ? AND play_count >= 2",
-                arrayOf(cutoff.toString()),
-                null, null,
-                "play_count DESC",
-                (limit * 3).toString()
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    list.add(
-                        WatchHistoryEntry(
-                            videoId = cursor.getString(cursor.getColumnIndexOrThrow("video_id")),
-                            title = cursor.getString(cursor.getColumnIndexOrThrow("title")),
-                            artist = cursor.getString(cursor.getColumnIndexOrThrow("artist")),
-                            artworkUrl = cursor.getString(cursor.getColumnIndexOrThrow("artwork_url")),
-                            isVideoItem = cursor.getInt(cursor.getColumnIndexOrThrow("is_video")) == 1,
-                            playCount = cursor.getInt(cursor.getColumnIndexOrThrow("play_count")),
-                            lastPlayedTimestamp = cursor.getLong(cursor.getColumnIndexOrThrow("last_played")),
-                            watchDurationMs = cursor.getLong(cursor.getColumnIndexOrThrow("watch_duration"))
-                        )
-                    )
-                }
-            }
+            dao.getForgottenFavorites(cutoff, limit * 3).shuffled().take(limit).map { it.toMediaTrack() }
         } catch (e: Exception) {
             e.printStackTrace()
-        }
-        list.shuffled().take(limit).map { entry ->
-            MediaTrack(
-                id = entry.videoId,
-                title = entry.title,
-                artist = entry.artist,
-                artworkUrl = entry.artworkUrl,
-                isLocal = false,
-                mediaType = if (entry.isVideoItem) MediaType.STREAM_VIDEO else MediaType.STREAM_AUDIO,
-                videoId = entry.videoId,
-                isVideoItem = entry.isVideoItem
-            )
+            emptyList()
         }
     }
 
     suspend fun clearHistory() = withContext(Dispatchers.IO) {
         try {
-            val db = dbHelper.writableDatabase
-            db.beginTransaction()
-            try {
-                db.delete(WatchHistoryDbHelper.TABLE_HISTORY, null, null)
-                db.delete(WatchHistoryDbHelper.TABLE_PLAY_EVENTS, null, null)
-                MonthlyRollupStore.clearRollups(db)
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
-            }
+            dao.clearHistoryAndStats()
             snapshotCache.clear()
             checkpointAndVacuum()
             _historyVersion.value = System.currentTimeMillis()
@@ -485,15 +194,7 @@ class WatchHistoryManager private constructor(context: Context) {
 
     suspend fun clearStats() = withContext(Dispatchers.IO) {
         try {
-            val db = dbHelper.writableDatabase
-            db.beginTransaction()
-            try {
-                db.delete(WatchHistoryDbHelper.TABLE_PLAY_EVENTS, null, null)
-                MonthlyRollupStore.clearRollups(db)
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
-            }
+            dao.clearStatsOnly()
             snapshotCache.clear()
             checkpointAndVacuum()
             _historyVersion.value = System.currentTimeMillis()
@@ -515,30 +216,26 @@ class WatchHistoryManager private constructor(context: Context) {
         if (playTimeMs <= 0) return@withContext
         if (privateMode) return@withContext
         try {
-            val db = dbHelper.writableDatabase
             val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(artist, album).ifBlank { artist.trim() }
-            val values = ContentValues().apply {
-                put("video_id", videoId)
-                put("title", title)
-                put("artist", cleanArtist)
-                put("artwork_url", artworkUrl)
-                put("timestamp", timestamp)
-                put("play_time_ms", playTimeMs)
-                put("session_id", sessionId)
-                put("album", album.trim())
-            }
-            db.insert(WatchHistoryDbHelper.TABLE_PLAY_EVENTS, null, values)
+            dao.insertPlayEvent(
+                PlayEventEntity(
+                    videoId = videoId,
+                    title = title,
+                    artist = cleanArtist,
+                    artworkUrl = artworkUrl,
+                    timestamp = timestamp,
+                    playTimeMs = playTimeMs,
+                    sessionId = sessionId,
+                    album = album.trim()
+                )
+            )
             if (playEventInsertCount.incrementAndGet() % 50 == 0) {
                 runCatching {
-                    MonthlyRollupStore.backfillClosedMonths(db, System.currentTimeMillis())
+                    MonthlyRollupStore.backfillClosedMonths(dao, System.currentTimeMillis())
                 }
-                try {
-                    db.delete(
-                        WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                        "id NOT IN (SELECT id FROM play_events WHERE id IS NOT NULL ORDER BY id DESC LIMIT 20000)",
-                        null
-                    )
-                } catch (_: Exception) {}
+                runCatching {
+                    dao.prunePlayEvents(20000)
+                }
             }
             snapshotCache.clear()
             _historyVersion.value = System.currentTimeMillis()
@@ -548,39 +245,25 @@ class WatchHistoryManager private constructor(context: Context) {
     }
 
     suspend fun getAllPlayEvents(limit: Int = 5000): List<com.example.tsuki.data.backup.BackupPlayEvent> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<com.example.tsuki.data.backup.BackupPlayEvent>()
         try {
-            val db = dbHelper.readableDatabase
-            db.query(
-                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("video_id", "title", "artist", "artwork_url", "timestamp", "play_time_ms"),
-                null,
-                null,
-                null,
-                null,
-                "timestamp DESC",
-                limit.coerceAtLeast(1).toString()
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val vid = cursor.getString(0).orEmpty()
-                    val playMs = cursor.getLong(5)
-                    if (vid.isBlank() || playMs <= 0L) continue
-                    result.add(
-                        com.example.tsuki.data.backup.BackupPlayEvent(
-                            videoId = vid,
-                            title = cursor.getString(1).orEmpty().ifBlank { vid },
-                            artist = cursor.getString(2).orEmpty(),
-                            artworkUrl = cursor.getString(3)?.takeIf { it.isNotBlank() },
-                            timestamp = cursor.getLong(4),
-                            playTimeMs = playMs
-                        )
+            dao.getAllPlayEvents(limit.coerceAtLeast(1)).mapNotNull { entity ->
+                if (entity.videoId.isBlank() || entity.playTimeMs <= 0L) {
+                    null
+                } else {
+                    com.example.tsuki.data.backup.BackupPlayEvent(
+                        videoId = entity.videoId,
+                        title = entity.title.ifBlank { entity.videoId },
+                        artist = entity.artist,
+                        artworkUrl = entity.artworkUrl?.takeIf { it.isNotBlank() },
+                        timestamp = entity.timestamp,
+                        playTimeMs = entity.playTimeMs
                     )
                 }
             }
         } catch (e: Exception) {
             e.printStackTrace()
+            emptyList()
         }
-        result
     }
 
     suspend fun importPlayEventIfAbsent(
@@ -593,28 +276,20 @@ class WatchHistoryManager private constructor(context: Context) {
     ): Boolean = withContext(Dispatchers.IO) {
         if (videoId.isBlank() || playTimeMs <= 0L) return@withContext false
         try {
-            val db = dbHelper.writableDatabase
-            val exists = db.query(
-                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("id"),
-                "video_id = ? AND timestamp = ? AND play_time_ms = ?",
-                arrayOf(videoId, timestamp.toString(), playTimeMs.toString()),
-                null,
-                null,
-                null,
-                "1"
-            ).use { it.moveToFirst() }
-            if (exists) return@withContext false
+            if (dao.existsPlayEvent(videoId, timestamp, playTimeMs)) return@withContext false
             val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(artist).ifBlank { artist.trim() }
-            val values = ContentValues().apply {
-                put("video_id", videoId)
-                put("title", title)
-                put("artist", cleanArtist)
-                put("artwork_url", artworkUrl)
-                put("timestamp", timestamp)
-                put("play_time_ms", playTimeMs)
-            }
-            db.insert(WatchHistoryDbHelper.TABLE_PLAY_EVENTS, null, values)
+            dao.insertPlayEvent(
+                PlayEventEntity(
+                    videoId = videoId,
+                    title = title,
+                    artist = cleanArtist,
+                    artworkUrl = artworkUrl,
+                    timestamp = timestamp,
+                    playTimeMs = playTimeMs,
+                    sessionId = null,
+                    album = ""
+                )
+            )
             snapshotCache.clear()
             _historyVersion.value = System.currentTimeMillis()
             true
@@ -634,29 +309,17 @@ class WatchHistoryManager private constructor(context: Context) {
     suspend fun getListeningTotals(fromTimestamp: Long): ListeningTotals = withContext(Dispatchers.IO) {
         var totals = ListeningTotals(0, 0L, 0, 0)
         try {
-            val db = dbHelper.readableDatabase
             val chunksByVideo = HashMap<String, MutableList<PlayChunk>>()
             val artists = HashSet<String>()
             var totalMs = 0L
-            db.query(
-                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("video_id", "artist", "timestamp", "play_time_ms", "session_id"),
-                "timestamp >= ?",
-                arrayOf(fromTimestamp.toString()),
-                null, null, null
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val videoId = cursor.getString(0) ?: ""
-                    val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(cursor.getString(1))
-                    if (cleanArtist.isNotBlank()) {
-                        artists.add(ArtistNameNormalizer.canonicalKey(cleanArtist))
-                    }
-                    val ts = cursor.getLong(2)
-                    val ms = cursor.getLong(3)
-                    val sessionId = cursor.getString(4)
-                    totalMs += ms
-                    chunksByVideo.getOrPut(videoId) { mutableListOf() }.add(PlayChunk(ts, ms, sessionId))
+            for (entity in dao.getPlayEventsFrom(fromTimestamp)) {
+                val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(entity.artist)
+                if (cleanArtist.isNotBlank()) {
+                    artists.add(ArtistNameNormalizer.canonicalKey(cleanArtist))
                 }
+                totalMs += entity.playTimeMs
+                chunksByVideo.getOrPut(entity.videoId) { mutableListOf() }
+                    .add(PlayChunk(entity.timestamp, entity.playTimeMs, entity.sessionId))
             }
             var plays = 0
             for (chunks in chunksByVideo.values) plays += PlaySessionCounter.playCountBySession(chunks)
@@ -670,26 +333,12 @@ class WatchHistoryManager private constructor(context: Context) {
     suspend fun getTopSongs(limit: Int, fromTimestamp: Long): List<TopEntry> = withContext(Dispatchers.IO) {
         val list = mutableListOf<TopEntry>()
         try {
-            val db = dbHelper.readableDatabase
             val agg = HashMap<String, WeekAgg>()
-            db.query(
-                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("video_id", "title", "artist", "artwork_url", "timestamp", "play_time_ms", "session_id"),
-                "timestamp >= ?",
-                arrayOf(fromTimestamp.toString()),
-                null, null, null
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val videoId = cursor.getString(0) ?: ""
-                    val ts = cursor.getLong(4)
-                    val ms = cursor.getLong(5)
-                    val sessionId = cursor.getString(6)
-                    val rawArtist = cursor.getString(2) ?: ""
-                    val displayArtist = ArtistNameNormalizer.extractPrimaryArtist(rawArtist).ifBlank { rawArtist }
-                    val entry = agg.getOrPut(videoId) { WeekAgg(cursor.getString(1) ?: "", displayArtist, cursor.getString(3)) }
-                    entry.ms += ms
-                    entry.chunks.add(PlayChunk(ts, ms, sessionId))
-                }
+            for (entity in dao.getPlayEventsFrom(fromTimestamp)) {
+                val displayArtist = ArtistNameNormalizer.extractPrimaryArtist(entity.artist).ifBlank { entity.artist }
+                val entry = agg.getOrPut(entity.videoId) { WeekAgg(entity.title, displayArtist, entity.artworkUrl) }
+                entry.ms += entity.playTimeMs
+                entry.chunks.add(PlayChunk(entity.timestamp, entity.playTimeMs, entity.sessionId))
             }
             for (entry in agg.values) entry.plays = PlaySessionCounter.playCountBySession(entry.chunks)
             agg.values
@@ -703,37 +352,23 @@ class WatchHistoryManager private constructor(context: Context) {
     suspend fun getTopArtists(limit: Int, fromTimestamp: Long): List<TopEntry> = withContext(Dispatchers.IO) {
         val list = mutableListOf<TopEntry>()
         try {
-            val db = dbHelper.readableDatabase
             val artistVideos = HashMap<String, HashMap<String, MutableList<PlayChunk>>>()
             val artistDisplay = HashMap<String, String>()
             val artistArtwork = HashMap<String, String?>()
             val artistMs = HashMap<String, Long>()
-            db.query(
-                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("video_id", "artist", "artwork_url", "timestamp", "play_time_ms", "session_id"),
-                "timestamp >= ?",
-                arrayOf(fromTimestamp.toString()),
-                null, null, null
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val videoId = cursor.getString(0) ?: ""
-                    val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(cursor.getString(1))
-                    if (cleanArtist.isBlank()) continue
-                    val key = ArtistNameNormalizer.canonicalKey(cleanArtist)
-                    val artwork = cursor.getString(2)
-                    val ts = cursor.getLong(3)
-                    val ms = cursor.getLong(4)
-                    val sessionId = cursor.getString(5)
-                    artistDisplay.putIfAbsent(key, cleanArtist)
-                    if (artistArtwork[key].isNullOrBlank() && !artwork.isNullOrBlank()) {
-                        artistArtwork[key] = artwork
-                    }
-                    artistMs[key] = (artistMs[key] ?: 0L) + ms
-                    artistVideos
-                        .getOrPut(key) { HashMap() }
-                        .getOrPut(videoId) { mutableListOf() }
-                        .add(PlayChunk(ts, ms, sessionId))
+            for (entity in dao.getPlayEventsFrom(fromTimestamp)) {
+                val cleanArtist = ArtistNameNormalizer.extractPrimaryArtist(entity.artist)
+                if (cleanArtist.isBlank()) continue
+                val key = ArtistNameNormalizer.canonicalKey(cleanArtist)
+                artistDisplay.putIfAbsent(key, cleanArtist)
+                if (artistArtwork[key].isNullOrBlank() && !entity.artworkUrl.isNullOrBlank()) {
+                    artistArtwork[key] = entity.artworkUrl
                 }
+                artistMs[key] = (artistMs[key] ?: 0L) + entity.playTimeMs
+                artistVideos
+                    .getOrPut(key) { HashMap() }
+                    .getOrPut(entity.videoId) { mutableListOf() }
+                    .add(PlayChunk(entity.timestamp, entity.playTimeMs, entity.sessionId))
             }
             artistVideos.entries
                 .map { (key, videos) ->
@@ -759,18 +394,8 @@ class WatchHistoryManager private constructor(context: Context) {
     suspend fun getHourDistribution(fromTimestamp: Long): List<Long> = withContext(Dispatchers.IO) {
         val buckets = MutableList(24) { 0L }
         try {
-            val db = dbHelper.readableDatabase
-            db.rawQuery(
-                """
-                SELECT CAST(strftime('%H', datetime(timestamp/1000,'unixepoch','localtime')) AS INTEGER), SUM(play_time_ms)
-                FROM play_events WHERE timestamp >= ? GROUP BY 1
-                """.trimIndent(),
-                arrayOf(fromTimestamp.toString())
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val hour = cursor.getInt(0).coerceIn(0, 23)
-                    buckets[hour] = cursor.getLong(1)
-                }
+            for (row in dao.getHourDistribution(fromTimestamp)) {
+                buckets[row.bucket.coerceIn(0, 23)] = row.totalMs
             }
         } catch (_: Exception) {}
         buckets
@@ -779,18 +404,8 @@ class WatchHistoryManager private constructor(context: Context) {
     suspend fun getWeekdayDistribution(fromTimestamp: Long): List<Long> = withContext(Dispatchers.IO) {
         val buckets = MutableList(7) { 0L }
         try {
-            val db = dbHelper.readableDatabase
-            db.rawQuery(
-                """
-                SELECT CAST(strftime('%w', datetime(timestamp/1000,'unixepoch','localtime')) AS INTEGER), SUM(play_time_ms)
-                FROM play_events WHERE timestamp >= ? GROUP BY 1
-                """.trimIndent(),
-                arrayOf(fromTimestamp.toString())
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val day = cursor.getInt(0).coerceIn(0, 6)
-                    buckets[day] = cursor.getLong(1)
-                }
+            for (row in dao.getWeekdayDistribution(fromTimestamp)) {
+                buckets[row.bucket.coerceIn(0, 6)] = row.totalMs
             }
         } catch (_: Exception) {}
         buckets
@@ -815,7 +430,7 @@ class WatchHistoryManager private constructor(context: Context) {
         }
 
         runCatching {
-            MonthlyRollupStore.backfillClosedMonths(dbHelper.writableDatabase, nowMs)
+            MonthlyRollupStore.backfillClosedMonths(dao, nowMs)
         }
 
         val earliestMs = queryEarliestEventMs()
@@ -846,9 +461,9 @@ class WatchHistoryManager private constructor(context: Context) {
             }
             val rollupsDeferred = async {
                 when (period) {
-                    StatsPeriod.ALL_TIME -> MonthlyRollupStore.getAllRollups(dbHelper.readableDatabase)
+                    StatsPeriod.ALL_TIME -> MonthlyRollupStore.getAllRollups(dao)
                     StatsPeriod.THIS_YEAR -> MonthlyRollupStore.getRollupsInRange(
-                        dbHelper.readableDatabase,
+                        dao,
                         periodStart,
                         StatsAggregator.startOfMonth(nowMs)
                     )
@@ -964,7 +579,7 @@ class WatchHistoryManager private constructor(context: Context) {
         nowMs: Long = System.currentTimeMillis()
     ): WrappedPeriodReport? = withContext(Dispatchers.IO) {
         runCatching {
-            MonthlyRollupStore.backfillClosedMonths(dbHelper.writableDatabase, nowMs)
+            MonthlyRollupStore.backfillClosedMonths(dao, nowMs)
         }
         val (startMs, endMs) = if (inProgress) {
             StatsAggregator.currentMonthBounds(nowMs)
@@ -978,7 +593,7 @@ class WatchHistoryManager private constructor(context: Context) {
             val priorArtistsDef = async { queryPriorArtistKeys(startMs) }
             val rollupsDef = async {
                 if (!inProgress) {
-                    MonthlyRollupStore.getRollupsInRange(dbHelper.readableDatabase, startMs, endMs)
+                    MonthlyRollupStore.getRollupsInRange(dao, startMs, endMs)
                 } else emptyList()
             }
             val events = eventsDef.await()
@@ -1004,7 +619,7 @@ class WatchHistoryManager private constructor(context: Context) {
         nowMs: Long = System.currentTimeMillis()
     ): WrappedPeriodReport? = withContext(Dispatchers.IO) {
         runCatching {
-            MonthlyRollupStore.backfillClosedMonths(dbHelper.writableDatabase, nowMs)
+            MonthlyRollupStore.backfillClosedMonths(dao, nowMs)
         }
         val (startMs, endMs) = StatsAggregator.yearBounds(year)
         val (prevStart, prevEnd) = StatsAggregator.yearBounds(year - 1)
@@ -1013,10 +628,10 @@ class WatchHistoryManager private constructor(context: Context) {
         coroutineScope {
             val eventsDef = async { queryRawEvents(startMs, effectiveEnd) }
             val rollupsDef = async {
-                MonthlyRollupStore.getRollupsInRange(dbHelper.readableDatabase, startMs, effectiveEnd)
+                MonthlyRollupStore.getRollupsInRange(dao, startMs, effectiveEnd)
             }
             val prevRollupsDef = async {
-                MonthlyRollupStore.getRollupsInRange(dbHelper.readableDatabase, prevStart, prevEnd)
+                MonthlyRollupStore.getRollupsInRange(dao, prevStart, prevEnd)
             }
             val priorArtistsDef = async { queryPriorArtistKeys(startMs) }
             val events = eventsDef.await()
@@ -1037,58 +652,40 @@ class WatchHistoryManager private constructor(context: Context) {
         }
     }
 
-    private fun queryRawEvents(fromMs: Long, toMs: Long?): List<RawPlayEvent> {
-        val list = mutableListOf<RawPlayEvent>()
-        try {
-            val db = dbHelper.readableDatabase
-            val selection = if (toMs != null) "timestamp >= ? AND timestamp < ?" else "timestamp >= ?"
-            val args = if (toMs != null) arrayOf(fromMs.toString(), toMs.toString()) else arrayOf(fromMs.toString())
-            db.query(
-                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("video_id", "title", "artist", "album", "artwork_url", "timestamp", "play_time_ms", "session_id"),
-                selection,
-                args,
-                null,
-                null,
-                null
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val ms = cursor.getLong(6)
-                    if (ms <= 0L) continue
-                    list.add(
-                        RawPlayEvent(
-                            videoId = cursor.getString(0).orEmpty(),
-                            title = cursor.getString(1).orEmpty(),
-                            artist = cursor.getString(2).orEmpty(),
-                            album = cursor.getString(3).orEmpty(),
-                            artworkUrl = cursor.getString(4),
-                            timestampMs = cursor.getLong(5),
-                            playTimeMs = ms,
-                            sessionId = cursor.getString(7)
-                        )
+    private suspend fun queryRawEvents(fromMs: Long, toMs: Long?): List<RawPlayEvent> {
+        return try {
+            val rows = if (toMs != null) dao.getPlayEventsInRange(fromMs, toMs) else dao.getPlayEventsFrom(fromMs)
+            rows.mapNotNull { entity ->
+                if (entity.playTimeMs <= 0L) {
+                    null
+                } else {
+                    RawPlayEvent(
+                        videoId = entity.videoId,
+                        title = entity.title,
+                        artist = entity.artist,
+                        album = entity.album,
+                        artworkUrl = entity.artworkUrl,
+                        timestampMs = entity.timestamp,
+                        playTimeMs = entity.playTimeMs,
+                        sessionId = entity.sessionId
                     )
                 }
             }
-        } catch (_: Exception) {}
-        return list
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
-    private fun queryPriorArtistKeys(beforeMs: Long): Set<String> {
+    private suspend fun queryPriorArtistKeys(beforeMs: Long): Set<String> {
         val keys = HashSet<String>()
         try {
-            val db = dbHelper.readableDatabase
-            db.rawQuery(
-                "SELECT DISTINCT artist, album FROM ${WatchHistoryDbHelper.TABLE_PLAY_EVENTS} WHERE timestamp < ?",
-                arrayOf(beforeMs.toString())
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val clean = ArtistNameNormalizer.extractPrimaryArtist(cursor.getString(0), cursor.getString(1))
-                    if (clean.isNotBlank()) {
-                        keys.add(ArtistNameNormalizer.canonicalKey(clean))
-                    }
+            for (row in dao.getDistinctArtistAlbumsBefore(beforeMs)) {
+                val clean = ArtistNameNormalizer.extractPrimaryArtist(row.artist, row.album)
+                if (clean.isNotBlank()) {
+                    keys.add(ArtistNameNormalizer.canonicalKey(clean))
                 }
             }
-            val priorRollups = MonthlyRollupStore.getRollupsInRange(db, 0L, beforeMs)
+            val priorRollups = MonthlyRollupStore.getRollupsInRange(dao, 0L, beforeMs)
             for (rollup in priorRollups) {
                 for (artist in rollup.topArtists) {
                     val key = artist.id.ifBlank { ArtistNameNormalizer.canonicalKey(artist.title) }
@@ -1099,12 +696,9 @@ class WatchHistoryManager private constructor(context: Context) {
         return keys
     }
 
-    private fun queryEarliestEventMs(): Long? {
+    private suspend fun queryEarliestEventMs(): Long? {
         return try {
-            val db = dbHelper.readableDatabase
-            db.rawQuery("SELECT MIN(timestamp) FROM ${WatchHistoryDbHelper.TABLE_PLAY_EVENTS}", null).use { cursor ->
-                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
-            }
+            dao.getEarliestEventTimestamp()
         } catch (_: Exception) {
             null
         }
@@ -1130,29 +724,15 @@ class WatchHistoryManager private constructor(context: Context) {
         val fromTs = weekStartWeeksAgo(currentWeekStart, weeksCount - 1)
         val videoAgg = HashMap<Long, HashMap<String, WeekAgg>>()
         try {
-            val db = dbHelper.readableDatabase
-            db.query(
-                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("timestamp", "play_time_ms", "title", "artist", "artwork_url", "video_id", "session_id"),
-                "timestamp >= ?",
-                arrayOf(fromTs.toString()),
-                null, null, null
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val ts = cursor.getLong(0)
-                    val ms = cursor.getLong(1)
-                    val title = cursor.getString(2) ?: ""
-                    val rawArtist = cursor.getString(3) ?: ""
-                    val artist = ArtistNameNormalizer.extractPrimaryArtist(rawArtist).ifBlank { rawArtist }
-                    val artwork = cursor.getString(4)
-                    val videoId = cursor.getString(5) ?: ""
-                    val sessionId = cursor.getString(6)
-                    val ws = startOfWeekLocal(ts)
-                    videoAgg.getOrPut(ws) { HashMap() }.getOrPut(videoId) { WeekAgg(title, artist, artwork) }.let {
-                        it.ms += ms
-                        it.chunks.add(PlayChunk(ts, ms, sessionId))
+            for (entity in dao.getPlayEventsFrom(fromTs)) {
+                val artist = ArtistNameNormalizer.extractPrimaryArtist(entity.artist).ifBlank { entity.artist }
+                val ws = startOfWeekLocal(entity.timestamp)
+                videoAgg.getOrPut(ws) { HashMap() }
+                    .getOrPut(entity.videoId) { WeekAgg(entity.title, artist, entity.artworkUrl) }
+                    .let {
+                        it.ms += entity.playTimeMs
+                        it.chunks.add(PlayChunk(entity.timestamp, entity.playTimeMs, entity.sessionId))
                     }
-                }
             }
         } catch (_: Exception) {}
         val result = mutableListOf<WeeklyWrapped>()
@@ -1205,27 +785,11 @@ class WatchHistoryManager private constructor(context: Context) {
         val monthStart = cal.timeInMillis
         val videoAgg = HashMap<String, WeekAgg>()
         try {
-            val db = dbHelper.readableDatabase
-            db.query(
-                WatchHistoryDbHelper.TABLE_PLAY_EVENTS,
-                arrayOf("timestamp", "play_time_ms", "title", "artist", "artwork_url", "video_id", "session_id"),
-                "timestamp >= ?",
-                arrayOf(monthStart.toString()),
-                null, null, null
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val ts = cursor.getLong(0)
-                    val ms = cursor.getLong(1)
-                    val title = cursor.getString(2) ?: ""
-                    val rawArtist = cursor.getString(3) ?: ""
-                    val artist = ArtistNameNormalizer.extractPrimaryArtist(rawArtist).ifBlank { rawArtist }
-                    val artwork = cursor.getString(4)
-                    val videoId = cursor.getString(5) ?: ""
-                    val sessionId = cursor.getString(6)
-                    videoAgg.getOrPut(videoId) { WeekAgg(title, artist, artwork) }.let {
-                        it.ms += ms
-                        it.chunks.add(PlayChunk(ts, ms, sessionId))
-                    }
+            for (entity in dao.getPlayEventsFrom(monthStart)) {
+                val artist = ArtistNameNormalizer.extractPrimaryArtist(entity.artist).ifBlank { entity.artist }
+                videoAgg.getOrPut(entity.videoId) { WeekAgg(entity.title, artist, entity.artworkUrl) }.let {
+                    it.ms += entity.playTimeMs
+                    it.chunks.add(PlayChunk(entity.timestamp, entity.playTimeMs, entity.sessionId))
                 }
             }
         } catch (_: Exception) {}
@@ -1282,23 +846,28 @@ class WatchHistoryManager private constructor(context: Context) {
         return cal.timeInMillis
     }
 
+    private fun WatchHistoryEntity.toEntry(): WatchHistoryEntry = WatchHistoryEntry(
+        videoId = videoId,
+        title = title,
+        artist = artist,
+        artworkUrl = artworkUrl,
+        isVideoItem = isVideo == 1,
+        playCount = playCount,
+        lastPlayedTimestamp = lastPlayed,
+        watchDurationMs = watchDuration
+    )
+
     suspend fun checkpointAndVacuum() = withContext(Dispatchers.IO) {
-        runCatching {
-            val db = dbHelper.writableDatabase
-            db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() }
-            db.execSQL("VACUUM")
-        }
+        db.checkpointAndVacuum()
     }
 
     companion object {
-        @Volatile
-        private var instance: WatchHistoryManager? = null
-        private val playEventInsertCount = java.util.concurrent.atomic.AtomicInteger(0)
+        private val playEventInsertCount = AtomicInteger(0)
 
         fun weekStartWeeksAgo(
             currentWeekStartMs: Long,
             weeksAgo: Int,
-            timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
+            timeZone: TimeZone = TimeZone.getDefault()
         ): Long {
             val cal = Calendar.getInstance(timeZone)
             cal.firstDayOfWeek = Calendar.MONDAY
@@ -1309,12 +878,6 @@ class WatchHistoryManager private constructor(context: Context) {
             cal.set(Calendar.SECOND, 0)
             cal.set(Calendar.MILLISECOND, 0)
             return cal.timeInMillis
-        }
-
-        fun getInstance(context: Context): WatchHistoryManager {
-            return instance ?: synchronized(this) {
-                instance ?: WatchHistoryManager(context.applicationContext).also { instance = it }
-            }
         }
     }
 }

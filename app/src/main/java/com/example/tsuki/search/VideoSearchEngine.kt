@@ -28,7 +28,7 @@ interface VideoSearchDataSource {
 }
 
 class DefaultVideoSearchDataSource(
-    private val innerTubeClient: TSukiInnerTubeClient = TSukiInnerTubeClient.getInstance(),
+    private val innerTubeClient: TSukiInnerTubeClient = (com.example.tsuki.di.koinGetOrNull<TSukiInnerTubeClient>() ?: TSukiInnerTubeClient()),
     private val extractor: YouTubeExtractor = YouTubeExtractor(),
     private val authProvider: () -> SearchAuthContext = { SearchAuthContext() }
 ) : VideoSearchDataSource {

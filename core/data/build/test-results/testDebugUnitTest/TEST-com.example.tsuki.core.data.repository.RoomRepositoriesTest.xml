@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.tsuki.core.data.repository.RoomRepositoriesTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-24T03:14:08.111Z" hostname="device" time="0.277">
+  <properties/>
+  <testcase name="jsonPlaybackQueueRepositoryRoundTripsClampsIndexAndExpiresAfterTtl" classname="com.example.tsuki.core.data.repository.RoomRepositoriesTest" time="0.052"/>
+  <testcase name="libraryRepositoryPreservesFavoriteTimestampAndRecordsHistory" classname="com.example.tsuki.core.data.repository.RoomRepositoriesTest" time="0.011"/>
+  <testcase name="dataStoreSettingsAndSearchRepositoriesPersistValues" classname="com.example.tsuki.core.data.repository.RoomRepositoriesTest" time="0.206"/>
+  <testcase name="lyricsRepositoryCachesValidLyricsAndRejectsNotFoundMarker" classname="com.example.tsuki.core.data.repository.RoomRepositoriesTest" time="0.005"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

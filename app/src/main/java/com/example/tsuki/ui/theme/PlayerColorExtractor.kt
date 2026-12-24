@@ -209,6 +209,10 @@ object PlayerColorManager {
         return PlayerColors(domColor, accColor, backdrop)
     }
 
+    fun evict(artworkUrl: String) {
+        cache.remove(artworkUrl)
+    }
+
     suspend fun getOrExtract(
         context: Context,
         artworkUrl: String?,

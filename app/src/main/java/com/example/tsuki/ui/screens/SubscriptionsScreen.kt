@@ -113,7 +113,7 @@ fun SubscriptionsScreen(
     onExploreClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val subRepo = remember { TSukiSubscriptionRepository.getInstance(context) }
+    val subRepo = remember { com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>() }
     val feedRepo = remember { TSukiSubscriptionFeedRepository(context) }
     val homePrefs = remember { HomePreferences(context) }
     val scope = rememberCoroutineScope()
@@ -123,7 +123,7 @@ fun SubscriptionsScreen(
     val blockedChannels by homePrefs.blockedChannels.collectAsStateWithLifecycle(initialValue = emptySet())
     val blockedVideos by homePrefs.blockedVideos.collectAsStateWithLifecycle(initialValue = emptySet())
     val notifyEnabled by homePrefs.subNotifyEnabled.collectAsStateWithLifecycle(initialValue = false)
-    val authManager = remember { com.example.tsuki.auth.YouTubeAuthManager.getInstance(context) }
+    val authManager = remember { com.example.tsuki.di.koinGet<com.example.tsuki.auth.YouTubeAuthManager>() }
     val activeAccount by authManager.activeAccount.collectAsStateWithLifecycle()
     val currentAccount = activeAccount
     val isSignedIn = currentAccount != null && com.example.tsuki.auth.hasValidAuthCookie(currentAccount.cookie)

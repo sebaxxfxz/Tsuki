@@ -228,7 +228,7 @@ suspend fun resolveSongDna(track: MediaTrack): SongDnaRecord = withContext(Dispa
 
     val videoId = track.videoId ?: track.id
     val description = runCatching {
-        TSukiInnerTubeClient.getInstance().fetchVideoDescription(videoId)
+        com.example.tsuki.di.koinGet<TSukiInnerTubeClient>().fetchVideoDescription(videoId)
     }.getOrNull()
 
     val extracted = SongDnaExtractor.parse(

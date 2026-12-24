@@ -21,6 +21,11 @@ private val DarkColorScheme = darkColorScheme(
     onPrimary = OnPrimaryDark,
     primaryContainer = PrimaryContainerDark,
     onPrimaryContainer = OnPrimaryContainerDark,
+    surfaceContainerLowest = Color(0xFF0F0D13),
+    surfaceContainerLow = Color(0xFF1D1B20),
+    surfaceContainer = Color(0xFF211F26),
+    surfaceContainerHigh = Color(0xFF2B2930),
+    surfaceContainerHighest = Color(0xFF36343B),
 )
 
 val LocalThumbCornerDp = androidx.compose.runtime.staticCompositionLocalOf { 12f }
@@ -31,6 +36,11 @@ private val LightColorScheme = lightColorScheme(
     onPrimary = OnPrimaryLight,
     primaryContainer = PrimaryContainerLight,
     onPrimaryContainer = OnPrimaryContainerLight,
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF7F2FA),
+    surfaceContainer = Color(0xFFF3EDF7),
+    surfaceContainerHigh = Color(0xFFECE6F0),
+    surfaceContainerHighest = Color(0xFFE6E0E9),
 )
 
 fun ColorScheme.pureBlack(apply: Boolean = true): ColorScheme =
@@ -121,7 +131,12 @@ private fun animateColorScheme(target: ColorScheme): ColorScheme {
         surfaceContainerHighest = anim(target.surfaceContainerHighest),
         surfaceVariant = anim(target.surfaceVariant),
         onSurfaceVariant = anim(target.onSurfaceVariant),
-        outline = anim(target.outline)
+        outline = anim(target.outline),
+        outlineVariant = anim(target.outlineVariant),
+        error = anim(target.error),
+        onError = anim(target.onError),
+        errorContainer = anim(target.errorContainer),
+        onErrorContainer = anim(target.onErrorContainer)
     )
 }
 

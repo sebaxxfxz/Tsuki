@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.aboutlibraries)
 }
 
 val localProps = Properties().apply {
@@ -14,7 +15,7 @@ val releaseKeystore = localProps.getProperty("TSUKI_KEYSTORE_PATH")?.let { file(
 
 android {
     namespace = "com.example.tsuki"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.example.tsuki"
@@ -24,13 +25,30 @@ android {
         versionName = "4.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
 
-        val discordAppId = (
-            localProps.getProperty("DISCORD_APPLICATION_ID")
-                ?: System.getenv("DISCORD_APPLICATION_ID")
-                ?: "1518210534070292541"
-            ).trim().ifBlank { "1518210534070292541" }
-        buildConfigField("String", "DISCORD_APPLICATION_ID", "\"$discordAppId\"")
+    val discordAppId = (
+        localProps.getProperty("DISCORD_APPLICATION_ID")
+            ?: System.getenv("DISCORD_APPLICATION_ID")
+            ?: "1518210534070292541"
+        ).trim().ifBlank { "1518210534070292541" }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("foss") {
+            dimension = "distribution"
+            applicationIdSuffix = ".foss"
+            versionNameSuffix = "-foss"
+            buildConfigField("boolean", "IS_FOSS", "true")
+            buildConfigField("boolean", "ENABLE_DISCORD", "false")
+            buildConfigField("String", "DISCORD_APPLICATION_ID", "\"\"")
+        }
+        create("full") {
+            dimension = "distribution"
+            buildConfigField("boolean", "IS_FOSS", "false")
+            buildConfigField("boolean", "ENABLE_DISCORD", "true")
+            buildConfigField("String", "DISCORD_APPLICATION_ID", "\"$discordAppId\"")
+        }
     }
 
     splits {
@@ -81,8 +99,20 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("config/compose_stability.conf"))
+    if (providers.gradleProperty("composeCompilerReports").orNull == "true") {
+        metricsDestination = layout.buildDirectory.dir("compose_compiler")
+        reportsDestination = layout.buildDirectory.dir("compose_compiler")
+    }
+}
+
 dependencies {
-    implementation(enforcedPlatform(libs.androidx.compose.bom))
+    implementation(project(":core:domain"))
+    implementation(project(":core:data"))
+    implementation(project(":core:network"))
+    implementation(project(":core:playback"))
+    implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -123,16 +153,25 @@ dependencies {
     implementation(libs.re2j)
     implementation(libs.mocharealm.lyrics.ui)
     implementation(libs.mocharealm.lyrics.core)
-    implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+    implementation(libs.androidx.media3.exoplayer.dash)
+    implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.datastore.core)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
+    implementation(platform(libs.koin.bom))
+    implementation(libs.koin.core)
+    implementation(libs.koin.android)
+    implementation(libs.koin.compose)
+    implementation(libs.koin.compose.viewmodel)
+    implementation(libs.aboutlibraries.core)
+    implementation(libs.aboutlibraries.compose.m3)
+    implementation(libs.androidx.paging.runtime)
+    implementation(libs.androidx.paging.compose)
 
     testImplementation(libs.junit)
-    androidTestImplementation(enforcedPlatform(libs.androidx.compose.bom))
+    androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

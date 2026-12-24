@@ -88,28 +88,28 @@ object BackupManager {
         options: BackupExportOptions = BackupExportOptions()
     ): BackupBundle {
         val playlists = if (options.playlists) {
-            LocalPlaylistManager.getInstance(context).getAllPlaylists().map { BackupPlaylist(it.name, it.tracks) }
+            com.example.tsuki.di.koinGet<LocalPlaylistManager>().getAllPlaylists().map { BackupPlaylist(it.name, it.tracks) }
         } else {
             emptyList()
         }
         val favorites = if (options.favorites) {
-            FavoritesManager.getInstance(context).getFavoriteTracks()
+            com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks()
         } else {
             emptyList()
         }
         val history = if (options.history) {
-            WatchHistoryManager.getInstance(context).getAllHistory()
+            com.example.tsuki.di.koinGet<WatchHistoryManager>().getAllHistory()
         } else {
             emptyList()
         }
         val playEvents = if (options.history) {
-            WatchHistoryManager.getInstance(context).getAllPlayEvents()
+            com.example.tsuki.di.koinGet<WatchHistoryManager>().getAllPlayEvents()
         } else {
             emptyList()
         }
         val lyrics = if (options.lyrics) {
             runCatching {
-                LyricsDatabase.getInstance(context).getAllCachedLyrics().map { rec ->
+                com.example.tsuki.di.koinGet<LyricsDatabase>().getAllCachedLyrics().map { rec ->
                     BackupLyricsEntry(
                         videoId = rec.videoId,
                         title = rec.title,
@@ -124,12 +124,12 @@ object BackupManager {
             emptyList()
         }
         val trackTags = if (options.tags) {
-            TrackTagsManager.getInstance(context).getAllTags()
+            com.example.tsuki.di.koinGet<TrackTagsManager>().getAllTags()
         } else {
             emptyList()
         }
         val recognitions = if (options.recognitions) {
-            RecognitionHistoryManager.getInstance(context).getAllEntries()
+            com.example.tsuki.di.koinGet<RecognitionHistoryManager>().getAllEntries()
         } else {
             emptyList()
         }
@@ -139,7 +139,7 @@ object BackupManager {
             emptyList()
         }
         val subscriptions = if (options.subscriptions) {
-            runCatching { TSukiSubscriptionRepository.getInstance(context).getAllSubscriptions().first() }
+            runCatching { com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>().getAllSubscriptions().first() }
                 .getOrDefault(emptyList())
                 .map { BackupSubscription(it.channelId, it.channelName, it.channelThumbnail) }
         } else {
@@ -309,14 +309,14 @@ object BackupManager {
     }
 
     private suspend fun applyBundle(context: Context, bundle: BackupBundle): ImportSummary {
-        val playlistManager = LocalPlaylistManager.getInstance(context)
-        val favoritesManager = FavoritesManager.getInstance(context)
-        val watchManager = WatchHistoryManager.getInstance(context)
-        val recognitionManager = RecognitionHistoryManager.getInstance(context)
-        val tagsManager = TrackTagsManager.getInstance(context)
-        val lyricsDb = LyricsDatabase.getInstance(context)
+        val playlistManager = com.example.tsuki.di.koinGet<LocalPlaylistManager>()
+        val favoritesManager = com.example.tsuki.di.koinGet<FavoritesManager>()
+        val watchManager = com.example.tsuki.di.koinGet<WatchHistoryManager>()
+        val recognitionManager = com.example.tsuki.di.koinGet<RecognitionHistoryManager>()
+        val tagsManager = com.example.tsuki.di.koinGet<TrackTagsManager>()
+        val lyricsDb = com.example.tsuki.di.koinGet<LyricsDatabase>()
         val searchStore = SearchHistoryStore(context)
-        val subRepo = TSukiSubscriptionRepository.getInstance(context)
+        val subRepo = com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>()
 
         var playlistsImported = 0
         var tracksImported = 0

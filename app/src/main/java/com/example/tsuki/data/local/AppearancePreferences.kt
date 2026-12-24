@@ -114,7 +114,8 @@ class AppearancePreferences(private val context: Context) {
         when (prefs[KEY_REFRESH_RATE_MODE]) {
             "SYSTEM" -> RefreshRateMode.SYSTEM
             "SAVER_60" -> RefreshRateMode.SAVER_60
-            else -> RefreshRateMode.MAX
+            "MAX" -> RefreshRateMode.MAX
+            else -> RefreshRateMode.SYSTEM
         }
     }
 

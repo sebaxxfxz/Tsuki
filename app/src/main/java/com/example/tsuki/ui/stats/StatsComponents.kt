@@ -1,5 +1,6 @@
 package com.example.tsuki.ui.stats
 
+import com.example.tsuki.ui.theme.tabularNums
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -192,7 +193,7 @@ fun StatsSkeleton(modifier: Modifier = Modifier) {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(MaterialTheme.shapes.small)
                         .background(blockColor)
                 )
                 Column(
@@ -329,7 +330,7 @@ fun StatsHeroCard(
                         else -> stringResource(R.string.stats_delta_same)
                     }
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     ) {
                         Text(
@@ -344,7 +345,7 @@ fun StatsHeroCard(
 
             Text(
                 text = formatStatsTime(currentMs),
-                style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Black),
+                style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Black).tabularNums(),
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -353,7 +354,7 @@ fun StatsHeroCard(
             if (snapshot.dailyAverageMs > 0L) {
                 Text(
                     text = stringResource(R.string.stats_daily_avg, formatStatsTime(snapshot.dailyAverageMs)),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.tabularNums(),
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
                 )
             }
@@ -404,7 +405,7 @@ private fun HeroStatCounter(
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold).tabularNums(),
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             maxLines = 1,
             softWrap = false,
@@ -544,7 +545,7 @@ private fun WrappedPromoRow(
                     )
                     if (isNew) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = MaterialTheme.shapes.extraSmall,
                             color = MaterialTheme.colorScheme.primary
                         ) {
                             Text(
@@ -691,7 +692,7 @@ fun StatsActivitySection(
 
                 Text(
                     text = detailText,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -1072,7 +1073,7 @@ private fun RankingEntryRow(
     ) {
         Text(
             text = rank.toString(),
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black).tabularNums(),
             color = if (rank <= 3) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.width(24.dp),
             textAlign = TextAlign.Center
@@ -1128,14 +1129,14 @@ private fun RankingEntryRow(
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = formatStatsTime(entry.timeListenedMs),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold).tabularNums(),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 softWrap = false
             )
             Text(
                 text = stringResource(R.string.wrap_plays_short, entry.plays),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.tabularNums(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 softWrap = false
@@ -1228,7 +1229,7 @@ fun StatsDiscoveriesCard(
                         )
                         Text(
                             text = formatStatsTime(artist.timeListenedMs),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.tabularNums(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )

@@ -1,5 +1,6 @@
 package com.example.tsuki.ui.player
 
+import com.example.tsuki.ui.theme.tabularNums
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -88,12 +89,14 @@ import coil3.compose.AsyncImage
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.domain.model.LyricsEntry
 import com.example.tsuki.ui.components.M3MotionTokens
+import com.example.tsuki.util.DisplayRefreshRateManager
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 private const val AUTO_DIM_TIMEOUT_MS = 5000L
 private const val AUTO_DIM_ALPHA = 0.25f
 private const val DIM_BRIGHTNESS = 0.15f
+private const val PAUSED_SCREEN_ON_TIMEOUT_MS = 15_000L
 private const val SHAKE_THRESHOLD = 32f
 private const val SLIDE_MAX_PX = 360f
 
@@ -110,8 +113,8 @@ fun AodPlayerScreen(
     track: MediaTrack,
     lyrics: List<LyricsEntry>,
     isPlaying: Boolean,
-    positionMs: Long,
-    durationMs: Long,
+    positionMs: () -> Long,
+    durationMs: () -> Long,
     accentColor: Color,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
@@ -143,10 +146,8 @@ fun AodPlayerScreen(
 
     DisposableEffect(Unit) {
         val window = activity?.window
-        window?.addFlags(
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHILE_SCREEN_ON
-        )
+        window?.addFlags(WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHILE_SCREEN_ON)
+        activity?.let { DisplayRefreshRateManager.applyAodRefreshRate(it) }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
             activity?.setShowWhenLocked(true)
             activity?.setTurnScreenOn(true)
@@ -169,6 +170,16 @@ fun AodPlayerScreen(
             window?.attributes = window?.attributes?.apply {
                 screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             }
+            activity?.let { DisplayRefreshRateManager.restoreAfterAod(it) }
+        }
+    }
+
+    LaunchedEffect(isPlaying, lastInteractionAt) {
+        val window = activity?.window ?: return@LaunchedEffect
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (!isPlaying) {
+            delay(PAUSED_SCREEN_ON_TIMEOUT_MS)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -401,7 +412,7 @@ fun AodPlayerScreen(
                 positionMs = positionMs,
                 durationMs = durationMs,
                 accentColor = accentColor,
-                isPlaying = isPlaying,
+                isPlaying = isPlaying && !isDimmed,
                 onSeek = onSeek
             )
 
@@ -594,15 +605,18 @@ private fun AodClockWidget(styleIndex: Int, batteryLevel: Int, accentColor: Colo
 }
 
 @Composable
-private fun rememberAodLyricLine(lyrics: List<LyricsEntry>, positionMs: Long): String? {
-    return remember(lyrics, positionMs) {
-        if (lyrics.isEmpty()) return@remember null
+private fun rememberAodLyricLine(lyrics: List<LyricsEntry>, positionMs: () -> Long): String? {
+    val latestPositionMs by androidx.compose.runtime.rememberUpdatedState(positionMs)
+    val line by remember(lyrics) {
+        androidx.compose.runtime.derivedStateOf {
+        if (lyrics.isEmpty()) return@derivedStateOf null
+        val position = latestPositionMs()
         var low = 0
         var high = lyrics.size - 1
         var result = -1
         while (low <= high) {
             val mid = (low + high) ushr 1
-            if (lyrics[mid].time <= positionMs) {
+            if (lyrics[mid].time <= position) {
                 result = mid
                 low = mid + 1
             } else {
@@ -610,26 +624,30 @@ private fun rememberAodLyricLine(lyrics: List<LyricsEntry>, positionMs: Long): S
             }
         }
         lyrics.getOrNull(result)?.text?.trim()?.takeIf { it.isNotBlank() }
+        }
     }
+    return line
 }
 
 @Composable
-private fun AodSliderSection(positionMs: Long, durationMs: Long, accentColor: Color, isPlaying: Boolean, onSeek: (Long) -> Unit) {
-    var localFraction by remember(durationMs) { mutableFloatStateOf(-1f) }
+private fun AodSliderSection(positionMs: () -> Long, durationMs: () -> Long, accentColor: Color, isPlaying: Boolean, onSeek: (Long) -> Unit) {
+    val position = positionMs()
+    val duration = durationMs()
+    var localFraction by remember(duration) { mutableFloatStateOf(-1f) }
     val fraction = if (localFraction >= 0f) localFraction.coerceIn(0f, 1f) else {
-        if (durationMs > 0) positionMs.coerceIn(0L, durationMs).toFloat() / durationMs else 0f
+        if (duration > 0) position.coerceIn(0L, duration).toFloat() / duration else 0f
     }
-    val shown = (fraction * durationMs.coerceAtLeast(1L)).toLong()
+    val shown = (fraction * duration.coerceAtLeast(1L)).toLong()
 
     Column(modifier = Modifier.fillMaxWidth()) {
         com.example.tsuki.ui.components.M3WavySlider(
             value = fraction,
             onValueChange = { localFraction = it },
             onValueChangeFinished = {
-                onSeek((localFraction.coerceIn(0f, 1f) * durationMs).toLong())
+                onSeek((localFraction.coerceIn(0f, 1f) * duration).toLong())
                 localFraction = -1f
             },
-            isPlaying = isPlaying && durationMs > 0,
+            isPlaying = isPlaying && duration > 0,
             activeTrackColor = accentColor,
             inactiveTrackColor = Color.White.copy(alpha = 0.28f),
             thumbColor = Color.White,
@@ -638,8 +656,8 @@ private fun AodSliderSection(positionMs: Long, durationMs: Long, accentColor: Co
             trackHeight = 4.dp
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatAodTime(shown), color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp)
-            Text("-" + formatAodTime((durationMs - shown).coerceAtLeast(0)), color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp)
+            Text(formatAodTime(shown), color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp, style = androidx.compose.material3.LocalTextStyle.current.tabularNums())
+            Text("-" + formatAodTime((duration - shown).coerceAtLeast(0)), color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp, style = androidx.compose.material3.LocalTextStyle.current.tabularNums())
         }
     }
 }

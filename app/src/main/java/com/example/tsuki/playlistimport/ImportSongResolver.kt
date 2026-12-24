@@ -28,7 +28,7 @@ data class ImportedSongResult(
 
 
 
-class ImportSongResolver(private val innerTubeClient: TSukiInnerTubeClient = TSukiInnerTubeClient.getInstance()) {
+class ImportSongResolver(private val innerTubeClient: TSukiInnerTubeClient = com.example.tsuki.di.koinGet<TSukiInnerTubeClient>()) {
 
     private val rateLimitHit = AtomicBoolean(false)
     private val backoffUntilMs = AtomicLong(0L)

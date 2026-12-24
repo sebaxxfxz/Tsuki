@@ -95,7 +95,7 @@ fun DiscordSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val authStore = remember(context) { DiscordAuthStore.getInstance(context) }
+    val authStore = remember(context) { com.example.tsuki.di.koinGet<DiscordAuthStore>() }
 
     val settings by authStore.settingsFlow.collectAsStateWithLifecycle(initialValue = DiscordSettingsState())
     val runtimeState by DiscordPresenceManager.runtimeState.collectAsStateWithLifecycle(initialValue = DiscordRuntimeState())

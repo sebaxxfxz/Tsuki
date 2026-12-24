@@ -1,0 +1,9 @@
+com.example.tsuki.core.playback-pngs-0 /home/sebaxxfxz/Documentos/TSuki/core/playback/build/generated/res/pngs/release
+com.example.tsuki.core.playback-updated_navigation_xml-1 /home/sebaxxfxz/Documentos/TSuki/core/playback/build/generated/updated_navigation_xml/release
+com.example.tsuki.core.playback-mergeReleaseResources-2 /home/sebaxxfxz/Documentos/TSuki/core/playback/build/intermediates/incremental/release/mergeReleaseResources/merged.dir
+com.example.tsuki.core.playback-mergeReleaseResources-3 /home/sebaxxfxz/Documentos/TSuki/core/playback/build/intermediates/incremental/release/mergeReleaseResources/stripped.dir
+com.example.tsuki.core.playback-release-4 /home/sebaxxfxz/Documentos/TSuki/core/playback/build/intermediates/merged_res/release/mergeReleaseResources
+com.example.tsuki.core.playback-release-5 /home/sebaxxfxz/Documentos/TSuki/core/playback/build/intermediates/packaged_res/release/packageReleaseResources
+com.example.tsuki.core.playback-main-6 /home/sebaxxfxz/Documentos/TSuki/core/playback/src/main/res
+com.example.tsuki.core.playback-release-7 /home/sebaxxfxz/Documentos/TSuki/core/playback/src/release/res
+gradleHome-0 /home/sebaxxfxz/.gradle

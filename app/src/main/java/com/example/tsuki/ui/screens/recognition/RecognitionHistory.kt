@@ -1,35 +1,28 @@
 package com.example.tsuki.ui.screens.recognition
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,13 +36,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.data.local.RecognitionEntry
+import com.example.tsuki.ui.components.TsukiConfirmSheet
 import com.example.tsuki.ui.components.rememberHiResImageModel
+import com.example.tsuki.ui.theme.tabularNums
 import java.util.Calendar
 
 internal data class HistoryBucket(val labelRes: Int, val entries: List<RecognitionEntry>)
@@ -95,15 +93,19 @@ internal fun LazyListScope.recognitionHistorySection(
         item(key = "bucket_${bucket.labelRes}") {
             Text(
                 stringResource(bucket.labelRes),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 8.dp)
+                    .semantics { heading() }
             )
         }
-        items(bucket.entries, key = { "hist_${it.createdAt}_${it.title}" }) { entry ->
+        itemsIndexed(bucket.entries, key = { _, entry -> "hist_${entry.createdAt}_${entry.title}" }) { index, entry ->
             HistoryRow(
                 entry = entry,
+                index = index,
+                count = bucket.entries.size,
                 onOpen = { onOpen(entry) },
                 onPlay = { onPlay(entry) },
                 onRemove = { onRemove(entry) }
@@ -118,44 +120,25 @@ private fun HistoryHeader(count: Int, onClear: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 24.dp, end = 12.dp, top = 20.dp, bottom = 2.dp),
+            .padding(start = 24.dp, end = 12.dp, top = 24.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            Icons.Rounded.History,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.width(8.dp))
         Text(
-            stringResource(R.string.rec_history),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold
+            stringResource(R.string.rec_history_count, count),
+            style = MaterialTheme.typography.titleLarge.tabularNums(),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f).semantics { heading() }
         )
-        Spacer(Modifier.width(8.dp))
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-        ) {
-            Text(
-                count.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        IconButton(onClick = { confirm = true }) {
+        IconButton(onClick = { confirm = true }, shapes = IconButtonDefaults.shapes()) {
             Icon(
-                Icons.Rounded.Delete,
+                Icons.Rounded.DeleteSweep,
                 contentDescription = stringResource(R.string.rec_clear_history),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
     if (confirm) {
-        com.example.tsuki.ui.components.TsukiConfirmSheet(
+        TsukiConfirmSheet(
             title = stringResource(R.string.rec_clear_history),
             message = stringResource(R.string.rec_clear_history_body),
             confirmLabel = stringResource(R.string.common_delete),
@@ -173,12 +156,15 @@ private fun HistoryHeader(count: Int, onClear: () -> Unit) {
 @Composable
 private fun HistoryRow(
     entry: RecognitionEntry,
+    index: Int,
+    count: Int,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onRemove: () -> Unit
 ) {
     val context = LocalContext.current
-    val shape = RoundedCornerShape(22.dp)
+    val shapes = ListItemDefaults.segmentedShapes(index = index, count = count)
+    val deleteLabel = stringResource(R.string.common_delete)
     val dismissState = rememberSwipeToDismissBoxState()
     LaunchedEffect(dismissState.currentValue) {
         if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) onRemove()
@@ -186,93 +172,91 @@ private fun HistoryRow(
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = true,
         backgroundContent = {
-            val reveal = dismissState.targetValue != SwipeToDismissBoxValue.Settled ||
-                dismissState.currentValue != SwipeToDismissBoxValue.Settled
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(shape)
-                    .background(
-                        if (reveal) MaterialTheme.colorScheme.errorContainer
-                        else androidx.compose.ui.graphics.Color.Transparent
-                    ),
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                Icon(
-                    Icons.Rounded.Delete,
-                    contentDescription = stringResource(R.string.common_delete),
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(horizontal = 24.dp)
-                )
-            }
-        },
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(shape)
-                    .clickable(onClick = onOpen)
-                    .padding(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
+                        .fillMaxSize()
+                        .clip(shapes.shape)
+                        .background(MaterialTheme.colorScheme.errorContainer),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
-                    if (entry.coverUrl != null) {
-                        AsyncImage(
-                            model = rememberHiResImageModel(entry.coverUrl),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Icon(
+                        Icons.Rounded.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
+                }
+            }
+        },
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = ListItemDefaults.SegmentedGap / 2)
+    ) {
+        SegmentedListItem(
+            onClick = onOpen,
+            shapes = shapes,
+            colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction(deleteLabel) {
+                        onRemove()
+                        true
                     }
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        entry.title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "${entry.artist} • ${relativeTime(context, entry.createdAt)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            IconButton(onClick = onPlay) {
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    contentDescription = stringResource(R.string.common_play),
-                    tint = MaterialTheme.colorScheme.primary
                 )
+            },
+            leadingContent = { HistoryCover(entry.coverUrl) },
+            supportingContent = {
+                Row {
+                    Text(
+                        entry.artist,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        " • ${relativeTime(context, entry.createdAt)}",
+                        style = MaterialTheme.typography.bodyMedium.tabularNums(),
+                        maxLines = 1
+                    )
+                }
+            },
+            trailingContent = {
+                IconButton(onClick = onPlay, shapes = IconButtonDefaults.shapes()) {
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.common_play),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
+        ) {
+            Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun HistoryCover(coverUrl: String?) {
+    Box(
+        modifier = Modifier
+            .size(56.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        if (coverUrl != null) {
+            AsyncImage(
+                model = rememberHiResImageModel(coverUrl),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

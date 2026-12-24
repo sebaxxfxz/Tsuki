@@ -76,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -88,7 +89,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -134,7 +135,12 @@ fun MiniPlayer(
     progressProvider: () -> Float,
     liveColors: PlayerColors,
     modifier: Modifier = Modifier,
-    silkArtworkState: SilkArtworkState = rememberSilkArtworkState(state.track?.artworkUrl)
+    silkArtworkState: SilkArtworkState = rememberSilkArtworkState(state.track?.artworkUrl),
+    onMinimizeDragProgress: (Float) -> Unit = {},
+    hideArtworkForDockFlight: Boolean = false,
+    onArtworkBounds: (Rect) -> Unit = {},
+    onArtworkReleased: (Rect) -> Unit = {},
+    minimized: Boolean = false
 ) {
     AnimatedVisibility(
         visible = state.track != null,
@@ -169,12 +175,16 @@ fun MiniPlayer(
             val coroutineScope = rememberCoroutineScope()
             val settleJobHolder = remember { arrayOfNulls<Job>(1) }
             val latestActions by rememberUpdatedState(actions)
+            val latestOnDragProgress by rememberUpdatedState(onMinimizeDragProgress)
+            val latestOnArtworkReleased by rememberUpdatedState(onArtworkReleased)
+            val artworkCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
             fun currentOffsetX(): Float = if (isDragging) rawOffsetX else settleOffsetX.value
             fun currentOffsetY(): Float = if (isDragging) rawOffsetY else settleOffsetY.value
             fun currentAlpha(): Float = if (isDragging) rawAlpha else settleAlpha.value
 
-            LaunchedEffect(track.id) {
+            LaunchedEffect(track.id, minimized) {
+                if (minimized) return@LaunchedEffect
                 settleJobHolder[0]?.cancel()
                 isDragging = false
                 rawOffsetX = 0f
@@ -186,6 +196,7 @@ fun MiniPlayer(
             }
             DisposableEffect(Unit) {
                 onDispose {
+                    latestOnDragProgress(0f)
                     settleJobHolder[0]?.cancel()
                     isDragging = false
                     rawOffsetX = 0f
@@ -247,6 +258,23 @@ fun MiniPlayer(
 
             val density = LocalDensity.current
             val dismissWithMinimizePx = with(density) { 135.dp.toPx() }
+            val morphStartPx = with(density) { 8.dp.toPx() }
+            val morphTargetPx = with(density) { 84.dp.toPx() }
+            fun minimizeProgress(offsetY: Float): Float = if (latestActions.onMinimize == null) {
+                0f
+            } else {
+                computeMinimizeDragProgress(offsetY, morphStartPx, morphTargetPx, dismissWithMinimizePx)
+            }
+            fun currentMorph(): DockMorphSpec = computeMiniPlayerMorphSpec(minimizeProgress(currentOffsetY()))
+            val contentFade = Modifier.graphicsLayer { alpha = currentMorph().contentAlpha }
+            val artworkDock = Modifier
+                .graphicsLayer { alpha = if (hideArtworkForDockFlight) 0f else 1f }
+                .onGloballyPositioned { coords ->
+                    artworkCoords[0] = coords
+                    if (currentOffsetX() == 0f && currentOffsetY() == 0f) {
+                        onArtworkBounds(coords.unclippedBoundsInRoot())
+                    }
+                }
             val dragHint by remember(dismissWithMinimizePx) {
                 derivedStateOf {
                     val ox = currentOffsetX()
@@ -337,8 +365,9 @@ fun MiniPlayer(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
+                            val morph = currentMorph()
+                            scaleX = scale * morph.scaleX
+                            scaleY = scale * morph.scaleY
                             translationX = currentOffsetX()
                             translationY = currentOffsetY()
                             alpha = currentAlpha()
@@ -411,6 +440,9 @@ fun MiniPlayer(
                                         }
                                         MiniPlayerDragOutcome.MINIMIZE -> {
                                             triggerHaptic()
+                                            artworkCoords[0]?.takeIf { it.isAttached }?.let {
+                                                latestOnArtworkReleased(it.unclippedBoundsInRoot())
+                                            }
                                             currentActions.onMinimize?.invoke()
                                         }
                                         MiniPlayerDragOutcome.DISMISS -> {
@@ -419,12 +451,14 @@ fun MiniPlayer(
                                         }
                                         MiniPlayerDragOutcome.NONE -> settleDrag()
                                     }
+                                    latestOnDragProgress(0f)
                                     totalX = 0f
                                     totalY = 0f
                                     isHorizontal = null
                                 },
                                 onDragCancel = {
                                     settleDrag()
+                                    latestOnDragProgress(0f)
                                     totalX = 0f
                                     totalY = 0f
                                     isHorizontal = null
@@ -448,6 +482,7 @@ fun MiniPlayer(
                                         rawOffsetX = 0f
                                         rawOffsetY = if (totalY < 0f) totalY * 0.4f else totalY
                                         rawAlpha = (1f - (totalY / 320.dp.toPx()).coerceIn(0f, 0.85f))
+                                        latestOnDragProgress(minimizeProgress(rawOffsetY))
                                     }
                                 }
                             )
@@ -487,10 +522,11 @@ fun MiniPlayer(
                                     artworkUrl = track.artworkUrl,
                                     enabled = state.artworkTransitionEnabled,
                                     silkArtworkState = silkArtworkState,
-                                    modifier = Modifier
+                                    modifier = artworkDock
                                         .size(44.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    cornerDp = 12f
                                 )
                             } else {
                                 Box(
@@ -507,9 +543,10 @@ fun MiniPlayer(
                                         artworkUrl = track.artworkUrl,
                                         enabled = state.artworkTransitionEnabled,
                                         silkArtworkState = silkArtworkState,
-                                        modifier = Modifier
+                                        modifier = artworkDock
                                             .size(38.dp)
-                                            .clip(CircleShape)
+                                            .clip(CircleShape),
+                                        cornerDp = 19f
                                     )
                                 }
                             }
@@ -517,7 +554,7 @@ fun MiniPlayer(
                             Spacer(modifier = Modifier.width(12.dp))
 
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).then(contentFade),
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Text(
@@ -546,7 +583,7 @@ fun MiniPlayer(
                             ) {
                                 IconButton(
                                     onClick = actions.onVideoToggle,
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = contentFade.size(44.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Movie,
@@ -560,7 +597,7 @@ fun MiniPlayer(
                             if (isCompactDock) {
                                 IconButton(
                                     onClick = actions.onPrevious,
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = contentFade.size(44.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.SkipPrevious,
@@ -590,7 +627,7 @@ fun MiniPlayer(
 
                             FilledIconButton(
                                 onClick = actions.onPlayPause,
-                                modifier = Modifier.size(46.dp),
+                                modifier = contentFade.size(46.dp),
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = playContainer,
                                     contentColor = playContent
@@ -634,7 +671,7 @@ fun MiniPlayer(
 
                             IconButton(
                                 onClick = actions.onNext,
-                                modifier = Modifier.size(if (isCompactDock) 44.dp else 46.dp)
+                                modifier = contentFade.size(if (isCompactDock) 44.dp else 46.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.SkipNext,
@@ -656,13 +693,15 @@ private fun MiniPlayerArtwork(
     artworkUrl: String?,
     enabled: Boolean,
     silkArtworkState: SilkArtworkState,
+    cornerDp: Float,
     modifier: Modifier = Modifier
 ) {
     val handoff = LocalPlayerArtworkHandoff.current
     Box(
-        modifier = modifier.onGloballyPositioned { coords ->
-            handoff?.publishBounds(coords.boundsInWindow())
-        },
+        modifier = Modifier
+            .graphicsLayer { alpha = if (handoff?.isOverlayActive == true) 0f else 1f }
+            .then(modifier)
+            .onGloballyPositioned { coords -> handoff?.publishBounds(coords, cornerDp) },
         contentAlignment = Alignment.Center
     ) {
         SilkArtworkTransition(

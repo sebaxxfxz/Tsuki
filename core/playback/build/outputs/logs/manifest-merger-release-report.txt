@@ -1,0 +1,16 @@
+-- Merging decision tree log ---
+manifest
+ADDED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml:2:13-83
+INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml:2:13-83
+	package
+		INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml
+	xmlns:android
+		ADDED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml:2:23-81
+uses-sdk
+INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml reason: use-sdk injection requested
+INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml
+INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml
+	android:targetSdkVersion
+		INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml
+	android:minSdkVersion
+		INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/playback/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest5058844883445502452.xml

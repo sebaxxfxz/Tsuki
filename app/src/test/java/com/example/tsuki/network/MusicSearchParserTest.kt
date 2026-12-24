@@ -100,4 +100,125 @@ class MusicSearchParserTest {
         """.trimIndent()), "Search")
         assertNull(result)
     }
+
+    @Test
+    fun parseMusicSearchPageSupportsNewFiltersAndCardShelfTopResult() {
+        val podcastJson = Json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [
+                            {
+                              "musicCardShelfRenderer": {
+                                "title": {"runs": [{"text": "Daft Punk"}]},
+                                "subtitle": {"runs": [{"text": "Artista"}]},
+                                "onTap": {"browseEndpoint": {"browseId": "UC_daftpunk"}},
+                                "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://img/top.jpg"}]}}},
+                                "contents": []
+                              }
+                            },
+                            {
+                              "musicShelfRenderer": {
+                                "contents": [
+                                  {
+                                    "musicResponsiveListItemRenderer": {
+                                      "title": {"runs": [{"text": "Tech Talk"}]},
+                                      "subtitle": {"runs": [{"text": "Podcast"}, {"text": " • "}, {"text": "Host"}]},
+                                      "navigationEndpoint": {"browseEndpoint": {"browseId": "MPSPpod001"}}
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val page = client.parseMusicSearchPage(podcastJson, MusicSearchFilter.PODCASTS)
+        assertTrue(page.topResult is MusicSearchResult.Artist)
+        assertEquals("UC_daftpunk", (page.topResult as MusicSearchResult.Artist).item.browseId)
+        assertEquals(1, page.podcasts.size)
+        assertEquals("MPSPpod001", page.podcasts.first().playlistId)
+    }
+
+    @Test
+    fun parseMoodsAndGenresAndCategoryArtwork() {
+        val moodsJson = Json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "gridRenderer": {
+                              "header": {"gridHeaderRenderer": {"title": {"runs": [{"text": "Genres"}]}}},
+                              "items": [
+                                {
+                                  "musicNavigationButtonRenderer": {
+                                    "buttonText": {"runs": [{"text": "Electronic"}]},
+                                    "solid": {"leftStripeColor": 4281545523},
+                                    "clickCommand": {"browseEndpoint": {"params": "ggMPOg1uX1JOQWZFeDByc2Jm"}}
+                                  }
+                                }
+                              ]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val moods = client.parseMoodsAndGenres(moodsJson)
+        assertEquals(1, moods.size)
+        assertEquals("Electronic", moods.first().title)
+        assertEquals("ggMPOg1uX1JOQWZFeDByc2Jm", moods.first().params)
+        assertTrue(moods.first().isGenre)
+
+        val categoryJson = Json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "musicCarouselShelfRenderer": {
+                              "contents": [{
+                                "musicTwoRowItemRenderer": {
+                                  "thumbnailRenderer": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://img/mood.jpg"}]}}}
+                                }
+                              }]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals("https://img/mood.jpg", client.parseFirstCategoryArtwork(categoryJson))
+    }
 }

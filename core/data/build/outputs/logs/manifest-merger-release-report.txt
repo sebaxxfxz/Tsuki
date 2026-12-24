@@ -1,0 +1,16 @@
+-- Merging decision tree log ---
+manifest
+ADDED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml:2:13-83
+INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml:2:13-83
+	package
+		INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml
+	xmlns:android
+		ADDED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml:2:23-81
+uses-sdk
+INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml reason: use-sdk injection requested
+INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml
+INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml
+	android:targetSdkVersion
+		INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml
+	android:minSdkVersion
+		INJECTED from /home/sebaxxfxz/Documentos/mejoras-tsuki/tsuki-lab/core/data/build/intermediates/tmp/ProcessLibraryManifest/debug/tempAndroidManifest10942487256137842209.xml

@@ -5,21 +5,28 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.playback.automix.AutoMixMode
+import com.example.tsuki.playback.automix.AutoMixPcmExtractor
+import com.example.tsuki.playback.automix.AutoMixPlan
+import com.example.tsuki.playback.automix.AutoMixPlanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.min
 
 sealed interface CrossfadeVisualState {
@@ -59,11 +66,14 @@ class CrossfadeController(private val context: Context) {
         private const val HANDOFF_DURATION_MS = 100L
         private const val HANDOFF_FRAME_MS = 10L
         private const val MIN_TRACK_TAIL_MS = 1_500L
+        private const val AUTOMIX_TIMEOUT_MS = 1_800L
+        private const val SPEED_STEP_MS = 200L
     }
 
     @Volatile var enabled: Boolean = false
     @Volatile var durationMs: Long = 5_000L
     @Volatile var gapless: Boolean = false
+    @Volatile var autoMixEnabled: Boolean = false
 
     private var job: Job? = null
     private var secondary: ExoPlayer? = null
@@ -198,6 +208,20 @@ class CrossfadeController(private val context: Context) {
                 throw Exception("Secondary player not ready within timeout")
             }
 
+            val plan = if (autoMixEnabled) buildAutoMixPlan(host, primary, next) else null
+            val mixMs = plan?.mixDurationMs ?: durationMs
+            val baseParameters = withContext(Dispatchers.Main) {
+                val parameters = secondaryPlayer.playbackParameters
+                if (plan != null) {
+                    if (plan.entrySeekMs > 0L) secondaryPlayer.seekTo(plan.entrySeekMs)
+                    if (plan.mode == AutoMixMode.BEAT_MATCH && plan.startSpeed != 1f) {
+                        secondaryPlayer.playbackParameters =
+                            PlaybackParameters(parameters.speed * plan.startSpeed, parameters.pitch)
+                    }
+                }
+                parameters
+            }
+
             val lookaheadMs = durationMs + PREPARE_AHEAD_MS
             while (true) {
                 val primaryPos = primary.currentPosition
@@ -212,7 +236,7 @@ class CrossfadeController(private val context: Context) {
                     Log.d(TAG, "Crossfade deferred: user sought back before lookahead window")
                     return
                 }
-                if (remainingMs <= durationMs) break
+                if (remainingMs <= mixMs) break
                 if (primary.playbackState == Player.STATE_ENDED) break
                 if (!primary.isPlaying) {
                     if (!primary.playWhenReady) throw Exception("Primary paused while waiting for fade window")
@@ -231,7 +255,7 @@ class CrossfadeController(private val context: Context) {
             val primaryDuration = primary.duration
             val initialPos = primary.currentPosition
             var lastPrimaryPos = initialPos
-            val actualFadeMs = min(durationMs, (primaryDuration - initialPos - END_GUARD_MS).coerceAtLeast(MIN_TRACK_TAIL_MS))
+            val actualFadeMs = min(mixMs, (primaryDuration - initialPos - END_GUARD_MS).coerceAtLeast(MIN_TRACK_TAIL_MS))
             val generation = ++mixGeneration
             _visualState.value = CrossfadeVisualState.Mixing(
                 outgoingTrack = outgoingTrack,
@@ -242,13 +266,28 @@ class CrossfadeController(private val context: Context) {
                 generation = generation
             )
 
+            var lastSpeedStepAt = fadeStartTime
             while (true) {
                 val elapsed = SystemClock.elapsedRealtime() - fadeStartTime
                 val progress = (elapsed.toFloat() / actualFadeMs).coerceIn(0f, 1f)
-                val gains = equalPowerGains(progress)
+                val (gainOut, gainIn) = if (plan != null) {
+                    AutoMixPlanner.computeEqualPowerGains(progress)
+                } else {
+                    equalPowerGains(progress).let { it.outgoing to it.incoming }
+                }
+                val now = SystemClock.elapsedRealtime()
+                val speed = if (plan?.mode == AutoMixMode.BEAT_MATCH && now - lastSpeedStepAt >= SPEED_STEP_MS) {
+                    lastSpeedStepAt = now
+                    baseParameters.speed * AutoMixPlanner.computeSpeedRamp(plan.startSpeed, progress)
+                } else {
+                    null
+                }
                 withContext(Dispatchers.Main) {
-                    primary.volume = gains.outgoing.coerceIn(0f, 1f)
-                    secondaryPlayer.volume = gains.incoming.coerceIn(0f, 1f)
+                    primary.volume = gainOut.coerceIn(0f, 1f)
+                    secondaryPlayer.volume = gainIn.coerceIn(0f, 1f)
+                    if (speed != null) {
+                        secondaryPlayer.playbackParameters = PlaybackParameters(speed, baseParameters.pitch)
+                    }
                 }
 
                 if (progress >= 1f) break
@@ -275,6 +314,9 @@ class CrossfadeController(private val context: Context) {
             withContext(Dispatchers.Main) {
                 primary.volume = 0f
                 secondaryPlayer.volume = 1f
+                if (secondaryPlayer.playbackParameters != baseParameters) {
+                    secondaryPlayer.playbackParameters = baseParameters
+                }
                 handingOff = true
             }
 
@@ -412,6 +454,23 @@ class CrossfadeController(private val context: Context) {
         }
     }
 
+    private suspend fun buildAutoMixPlan(host: Host, primary: Player, next: MediaTrack): AutoMixPlan {
+        val (outgoing, budgetMs) = withContext(Dispatchers.Main) {
+            val slack = primary.duration - primary.currentPosition - END_GUARD_MS - durationMs
+            host.crossfadeCurrentTrack() to slack.coerceIn(0L, AUTOMIX_TIMEOUT_MS)
+        }
+        val features = withTimeoutOrNull(budgetMs) {
+            coroutineScope {
+                val out = async {
+                    outgoing?.let { AutoMixPcmExtractor.getOrAnalyze(context, it, isOutro = true) }
+                }
+                val into = async { AutoMixPcmExtractor.getOrAnalyze(context, next, isOutro = false) }
+                out.await() to into.await()
+            }
+        }
+        return AutoMixPlanner.plan(features?.first, features?.second, durationMs)
+    }
+
     fun releaseSecondaryNow() {
         job?.cancel()
         job = null
@@ -458,9 +517,7 @@ class CrossfadeController(private val context: Context) {
         track: MediaTrack
     ): ExoPlayer {
         val primary = host.mediaController
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 45_000, 500, 1_500)
-            .build()
+        val loadControl = AudioBurstLoadControl(15_000, 45_000, 500, 1_500, androidx.media3.common.C.LENGTH_UNSET, 0)
         val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
             .setUsage(androidx.media3.common.C.USAGE_MEDIA)
@@ -498,7 +555,7 @@ class CrossfadeController(private val context: Context) {
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
+            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(5000)
             .setSeekForwardIncrementMs(5000)

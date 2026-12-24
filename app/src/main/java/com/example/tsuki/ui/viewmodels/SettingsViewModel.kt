@@ -13,9 +13,12 @@ import com.example.tsuki.data.local.ProgressBarStyle
 import com.example.tsuki.data.local.RefreshRateMode
 import com.example.tsuki.lyrics.LyricsHelper
 import com.example.tsuki.playback.PlayerCacheProvider
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -55,49 +58,11 @@ import com.example.tsuki.ui.player.setPlayerShowUtilityRow
 import com.example.tsuki.ui.player.setPlayerShowVolumeSlider
 import com.example.tsuki.ui.player.setPlayerTitleAlignment
 
-data class SettingsUiState(
-    val crossfadeEnabled: Boolean = false,
-    val crossfadeDuration: Float = PlayerPreferences.CROSSFADE_DEFAULT_DURATION,
-    val crossfadeGapless: Boolean = false,
-    val autoQueueEnabled: Boolean = true,
-    val preferredLyricsProvider: String = PlayerPreferences.LYRICS_PROVIDER_AUTO,
-    val availableLyricsProviders: List<String> = emptyList(),
-    val homeLayoutMode: HomeLayoutMode = HomeLayoutMode.IMMERSIVE,
-    val appLocaleTag: String = "",
-    val contentLanguageTag: String = "es",
-    val contentCountry: String = "ES",
-    val cacheSizeMb: Int = PlayerPreferences.CACHE_SIZE_DEFAULT_MB,
-    val audioQuality: String = PlayerPreferences.AUDIO_QUALITY_AUTO,
-    val dataSaver: Boolean = false,
-    val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val darkModeSetting: DarkModeSetting = DarkModeSetting.SYSTEM,
-    val pureBlack: Boolean = false,
-    val thumbCornerDp: Float = AppearancePreferences.THUMB_CORNER_DEFAULT,
-    val refreshRateMode: RefreshRateMode = RefreshRateMode.MAX,
-    val lyricsTextSize: Int = PlayerPreferences.LYRICS_TEXT_SIZE_DEFAULT,
-    val lyricsLineBlur: Boolean = true,
-    val progressBarStyle: ProgressBarStyle = ProgressBarStyle.STANDARD,
-    val seekExtraSeconds: Boolean = false,
-    val lyricsSyncOffsetMs: Int = 0,
-    val syncLikedEnabled: Boolean = true,
-    val syncPlaylistsEnabled: Boolean = true,
-    val syncHistoryEnabled: Boolean = true,
-    val recoSource: String = PlayerPreferences.RECO_SOURCE_MIXED,
-    val skipSilenceEnabled: Boolean = false,
-    val accentColor: String = AppearancePreferences.ACCENT_AUTO,
-    val privateMode: Boolean = false,
-    val musicOnly: Boolean = false,
-    val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.MODERN,
-    val playerBackgroundStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.MESH,
-    val playerCustomization: PlayerCustomizationConfig = PlayerCustomizationConfig(),
-    val defaultVideoQuality: String = PlayerPreferences.VIDEO_QUALITY_AUTO,
-    val preferredVideoAudioLanguage: String = PlayerPreferences.VIDEO_AUDIO_LANG_ORIGINAL
-)
-
 private data class PlayerSettingsData(
     val crossfadeEnabled: Boolean,
     val crossfadeDuration: Float,
     val crossfadeGapless: Boolean,
+    val autoMixEnabled: Boolean,
     val autoQueueEnabled: Boolean,
     val preferredLyricsProvider: String,
     val skipSilenceEnabled: Boolean,
@@ -118,13 +83,62 @@ private data class HomeSettingsData(
     val contentMode: String
 )
 
-class SettingsViewModel(application: Application) : AndroidViewModel(application) {
+class SettingsViewModel(
+    application: Application,
+    private val playerPrefs: PlayerPreferences,
+    private val homePrefs: HomePreferences,
+    private val appearancePrefs: AppearancePreferences,
+    private val lyricsHelper: LyricsHelper,
+    private val scanner: com.example.tsuki.data.local.LocalAudioScanner,
+    private val watchHistoryManager: com.example.tsuki.data.local.WatchHistoryManager,
+    discordAuthStore: com.example.tsuki.discord.DiscordAuthStore
+) : AndroidViewModel(application) {
 
-    private val playerPrefs = PlayerPreferences(application)
-    private val homePrefs = HomePreferences(application)
-    private val appearancePrefs = AppearancePreferences(application)
-    private val lyricsHelper = LyricsHelper.getInstance(application)
-    private val scanner = com.example.tsuki.data.local.LocalAudioScanner(application)
+    private val spotifyAuthManager = com.example.tsuki.spotify.SpotifyAuthManager(application)
+
+    val spotifyAuthState: StateFlow<com.example.tsuki.spotify.SpotifyAuthState> =
+        spotifyAuthManager.authState.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            com.example.tsuki.spotify.SpotifyAuthState()
+        )
+
+    val discordSettings: StateFlow<com.example.tsuki.discord.DiscordSettingsState> =
+        discordAuthStore.settingsFlow.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            com.example.tsuki.discord.DiscordSettingsState()
+        )
+
+    private val _backupEvents = MutableSharedFlow<SettingsBackupEvent>(extraBufferCapacity = 4)
+    val backupEvents: SharedFlow<SettingsBackupEvent> = _backupEvents.asSharedFlow()
+
+    fun exportBackup(
+        uri: android.net.Uri,
+        format: com.example.tsuki.data.backup.BackupExportFormat,
+        options: com.example.tsuki.data.backup.BackupExportOptions
+    ) {
+        viewModelScope.launch {
+            val success = com.example.tsuki.data.backup.BackupManager
+                .exportAll(getApplication(), uri, format, options)
+                .isSuccess
+            _backupEvents.emit(
+                if (success) SettingsBackupEvent.ExportSuccess else SettingsBackupEvent.ExportFailure
+            )
+        }
+    }
+
+    fun importBackup(uri: android.net.Uri) {
+        viewModelScope.launch {
+            com.example.tsuki.data.backup.BackupManager
+                .importAll(getApplication(), uri, com.example.tsuki.data.backup.MergeMode.MERGE)
+                .fold(
+                    onSuccess = { _backupEvents.emit(SettingsBackupEvent.ImportSuccess(it)) },
+                    onFailure = { _backupEvents.emit(SettingsBackupEvent.ImportFailure) }
+                )
+        }
+    }
+
     private val cacheUsedBytes = MutableStateFlow(0L)
 
     val audioCacheUsedBytes: StateFlow<Long> = cacheUsedBytes
@@ -164,12 +178,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             playerPrefs.preferredLyricsProvider,
             playerPrefs.skipSilenceEnabled
         ) { autoQueue, lyrics, skipSilence -> Triple(autoQueue, lyrics, skipSilence) },
-        playerPrefs.privateMode
-    ) { (crossfadeEnabled, crossfadeDuration, crossfadeGapless), (autoQueueEnabled, preferredLyricsProvider, skipSilenceEnabled), privateMode ->
+        combine(playerPrefs.privateMode, playerPrefs.autoMixEnabled) { private, autoMix -> private to autoMix }
+    ) { (crossfadeEnabled, crossfadeDuration, crossfadeGapless), (autoQueueEnabled, preferredLyricsProvider, skipSilenceEnabled), (privateMode, autoMixEnabled) ->
         PlayerSettingsData(
             crossfadeEnabled = crossfadeEnabled,
             crossfadeDuration = crossfadeDuration,
             crossfadeGapless = crossfadeGapless,
+            autoMixEnabled = autoMixEnabled,
             autoQueueEnabled = autoQueueEnabled,
             preferredLyricsProvider = preferredLyricsProvider,
             skipSilenceEnabled = skipSilenceEnabled,
@@ -276,6 +291,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             crossfadeEnabled = p.crossfadeEnabled,
             crossfadeDuration = p.crossfadeDuration,
             crossfadeGapless = p.crossfadeGapless,
+            autoMixEnabled = p.autoMixEnabled,
             autoQueueEnabled = p.autoQueueEnabled,
             preferredLyricsProvider = p.preferredLyricsProvider,
             availableLyricsProviders = listOf(PlayerPreferences.LYRICS_PROVIDER_AUTO) + lyricsHelper.availableProviderNames,
@@ -305,15 +321,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val videoPlaybackPrefs = combine(
         playerPrefs.defaultVideoQuality,
-        playerPrefs.preferredVideoAudioLanguage
-    ) { quality, audioLang -> quality to audioLang }
+        playerPrefs.preferredVideoAudioLanguage,
+        playerPrefs.volumeKeyTrackSkip
+    ) { quality, audioLang, volumeKeySkip -> Triple(quality, audioLang, volumeKeySkip) }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         baseState,
         syncSettings,
         getApplication<Application>().playerCustomizationFlow,
         videoPlaybackPrefs
-    ) { base, s, custom, (videoQuality, videoAudioLang) ->
+    ) { base, s, custom, (videoQuality, videoAudioLang, volumeKeySkip) ->
         base.copy(
             syncLikedEnabled = s.liked,
             syncPlaylistsEnabled = s.playlists,
@@ -323,7 +340,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             playerBackgroundStyle = custom.backgroundStyle,
             playerCustomization = custom,
             defaultVideoQuality = videoQuality,
-            preferredVideoAudioLanguage = videoAudioLang
+            preferredVideoAudioLanguage = videoAudioLang,
+            volumeKeyTrackSkip = volumeKeySkip
         )
     }.stateIn(
         scope = viewModelScope,
@@ -470,7 +488,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setPrivateMode(enabled: Boolean) {
         viewModelScope.launch {
             playerPrefs.setPrivateMode(enabled)
-            com.example.tsuki.data.local.WatchHistoryManager.getInstance(getApplication()).setPrivateMode(enabled)
+            watchHistoryManager.setPrivateMode(enabled)
         }
     }
 
@@ -484,9 +502,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun clearWatchHistory(onDone: (Int) -> Unit = {}) {
         viewModelScope.launch {
-            val manager = com.example.tsuki.data.local.WatchHistoryManager.getInstance(getApplication())
-            val count = manager.getAllHistory().size
-            manager.clearHistory()
+            val count = watchHistoryManager.getAllHistory().size
+            watchHistoryManager.clearHistory()
             onDone(count)
         }
     }
@@ -497,10 +514,26 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setCrossfadeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            playerPrefs.setCrossfadeEnabled(enabled)
+        }
+    }
+
     fun setCrossfadeDuration(seconds: Float) {
         val rounded = kotlin.math.round(seconds * 2f) / 2f
         viewModelScope.launch {
             playerPrefs.setCrossfadeDuration(rounded)
+        }
+    }
+
+    fun setAutoMixEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            playerPrefs.setAutoMixEnabled(enabled)
+            if (enabled && !playerPrefs.crossfadeEnabled.first()) {
+                playerPrefs.setCrossfadeDuration(6f)
+                playerPrefs.setCrossfadeEnabled(true)
+            }
         }
     }
 
@@ -643,6 +676,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setLyricsSyncOffsetMs(offset: Int) {
         viewModelScope.launch {
             playerPrefs.setLyricsSyncOffsetMs(offset)
+        }
+    }
+
+    fun setVolumeKeyTrackSkip(enabled: Boolean) {
+        viewModelScope.launch {
+            playerPrefs.setVolumeKeyTrackSkip(enabled)
         }
     }
 

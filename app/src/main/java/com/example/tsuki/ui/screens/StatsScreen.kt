@@ -79,7 +79,7 @@ fun StatsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val historyManager = remember { WatchHistoryManager.getInstance(context) }
+    val historyManager = remember { com.example.tsuki.di.koinGet<WatchHistoryManager>() }
     val homePrefs = remember { HomePreferences(context) }
     val historyVersion by historyManager.historyVersion.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()

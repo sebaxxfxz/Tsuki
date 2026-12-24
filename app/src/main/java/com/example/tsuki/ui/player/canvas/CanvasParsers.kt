@@ -8,78 +8,100 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.math.abs
 
 object CanvasIdentityMatcher {
+
+    private const val NOISE_WORDS =
+        """(?:(?:official|oficial|music|video|mv|m/v|lyrics?|letra|audio|visualizer|hd|hq|4k|remaster(?:ed)?|\d{4})\b\s*)+"""
 
     private val artistSplitRegex = Regex(
         """(?:\s*,\s*|\s*&\s*|\s+×\s+|\s+x\s+|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)""",
         RegexOption.IGNORE_CASE
     )
 
+    private val noiseRegexes = listOf(
+        Regex("""[(\[]\s*$NOISE_WORDS[)\]]""", RegexOption.IGNORE_CASE),
+        Regex("""[(\[]\s*(?:feat|ft|featuring|with)\b[^)\]]*[)\]]""", RegexOption.IGNORE_CASE),
+        Regex("""\s(?:feat|ft|featuring)\b\.?\s[^(\[\-]*""", RegexOption.IGNORE_CASE),
+        Regex("""\s*[-|–—]\s*$NOISE_WORDS$""", RegexOption.IGNORE_CASE)
+    )
+
+    private val variantRegex = Regex(
+        """\b(live|en vivo|remix|acoustic|acustic[oa]|unplugged|instrumental|karaoke|sped up|slowed|cover|tribute|radio edit|extended|sessions?)\b"""
+    )
+
+    private val releaseSuffixRegex = Regex("""\s*-\s*(?:single|ep)\s*$""", RegexOption.IGNORE_CASE)
+    private val topicSuffixRegex = Regex("""\s*-\s*topic\s*$""", RegexOption.IGNORE_CASE)
     private val combiningMarksRegex = Regex("""\p{Mn}+""")
-    private val featParenRegex = Regex("""\((?:feat|ft|featuring|with)\b[^)]*\)""", RegexOption.IGNORE_CASE)
-    private val bracketRegex = Regex("""\[[^\]]*]""")
-    private val editionParenRegex = Regex(
-        """\((?:official\s*)?(?:music\s*)?(?:video|mv|lyrics?|audio|visualizer|live|remaster(?:ed)?|version|edit|mix|remix)[^)]*\)""",
-        RegexOption.IGNORE_CASE
-    )
-    private val trailingDashNoiseRegex = Regex(
-        """-\s*(?:feat|ft|featuring|with|(?:official\s*)?(?:music\s*)?(?:video|mv|lyrics?|audio|visualizer|live|remaster(?:ed)?|version|edit|mix|remix)).*$""",
-        RegexOption.IGNORE_CASE
-    )
     private val nonAlphaNumRegex = Regex("""[^a-z0-9 ]""")
     private val multiSpaceRegex = Regex("""\s+""")
 
-    fun normalize(value: String): String {
-        val decomposed = Normalizer.normalize(value, Normalizer.Form.NFKD)
-        val flat = decomposed.replace(combiningMarksRegex, "")
-        val stripped = flat
-            .replace(featParenRegex, " ")
-            .replace(bracketRegex, " ")
-            .replace(editionParenRegex, " ")
-            .replace(trailingDashNoiseRegex, " ")
-        return stripped
+    fun stripNoise(value: String): String {
+        return noiseRegexes
+            .fold(value) { acc, regex -> regex.replace(acc, " ") }
+            .replace(multiSpaceRegex, " ")
+            .trim()
+            .ifBlank { value.trim() }
+    }
+
+    fun normalizeForStrictMatch(value: String): String {
+        return Normalizer.normalize(value, Normalizer.Form.NFKD)
+            .replace(combiningMarksRegex, "")
             .lowercase(Locale.ROOT)
             .replace(nonAlphaNumRegex, " ")
             .replace(multiSpaceRegex, " ")
             .trim()
     }
 
+    fun normalize(value: String): String = normalizeForStrictMatch(stripNoise(value))
+
+    fun albumKey(value: String): String = normalize(value.replace(releaseSuffixRegex, ""))
+
+    private fun variants(value: String): Set<String> {
+        return variantRegex.findAll(normalize(value)).map { match ->
+            when (val word = match.value) {
+                "en vivo" -> "live"
+                "acustico", "acustica", "unplugged" -> "acoustic"
+                "sessions" -> "session"
+                else -> word
+            }
+        }.toSet()
+    }
+
+    fun hasIncompatibleVariant(requested: String, candidate: String): Boolean =
+        variants(requested) != variants(candidate)
+
+    fun matchScore(candidate: String, subject: String): Pair<Int, Int>? {
+        val normCandidate = normalize(candidate)
+        val normSubject = normalize(subject)
+        if (normCandidate.isBlank() || normSubject.isBlank()) return null
+        val extra = normCandidate.length - normSubject.length
+        return when {
+            normCandidate == normSubject -> 0 to 0
+            normCandidate.startsWith("$normSubject ") -> 1 to extra
+            normSubject.length >= 3 && " $normCandidate ".contains(" $normSubject ") -> 2 to extra
+            else -> null
+        }
+    }
+
     fun splitArtists(raw: String): List<String> {
         return raw
+            .replace(topicSuffixRegex, "")
             .split(artistSplitRegex)
-            .map { normalize(it) }
+            .map { normalizeForStrictMatch(it) }
             .filter { it.isNotBlank() }
     }
 
     fun artistsMatch(candidate: String, requested: String): Boolean {
-        val normCandidate = normalize(candidate)
-        val normRequested = normalize(requested)
-        if (normCandidate.isBlank() || normRequested.isBlank()) return false
-        if (normCandidate == normRequested ||
-            normCandidate.contains(normRequested) ||
-            normRequested.contains(normCandidate)
-        ) {
-            return true
-        }
-        val candidateList = splitArtists(candidate)
-        val requestedList = splitArtists(requested)
-        return requestedList.any { req ->
-            candidateList.any { cand -> cand == req || cand.contains(req) || req.contains(cand) }
-        }
-    }
-
-    fun titlesMatch(candidate: String, requested: String): Boolean {
-        val normCandidate = normalize(candidate)
-        val normRequested = normalize(requested)
-        if (normCandidate.isBlank() || normRequested.isBlank()) return false
-        return normCandidate == normRequested ||
-            normCandidate.contains(normRequested) ||
-            normRequested.contains(normCandidate)
+        val primary = splitArtists(requested).firstOrNull() ?: return false
+        return primary in splitArtists(candidate) ||
+            normalizeForStrictMatch(candidate) == normalizeForStrictMatch(requested)
     }
 
     fun matchesSongIdentity(
@@ -88,17 +110,13 @@ object CanvasIdentityMatcher {
         artist: String,
         album: String? = null
     ): Boolean {
-        if (normalize(canvas.name).isBlank() || normalize(title).isBlank()) return false
-        val isAlbumMatchedRecord = !album.isNullOrBlank() &&
-            !canvas.albumName.isNullOrBlank() &&
-            normalize(canvas.name) == normalize(canvas.albumName) &&
-            titlesMatch(canvas.name, album)
-
-        val titleOk = titlesMatch(canvas.name, title) || isAlbumMatchedRecord
-        if (!titleOk) return false
-
-        val artistOk = canvas.artist.isBlank() || artist.isBlank() || artistsMatch(canvas.artist, artist)
-        return artistOk
+        if (hasIncompatibleVariant(title, canvas.name)) return false
+        if (matchScore(canvas.name, title) == null) return false
+        val canvasAlbum = canvas.albumName
+        if (!album.isNullOrBlank() && !canvasAlbum.isNullOrBlank() && albumKey(canvasAlbum) != albumKey(album)) {
+            return false
+        }
+        return canvas.artist.isBlank() || artist.isBlank() || artistsMatch(canvas.artist, artist)
     }
 
     fun matchesAlbumIdentity(
@@ -107,8 +125,37 @@ object CanvasIdentityMatcher {
         artist: String
     ): Boolean {
         val candidateAlbum = canvas.albumName?.takeIf { it.isNotBlank() } ?: canvas.name
-        if (!titlesMatch(candidateAlbum, album)) return false
+        val key = albumKey(album)
+        if (key.isBlank() || albumKey(candidateAlbum) != key) return false
         return canvas.artist.isBlank() || artist.isBlank() || artistsMatch(canvas.artist, artist)
+    }
+}
+
+internal data class CanvasMatchRank(
+    val tier: Int,
+    val extraLength: Int,
+    val durationMiss: Boolean,
+    val albumMiss: Boolean
+) : Comparable<CanvasMatchRank> {
+    override fun compareTo(other: CanvasMatchRank): Int =
+        compareValuesBy(this, other, { it.tier }, { it.extraLength }, { it.durationMiss }, { it.albumMiss })
+
+    companion object {
+        fun of(
+            score: Pair<Int, Int>,
+            candidateDurationMs: Long?,
+            requestedDurationMs: Long?,
+            candidateAlbum: String?,
+            albumHint: String?
+        ) = CanvasMatchRank(
+            tier = score.first,
+            extraLength = score.second,
+            durationMiss = candidateDurationMs != null && requestedDurationMs != null &&
+                candidateDurationMs > 0L && requestedDurationMs > 0L &&
+                abs(candidateDurationMs - requestedDurationMs) > 5_000L,
+            albumMiss = !albumHint.isNullOrBlank() &&
+                CanvasIdentityMatcher.albumKey(candidateAlbum.orEmpty()) != CanvasIdentityMatcher.albumKey(albumHint)
+        )
     }
 }
 
@@ -142,17 +189,6 @@ object AppleEditorialParser {
         "apple music",
         "today's hits",
         "session"
-    )
-
-    private val editionWords = listOf(
-        "deluxe",
-        "expanded",
-        "remastered",
-        "remix",
-        "version",
-        "edit",
-        "mix",
-        "bonus"
     )
 
     private val jwtRegex = Regex("""eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""")
@@ -191,70 +227,73 @@ object AppleEditorialParser {
         }
     }
 
-    fun scoreSearchResults(
+    fun embeddedAlbum(obj: JsonObject): JsonObject? {
+        val albums = (obj["relationships"] as? JsonObject)?.get("albums") as? JsonObject
+        val first = (albums?.get("data") as? JsonArray)?.firstOrNull() as? JsonObject
+        return first?.get("attributes") as? JsonObject
+    }
+
+    fun albumNameOf(obj: JsonObject, attributes: JsonObject): String? {
+        return attributes["albumName"]?.jsonPrimitive?.contentOrNull
+            ?: attributes["collectionName"]?.jsonPrimitive?.contentOrNull
+            ?: embeddedAlbum(obj)?.get("name")?.jsonPrimitive?.contentOrNull
+    }
+
+    fun editorialVideoOf(obj: JsonObject, attributes: JsonObject): JsonObject? {
+        return attributes["editorialVideo"] as? JsonObject
+            ?: embeddedAlbum(obj)?.get("editorialVideo") as? JsonObject
+    }
+
+    fun rankSearchResults(
         results: JsonArray,
         term: String,
         artist: String,
         album: String?,
-        isAlbumSearch: Boolean
-    ): List<Pair<Int, JsonObject>> {
+        isAlbumSearch: Boolean,
+        durationMs: Long? = null
+    ): List<JsonObject> {
         val allowedQuery = listOfNotNull(term, album).joinToString(" ")
-        val normTerm = CanvasIdentityMatcher.normalize(term)
-        val normRequestedArtist = CanvasIdentityMatcher.normalize(artist)
-        val normAlbum = album?.let { CanvasIdentityMatcher.normalize(it) }.orEmpty()
 
-        return results.mapNotNull { element ->
+        val ranked = results.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             val attributes = obj["attributes"] as? JsonObject ?: return@mapNotNull null
             val resultArtist = attributes["artistName"]?.jsonPrimitive?.contentOrNull ?: ""
             val resultName = attributes["name"]?.jsonPrimitive?.contentOrNull ?: ""
-            val collectionName = attributes["collectionName"]?.jsonPrimitive?.contentOrNull ?: ""
+            val albumName = albumNameOf(obj, attributes).orEmpty()
 
             if (isBlacklistedTitle(resultName, allowedQuery) ||
-                isBlacklistedTitle(collectionName, allowedQuery)
+                isBlacklistedTitle(albumName, allowedQuery) ||
+                (artist.isNotBlank() && !CanvasIdentityMatcher.artistsMatch(resultArtist, artist)) ||
+                CanvasIdentityMatcher.hasIncompatibleVariant(term, resultName)
             ) {
                 return@mapNotNull null
             }
 
-            if (artist.isNotBlank() && !CanvasIdentityMatcher.artistsMatch(resultArtist, artist)) {
-                return@mapNotNull null
+            val score = if (isAlbumSearch) {
+                val key = CanvasIdentityMatcher.albumKey(term)
+                (0 to 0).takeIf { key.isNotBlank() && CanvasIdentityMatcher.albumKey(resultName) == key }
+            } else {
+                CanvasIdentityMatcher.matchScore(resultName, term)
+            } ?: return@mapNotNull null
+
+            val rank = CanvasMatchRank.of(
+                score = score,
+                candidateDurationMs = attributes["durationInMillis"]?.jsonPrimitive?.longOrNull,
+                requestedDurationMs = durationMs,
+                candidateAlbum = albumName,
+                albumHint = if (isAlbumSearch) null else album?.takeIf { it.isNotBlank() } ?: term
+            )
+            rank to obj
+        }
+
+        val best = ranked.minOfOrNull { it.first } ?: return emptyList()
+        return ranked
+            .filter { it.first == best }
+            .map { it.second }
+            .sortedBy { obj ->
+                val attributes = obj["attributes"] as? JsonObject
+                if (attributes != null && editorialVideoOf(obj, attributes) != null) 0 else 1
             }
-
-            val normResultArtist = CanvasIdentityMatcher.normalize(resultArtist)
-            var score = if (normResultArtist == normRequestedArtist) 10 else 5
-
-            val normResultName = CanvasIdentityMatcher.normalize(resultName)
-            score += when {
-                normResultName.isNotBlank() && normResultName == normTerm -> 15
-                normResultName.isNotBlank() &&
-                    normTerm.isNotBlank() &&
-                    (normResultName.contains(normTerm) || normTerm.contains(normResultName)) -> 7
-                else -> -10
-            }
-
-            for (word in editionWords) {
-                val inTerm = term.contains(word, ignoreCase = true)
-                val inResult = resultName.contains(word, ignoreCase = true)
-                score += when {
-                    inTerm && inResult -> 5
-                    inTerm != inResult && inResult -> -3
-                    else -> 0
-                }
-            }
-
-            val albumToCompare = if (isAlbumSearch) resultName else collectionName
-            if (normAlbum.isNotBlank() && albumToCompare.isNotBlank()) {
-                val normTargetAlbum = CanvasIdentityMatcher.normalize(albumToCompare)
-                score += when {
-                    normTargetAlbum == normAlbum -> 20
-                    normTargetAlbum.isNotBlank() &&
-                        (normTargetAlbum.contains(normAlbum) || normAlbum.contains(normTargetAlbum)) -> 10
-                    else -> 0
-                }
-            }
-
-            score to obj
-        }.sortedByDescending { it.first }
     }
 
     fun extractAlbumId(obj: JsonObject, attributes: JsonObject): String? {
@@ -322,63 +361,73 @@ object TidalArtworkParser {
         types: String,
         songValidation: String?,
         artistValidation: String?,
-        albumValidation: String?
+        albumValidation: String?,
+        durationMs: Long? = null,
+        albumHint: String? = null
     ): CanvasArtwork? {
         val key = types.lowercase(Locale.ROOT)
         val section = findSearchSection(root, key) ?: return null
         val items = section["items"] as? JsonArray ?: return null
+        val isTrackSearch = types.equals("TRACKS", ignoreCase = true)
 
-        for (element in items) {
-            val obj = element as? JsonObject ?: continue
-            val resultTitle = obj["title"]?.jsonPrimitive?.contentOrNull ?: continue
+        val ranked = items.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val baseTitle = obj["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val version = obj["version"]?.jsonPrimitive?.contentOrNull
+            val resultTitle = if (version.isNullOrBlank()) baseTitle else "$baseTitle ($version)"
 
-            if (!songValidation.isNullOrBlank() &&
-                !CanvasIdentityMatcher.titlesMatch(resultTitle, songValidation)
-            ) {
-                continue
+            val subject = songValidation ?: albumValidation
+            if (!subject.isNullOrBlank() && CanvasIdentityMatcher.hasIncompatibleVariant(subject, resultTitle)) {
+                return@mapNotNull null
             }
 
-            if (!albumValidation.isNullOrBlank() &&
-                !CanvasIdentityMatcher.titlesMatch(resultTitle, albumValidation)
-            ) {
-                continue
-            }
-
-            val artistNames = collectArtists(obj)
-            val combinedArtists = artistNames.joinToString(", ")
+            val artists = collectArtists(obj).joinToString(", ")
             if (!artistValidation.isNullOrBlank() &&
-                combinedArtists.isNotBlank() &&
-                !CanvasIdentityMatcher.artistsMatch(combinedArtists, artistValidation)
+                artists.isNotBlank() &&
+                !CanvasIdentityMatcher.artistsMatch(artists, artistValidation)
             ) {
-                continue
+                return@mapNotNull null
             }
 
-            val albumObj = if (types.equals("TRACKS", ignoreCase = true)) {
-                obj["album"] as? JsonObject
-            } else {
-                obj
-            }
-            val videoCoverId = albumObj?.get("videoCover")?.jsonPrimitive?.contentOrNull
-            if (videoCoverId.isNullOrBlank()) continue
-
-            val videoUrl = formatVideoUrl(videoCoverId) ?: continue
-            val albumName = if (types.equals("TRACKS", ignoreCase = true)) {
-                albumObj["title"]?.jsonPrimitive?.contentOrNull
+            val albumObj = if (isTrackSearch) obj["album"] as? JsonObject else obj
+            val albumName = if (isTrackSearch) {
+                albumObj?.get("title")?.jsonPrimitive?.contentOrNull
             } else {
                 resultTitle
             }
-            val resolvedArtist = artistNames.firstOrNull().orEmpty().ifBlank { artistValidation.orEmpty() }
 
-            return CanvasArtwork(
-                name = resultTitle,
-                artist = resolvedArtist,
-                albumId = albumObj["id"]?.jsonPrimitive?.contentOrNull ?: "",
-                albumName = albumName,
-                animated = videoUrl,
-                animatedVertical = null
+            val score = when {
+                !songValidation.isNullOrBlank() -> CanvasIdentityMatcher.matchScore(resultTitle, songValidation)
+                !albumValidation.isNullOrBlank() -> (0 to 0).takeIf {
+                    CanvasIdentityMatcher.albumKey(resultTitle) == CanvasIdentityMatcher.albumKey(albumValidation)
+                }
+                else -> 0 to 0
+            } ?: return@mapNotNull null
+
+            val rank = CanvasMatchRank.of(
+                score = score,
+                candidateDurationMs = obj["duration"]?.jsonPrimitive?.longOrNull?.times(1000L),
+                requestedDurationMs = durationMs,
+                candidateAlbum = albumName,
+                albumHint = albumHint?.takeIf { it.isNotBlank() } ?: songValidation
             )
+            val videoUrl = albumObj?.get("videoCover")?.jsonPrimitive?.contentOrNull?.let { formatVideoUrl(it) }
+            val artwork = videoUrl?.let {
+                CanvasArtwork(
+                    name = resultTitle,
+                    artist = artists.ifBlank { artistValidation.orEmpty() },
+                    albumId = albumObj["id"]?.jsonPrimitive?.contentOrNull ?: "",
+                    albumName = albumName,
+                    animated = it,
+                    animatedVertical = null
+                )
+            }
+            rank to artwork
         }
-        return null
+
+        return ranked.minWithOrNull(
+            compareBy<Pair<CanvasMatchRank, CanvasArtwork?>> { it.first }.thenBy { it.second == null }
+        )?.second
     }
 
     private fun collectArtists(obj: JsonObject): List<String> {
@@ -407,5 +456,23 @@ object TidalArtworkParser {
             }
         }
         return null
+    }
+}
+
+object ProxyArtworkParser {
+
+    fun parse(root: JsonObject): CanvasArtwork? {
+        fun field(key: String) = root[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val animated = field("animated")
+        val vertical = field("animatedVertical")
+        if (animated == null && vertical == null) return null
+        return CanvasArtwork(
+            name = field("name") ?: return null,
+            artist = field("artist") ?: return null,
+            albumId = field("albumId").orEmpty(),
+            albumName = field("albumName"),
+            animated = animated,
+            animatedVertical = vertical
+        )
     }
 }

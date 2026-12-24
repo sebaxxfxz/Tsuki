@@ -1,5 +1,17 @@
 package com.example.tsuki.ui.components.search
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.semantics.Role
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,22 +23,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -64,94 +69,97 @@ fun <T> SearchFilterChipsRow(
     secondaryFilterCount: Int = 0,
     onSecondaryFiltersClick: (() -> Unit)? = null
 ) {
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val stroke = 0.5.dp.toPx()
+                drawRect(hairline, Offset(0f, size.height - stroke), Size(size.width, stroke))
+            }
     ) {
-        items(items = items, key = { it.label }) { item ->
-            val selected = item.id == selectedId
-            val scale by animateFloatAsState(
-                targetValue = if (selected) 1.02f else 1f,
-                animationSpec = M3MotionTokens.spatialFast(),
-                label = "chipScale"
-            )
-            FilterChip(
-                selected = selected,
-                onClick = { onSelect(item.id) },
-                label = {
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    val fade = 24.dp.toPx()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.Black, Color.Transparent),
+                            startX = size.width - fade,
+                            endX = size.width
+                        ),
+                        topLeft = Offset(size.width - fade, 0f),
+                        size = Size(fade, size.height),
+                        blendMode = BlendMode.DstIn
                     )
                 },
-                shape = RoundedCornerShape(50),
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
-                modifier = Modifier.graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-            )
-        }
-        if (onSecondaryFiltersClick != null) {
-            item(key = "secondary_filters_chip") {
-                val active = secondaryFilterCount > 0
-                val filtersLabel = stringResource(R.string.search_filters)
-                val activeA11y = if (active) {
-                    "$filtersLabel, ${stringResource(R.string.search_filters_active_a11y, secondaryFilterCount)}"
-                } else {
-                    filtersLabel
-                }
-                FilterChip(
-                    selected = active,
-                    onClick = onSecondaryFiltersClick,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    label = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = filtersLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                            )
-                            if (active) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary
-                                ) {
-                                    Text(
-                                        text = secondaryFilterCount.toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(50),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    ),
-                    modifier = Modifier.semantics { contentDescription = activeA11y }
+            contentPadding = PaddingValues(start = 8.dp, end = 24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(items = items, key = { it.label }) { item ->
+                SearchTab(
+                    label = item.label,
+                    selected = item.id == selectedId,
+                    onClick = { onSelect(item.id) }
                 )
+            }
+            if (onSecondaryFiltersClick != null) {
+                item(key = "secondary_filters_chip") {
+                    val active = secondaryFilterCount > 0
+                    val filtersLabel = stringResource(R.string.search_filters)
+                    val activeA11y = if (active) {
+                        "$filtersLabel, ${stringResource(R.string.search_filters_active_a11y, secondaryFilterCount)}"
+                    } else {
+                        filtersLabel
+                    }
+                    SearchTab(
+                        label = if (active) "$filtersLabel ($secondaryFilterCount)" else filtersLabel,
+                        selected = active,
+                        onClick = onSecondaryFiltersClick,
+                        modifier = Modifier.semantics { contentDescription = activeA11y }
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun SearchTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val indicator by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = M3MotionTokens.effectsFast(),
+        label = "tabIndicator"
+    )
+    val indicatorColor = MaterialTheme.colorScheme.primary
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier
+            .selectable(selected = selected, onClick = onClick, role = Role.Tab)
+            .drawBehind {
+                val inset = 12.dp.toPx()
+                val barHeight = 2.dp.toPx()
+                drawRoundRect(
+                    color = indicatorColor,
+                    topLeft = Offset(inset, size.height - barHeight),
+                    size = Size(size.width - inset * 2, barHeight),
+                    cornerRadius = CornerRadius(barHeight / 2),
+                    alpha = indicator.coerceIn(0f, 1f)
+                )
+            }
+            .padding(horizontal = 12.dp, vertical = 14.dp)
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

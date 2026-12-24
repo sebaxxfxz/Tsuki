@@ -42,7 +42,7 @@ fun AddToPlaylistSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val playlistManager = remember { LocalPlaylistManager.getInstance(context) }
+    val playlistManager = remember { com.example.tsuki.di.koinGet<LocalPlaylistManager>() }
     val playlists by playlistManager.playlists.collectAsStateWithLifecycle()
 
     var isCreatingNew by remember { mutableStateOf(false) }

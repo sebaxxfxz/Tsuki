@@ -29,15 +29,17 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "TSukiFeedRepository"
 
-class TSukiFeedRepository(private val context: Context) {
+class TSukiFeedRepository(
+    private val context: Context,
+    private val innerTubeClient: TSukiInnerTubeClient,
+    private val authManager: com.example.tsuki.auth.YouTubeAuthManager,
+    private val subRepo: TSukiSubscriptionRepository,
+    private val historyManager: WatchHistoryManager
+) {
 
-    private val innerTubeClient = TSukiInnerTubeClient.getInstance()
-    private val authManager = com.example.tsuki.auth.YouTubeAuthManager.getInstance(context)
     private val channelRssClient = ChannelRssClient()
     private val ytExtractor = YouTubeExtractor()
     private val prefs = HomePreferences(context)
-    private val subRepo = TSukiSubscriptionRepository.getInstance(context)
-    private val historyManager = WatchHistoryManager.getInstance(context)
     private val seedSelector = TSukiSeedSelector()
     private val tokenizer = TSukiTokenizer()
     private val json = Json { ignoreUnknownKeys = true }

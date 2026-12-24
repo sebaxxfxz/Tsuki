@@ -1,12 +1,9 @@
 package com.example.tsuki.discord
 
 import android.content.Context
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -20,9 +17,9 @@ import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-internal val Context.discordDataStore: DataStore<Preferences> by preferencesDataStore(name = "tsuki_discord_rpc")
+class DiscordAuthStore(context: Context) {
 
-class DiscordAuthStore private constructor(private val appContext: Context) {
+    private val appContext: Context = context.applicationContext
 
     companion object {
         private val KEY_TOKEN = stringPreferencesKey("discord_token")
@@ -33,15 +30,6 @@ class DiscordAuthStore private constructor(private val appContext: Context) {
         private val KEY_SHOW_WHEN_PAUSED = booleanPreferencesKey("discord_show_when_paused")
         private val KEY_SHOW_TIMESTAMPS = booleanPreferencesKey("discord_show_timestamps")
         private val KEY_ONLINE_STATUS = stringPreferencesKey("discord_online_status")
-
-        @Volatile
-        private var instance: DiscordAuthStore? = null
-
-        fun getInstance(context: Context): DiscordAuthStore {
-            return instance ?: synchronized(this) {
-                instance ?: DiscordAuthStore(context.applicationContext).also { instance = it }
-            }
-        }
     }
 
     private val json = Json { ignoreUnknownKeys = true }

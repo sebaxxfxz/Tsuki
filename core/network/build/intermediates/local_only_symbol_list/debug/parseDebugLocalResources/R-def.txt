@@ -1,0 +1,12 @@
+R_DEF: Internal format may change without notice
+local
+string xtr_audio_original
+string xtr_subs_exact
+string xtr_subs_k
+string xtr_subs_m
+string xtr_suffix_dubbed
+string xtr_suffix_original
+string xtr_track_n
+string xtr_videos_exact
+string xtr_videos_k
+string xtr_videos_m

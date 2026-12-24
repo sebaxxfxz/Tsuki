@@ -87,10 +87,12 @@ fun SearchScaffold(
                 if (filterChips != null) {
                     filterChips()
                 }
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                )
+                if (filterChips == null) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                    )
+                }
             }
         }
         Box(

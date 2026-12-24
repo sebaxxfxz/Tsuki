@@ -1,0 +1,9 @@
+com.example.tsuki.core.data-pngs-0 /home/sebaxxfxz/Documentos/TSuki/core/data/build/generated/res/pngs/release
+com.example.tsuki.core.data-updated_navigation_xml-1 /home/sebaxxfxz/Documentos/TSuki/core/data/build/generated/updated_navigation_xml/release
+com.example.tsuki.core.data-mergeReleaseResources-2 /home/sebaxxfxz/Documentos/TSuki/core/data/build/intermediates/incremental/release/mergeReleaseResources/merged.dir
+com.example.tsuki.core.data-mergeReleaseResources-3 /home/sebaxxfxz/Documentos/TSuki/core/data/build/intermediates/incremental/release/mergeReleaseResources/stripped.dir
+com.example.tsuki.core.data-release-4 /home/sebaxxfxz/Documentos/TSuki/core/data/build/intermediates/merged_res/release/mergeReleaseResources
+com.example.tsuki.core.data-release-5 /home/sebaxxfxz/Documentos/TSuki/core/data/build/intermediates/packaged_res/release/packageReleaseResources
+com.example.tsuki.core.data-main-6 /home/sebaxxfxz/Documentos/TSuki/core/data/src/main/res
+com.example.tsuki.core.data-release-7 /home/sebaxxfxz/Documentos/TSuki/core/data/src/release/res
+gradleHome-0 /home/sebaxxfxz/.gradle

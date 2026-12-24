@@ -35,7 +35,7 @@ class ShortsPlayerPool(private val context: Context) {
 
     private val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val progressStore = VideoWatchProgressStore.getInstance(context)
+    private val progressStore = com.example.tsuki.di.koinGet<VideoWatchProgressStore>()
     private val players = Array<ExoPlayer?>(POOL_SIZE) { null }
     private val slotVideoIds = Array<String?>(POOL_SIZE) { null }
     private val slotPageIndices = IntArray(POOL_SIZE) { -1 }
@@ -258,13 +258,19 @@ class ShortsPlayerPool(private val context: Context) {
         }
     }
 
+    private fun isActiveNetworkMetered(): Boolean = runCatching {
+        context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+    }.getOrDefault(false)
+
     private fun applyStreamToPlayer(player: ExoPlayer, streamResult: StreamResult) {
-        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) {
+        val isDataSaver = com.example.tsuki.network.AudioQualityPolicy.isActive()
+        val isMetered = isActiveNetworkMetered()
+        if (isDataSaver || isMetered) {
             val chosen = com.example.tsuki.network.VideoStreamSelector.selectQualityOption(
                 qualities = streamResult.availableQualities,
                 preferredLabel = "Auto",
-                isDataSaver = true,
-                isMetered = false
+                isDataSaver = isDataSaver,
+                isMetered = isMetered
             )
             val policyAudioUrl = streamResult.resolveAudioChoiceForPolicy()?.url ?: streamResult.audioUrl
             if (chosen != null) {

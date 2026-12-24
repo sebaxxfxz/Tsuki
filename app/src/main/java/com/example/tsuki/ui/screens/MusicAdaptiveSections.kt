@@ -27,7 +27,7 @@ internal suspend fun buildMusicAdaptiveSections(
     cookie: String,
     similarSeedIds: Set<String>
 ): List<TSukiFeedSection> {
-    val repository = MusicTasteRepository.getInstance(context)
+    val repository = com.example.tsuki.di.koinGet<MusicTasteRepository>()
     val state = repository.snapshot()
     val now = System.currentTimeMillis()
     val artists = MusicTasteEngine.artistCandidates(state, now)
@@ -55,7 +55,7 @@ internal suspend fun buildMusicAdaptiveSections(
     if (cacheKey == MusicAdaptiveMemory.cacheKey && MusicAdaptiveMemory.sections.isNotEmpty()) {
         return MusicAdaptiveMemory.sections
     }
-    val client = TSukiInnerTubeClient.getInstance()
+    val client = com.example.tsuki.di.koinGet<TSukiInnerTubeClient>()
     val built = coroutineScope {
         merged.map { candidate ->
             async {

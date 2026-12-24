@@ -48,6 +48,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -230,7 +232,7 @@ fun M3WavySlider(
     isPlaying: Boolean = true,
     isBuffering: Boolean = false,
     activeTrackColor: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-    inactiveTrackColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f),
+    inactiveTrackColor: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant,
     thumbColor: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
     waveAmplitude: androidx.compose.ui.unit.Dp = 3.5.dp,
     waveLength: androidx.compose.ui.unit.Dp = 26.dp,
@@ -642,8 +644,11 @@ object M3MotionTokens {
     val BottomSheetSpring: SpringSpec<Dp> =
         spring(dampingRatio = 0.78f, stiffness = 550f)
 
-    val BottomSheetSoftSpring: SpringSpec<Dp> =
-        spring(dampingRatio = 0.85f, stiffness = 350f)
+    val BottomSheetExpandSpring: SpringSpec<Dp> =
+        spring(dampingRatio = 0.84f, stiffness = 480f)
+
+    val BottomSheetCollapseSpring: SpringSpec<Dp> =
+        spring(dampingRatio = 0.96f, stiffness = 520f)
 
     val MiniPlayerSwipeSpring: SpringSpec<Float> =
         spring(dampingRatio = 0.75f, stiffness = 500f)
@@ -725,6 +730,56 @@ fun m3SharedAxisX(isForward: Boolean): ContentTransform {
 
 
 
+
+private fun m3ReducedTransition(): ContentTransform =
+    fadeIn(tween(140)) togetherWith fadeOut(tween(110))
+
+fun m3TabFluidTransition(isForward: Boolean, reducedMotion: Boolean = false): ContentTransform {
+    if (reducedMotion) return m3ReducedTransition()
+    val direction = if (isForward) 1 else -1
+    val enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 340f)) { direction * (it / 4) } +
+        scaleIn(spring(dampingRatio = 0.90f, stiffness = 340f), initialScale = 0.94f) +
+        fadeIn(tween(240, delayMillis = 20, easing = FastOutSlowInEasing))
+    val exit = slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 380f)) { -direction * (it / 5) } +
+        scaleOut(spring(dampingRatio = 1f, stiffness = 380f), targetScale = 0.95f) +
+        fadeOut(tween(150, easing = FastOutLinearInEasing))
+    return enter togetherWith exit
+}
+
+fun m3DepthTransition(isForward: Boolean, reducedMotion: Boolean = false): ContentTransform {
+    if (reducedMotion) return m3ReducedTransition()
+    return if (isForward) {
+        val enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 320f)) { it / 3 } +
+            scaleIn(spring(dampingRatio = 0.90f, stiffness = 320f), initialScale = 0.90f) +
+            fadeIn(tween(260))
+        val exit = scaleOut(spring(dampingRatio = 1f, stiffness = 320f), targetScale = 0.92f) +
+            fadeOut(tween(200))
+        enter togetherWith exit
+    } else {
+        val enter = scaleIn(spring(dampingRatio = 0.92f, stiffness = 340f), initialScale = 0.92f) +
+            fadeIn(tween(240))
+        val exit = slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 360f)) { it / 3 } +
+            scaleOut(spring(dampingRatio = 1f, stiffness = 360f), targetScale = 0.90f) +
+            fadeOut(tween(200))
+        enter togetherWith exit
+    }
+}
+
+@Composable
+fun Modifier.m3ContentReveal(): Modifier {
+    val reducedMotion = com.example.tsuki.ui.player.rememberReducedMotion()
+    var shown by rememberSaveable { mutableStateOf(false) }
+    val progress = remember { Animatable(if (shown) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        shown = true
+        progress.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 260f))
+    }
+    if (reducedMotion) return this
+    return graphicsLayer {
+        alpha = progress.value.coerceIn(0f, 1f)
+        translationY = (1f - progress.value) * 64.dp.toPx()
+    }
+}
 
 fun m3FadeThrough(): ContentTransform {
     return (fadeIn(

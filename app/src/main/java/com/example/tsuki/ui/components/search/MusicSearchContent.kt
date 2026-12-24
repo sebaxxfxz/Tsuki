@@ -1,5 +1,9 @@
 package com.example.tsuki.ui.components.search
 
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import com.example.tsuki.ui.components.tsukiSharedArtwork
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,15 +48,20 @@ import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.MusicAlbumItem
 import com.example.tsuki.network.MusicArtistItem
+import com.example.tsuki.network.MusicMoodGenreItem
 import com.example.tsuki.network.MusicPlaylistItem
 import com.example.tsuki.network.MusicSearchFilter
+import com.example.tsuki.network.MusicSearchResult
 import com.example.tsuki.search.SearchQueryPolicy
+import com.example.tsuki.search.SearchSuggestion
 import com.example.tsuki.ui.components.AlbumSearchRow
 import com.example.tsuki.ui.components.ArtistSearchRow
 import com.example.tsuki.ui.components.PlaylistSearchRow
 import com.example.tsuki.ui.components.TrackListItem
 import com.example.tsuki.ui.components.m3ExpressiveClickable
 import com.example.tsuki.ui.viewmodels.MusicSearchUiState
+
+private const val TOP_SONGS_COUNT = 4
 
 @Composable
 fun MusicSearchContent(
@@ -77,7 +82,13 @@ fun MusicSearchContent(
     onAlbumClick: (MusicAlbumItem) -> Unit,
     onArtistClick: (MusicArtistItem) -> Unit,
     onPlaylistClick: (MusicPlaylistItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSuggestionItemClick: ((SearchSuggestion) -> Unit)? = null,
+    onMoodClick: ((MusicMoodGenreItem) -> Unit)? = null,
+    onLoadMoodArtwork: ((String) -> Unit)? = null,
+    onFillQuery: ((String) -> Unit)? = null,
+    currentTrackId: String? = null,
+    isPlaying: Boolean = false
 ) {
     val listState = rememberLazyListState()
 
@@ -115,9 +126,12 @@ fun MusicSearchContent(
     val chipItems: List<SearchChipItem<MusicSearchFilter?>> = listOf(
         SearchChipItem(null, stringResource(R.string.common_all)),
         SearchChipItem(MusicSearchFilter.SONGS, stringResource(R.string.search_section_songs)),
+        SearchChipItem(MusicSearchFilter.VIDEOS, stringResource(R.string.search_section_videos)),
         SearchChipItem(MusicSearchFilter.ALBUMS, stringResource(R.string.search_section_albums)),
         SearchChipItem(MusicSearchFilter.ARTISTS, stringResource(R.string.search_section_artists)),
-        SearchChipItem(MusicSearchFilter.PLAYLISTS, stringResource(R.string.search_section_playlists))
+        SearchChipItem(MusicSearchFilter.PLAYLISTS, stringResource(R.string.search_section_playlists)),
+        SearchChipItem(MusicSearchFilter.FEATURED_PLAYLISTS, stringResource(R.string.search_section_featured_playlists)),
+        SearchChipItem(MusicSearchFilter.PODCASTS, stringResource(R.string.search_section_podcasts))
     )
 
     val activeChip = state.selectedChip
@@ -147,9 +161,12 @@ fun MusicSearchContent(
         val visibleEmpty = when (activeChip) {
             null -> !state.hasAnyResults
             MusicSearchFilter.SONGS -> state.songs.isEmpty()
+            MusicSearchFilter.VIDEOS -> state.videos.isEmpty()
             MusicSearchFilter.ALBUMS -> state.albums.isEmpty()
             MusicSearchFilter.ARTISTS -> state.artists.isEmpty()
             MusicSearchFilter.PLAYLISTS -> state.playlists.isEmpty()
+            MusicSearchFilter.FEATURED_PLAYLISTS -> state.featuredPlaylists.isEmpty()
+            MusicSearchFilter.PODCASTS -> state.podcasts.isEmpty()
         }
 
         when {
@@ -163,7 +180,9 @@ fun MusicSearchContent(
                             visible = true,
                             query = state.query,
                             suggestions = state.suggestions,
-                            onSuggestionClick = onSuggestionClick
+                            onSuggestionClick = onSuggestionClick,
+                            onSuggestionItemClick = onSuggestionItemClick,
+                            onFillQuery = onFillQuery
                         )
                     }
                 }
@@ -189,7 +208,8 @@ fun MusicSearchContent(
             !state.hasSearched -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item(key = "music_history") {
                         SearchHistoryList(
@@ -200,6 +220,45 @@ fun MusicSearchContent(
                             onRemoveHistory = onRemoveHistory,
                             onClearHistory = onClearHistory
                         )
+                    }
+                    if (state.moodsAndGenres.isNotEmpty()) {
+                        item(key = "music_moods_header") {
+                            SearchSectionHeader(
+                                title = stringResource(R.string.search_moods_and_genres)
+                            )
+                        }
+                        val rows = state.moodsAndGenres.chunked(2)
+                        itemsIndexed(
+                            items = rows,
+                            key = { idx, pair -> "mood_row_${idx}_${pair.first().params}" },
+                            contentType = { _, _ -> "music_mood_row" }
+                        ) { _, pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                pair.forEach { mood ->
+                                    LaunchedEffect(mood.params) {
+                                        onLoadMoodArtwork?.invoke(mood.params)
+                                    }
+                                    MoodGenreTile(
+                                        item = mood,
+                                        artworkUrl = state.moodArtworks[mood.params],
+                                        onClick = {
+                                            if (onMoodClick != null) {
+                                                onMoodClick(mood)
+                                            } else {
+                                                onSuggestionClick(mood.title)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -252,6 +311,13 @@ fun MusicSearchContent(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val correction = state.didYouMean
+                    if (!correction.isNullOrBlank()) {
+                        item(key = "music_did_you_mean") {
+                            DidYouMeanLine(correction = correction, onClick = { onSuggestionClick(correction) })
+                        }
+                    }
+
                     if (state.partialError) {
                         item(key = "music_partial_error") {
                             SearchPartialErrorBanner()
@@ -260,78 +326,26 @@ fun MusicSearchContent(
 
                     when (activeChip) {
                         null -> {
-                            val topSong = if (state.songs.size >= 2) state.songs.first() else null
-                            val listSongs = if (topSong != null) state.songs.drop(1) else state.songs
+                            val cardTop = state.topResult
+                            val listSongs = state.songs
+                                .filter { cardTop !is MusicSearchResult.Song || it.id != cardTop.track.id }
+                                .take(TOP_SONGS_COUNT)
 
-                            if (topSong != null) {
+                            if (cardTop != null) {
                                 item(key = "music_top_result_header") {
-                                    SearchSectionHeader(
-                                        title = stringResource(R.string.search_top_result),
-                                        count = 1
-                                    )
+                                    SearchSectionHeader(title = stringResource(R.string.search_top_result))
                                 }
-                                item(key = "music_top_result_${topSong.id}") {
-                                    MusicTopResultHero(
-                                        track = topSong,
+                                item(key = "music_card_top_result") {
+                                    SearchTopResultCard(
+                                        result = cardTop,
                                         highlightQuery = state.submittedQuery,
-                                        onPlayClick = { onSongClick(topSong) },
-                                        onMoreClick = { onSongMoreClick(topSong) },
+                                        onSongClick = onSongClick,
+                                        onSongMoreClick = onSongMoreClick,
+                                        onAlbumClick = onAlbumClick,
+                                        onArtistClick = onArtistClick,
+                                        onPlaylistClick = onPlaylistClick,
                                         modifier = Modifier.animateItem()
                                     )
-                                }
-                            }
-
-                            if (state.artists.isNotEmpty()) {
-                                item(key = "music_artists_section") {
-                                    Column(
-                                        modifier = Modifier.animateItem(),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        SearchSectionHeader(
-                                            title = stringResource(R.string.search_section_artists),
-                                            count = state.artists.size
-                                        )
-                                        ArtistSearchRow(
-                                            artists = state.artists,
-                                            onArtistClick = onArtistClick
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (state.albums.isNotEmpty()) {
-                                item(key = "music_albums_section") {
-                                    Column(
-                                        modifier = Modifier.animateItem(),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        SearchSectionHeader(
-                                            title = stringResource(R.string.search_section_albums),
-                                            count = state.albums.size
-                                        )
-                                        AlbumSearchRow(
-                                            albums = state.albums,
-                                            onAlbumClick = onAlbumClick
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (state.playlists.isNotEmpty()) {
-                                item(key = "music_playlists_section") {
-                                    Column(
-                                        modifier = Modifier.animateItem(),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        SearchSectionHeader(
-                                            title = stringResource(R.string.search_section_playlists),
-                                            count = state.playlists.size
-                                        )
-                                        PlaylistSearchRow(
-                                            playlists = state.playlists,
-                                            onPlaylistClick = onPlaylistClick
-                                        )
-                                    }
                                 }
                             }
 
@@ -339,7 +353,8 @@ fun MusicSearchContent(
                                 item(key = "music_songs_header") {
                                     SearchSectionHeader(
                                         title = stringResource(R.string.search_section_songs),
-                                        count = listSongs.size
+                                        actionLabel = stringResource(R.string.search_see_all),
+                                        onActionClick = { onChipSelected(MusicSearchFilter.SONGS) }
                                     )
                                 }
                                 itemsIndexed(
@@ -352,9 +367,11 @@ fun MusicSearchContent(
                                         index + 1,
                                         listSongs.size
                                     )
-                                    TrackListItem(
+                                    SearchSongRow(
                                         track = track,
                                         highlightQuery = state.submittedQuery,
+                                        isCurrent = currentTrackId == (track.videoId ?: track.id),
+                                        isPlaying = isPlaying,
                                         onClick = { onSongClick(track) },
                                         onMoreClick = { onSongMoreClick(track) },
                                         modifier = Modifier
@@ -365,14 +382,59 @@ fun MusicSearchContent(
                                     )
                                 }
                             }
+
+                            if (state.artists.isNotEmpty()) {
+                                item(key = "music_artists_section") {
+                                    Column(
+                                        modifier = Modifier.animateItem(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SearchSectionHeader(
+                                            title = stringResource(R.string.search_section_artists),
+                                            actionLabel = stringResource(R.string.search_see_all),
+                                            onActionClick = { onChipSelected(MusicSearchFilter.ARTISTS) }
+                                        )
+                                        ArtistSearchRow(artists = state.artists, onArtistClick = onArtistClick)
+                                    }
+                                }
+                            }
+
+                            if (state.albums.isNotEmpty()) {
+                                item(key = "music_albums_section") {
+                                    Column(
+                                        modifier = Modifier.animateItem(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SearchSectionHeader(
+                                            title = stringResource(R.string.search_section_albums),
+                                            actionLabel = stringResource(R.string.search_see_all),
+                                            onActionClick = { onChipSelected(MusicSearchFilter.ALBUMS) }
+                                        )
+                                        AlbumSearchRow(albums = state.albums, onAlbumClick = onAlbumClick)
+                                    }
+                                }
+                            }
+
+                            if (state.playlists.isNotEmpty()) {
+                                item(key = "music_playlists_section") {
+                                    Column(
+                                        modifier = Modifier.animateItem(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SearchSectionHeader(
+                                            title = stringResource(R.string.search_section_playlists),
+                                            actionLabel = stringResource(R.string.search_see_all),
+                                            onActionClick = { onChipSelected(MusicSearchFilter.PLAYLISTS) }
+                                        )
+                                        PlaylistSearchRow(playlists = state.playlists, onPlaylistClick = onPlaylistClick)
+                                    }
+                                }
+                            }
                         }
 
                         MusicSearchFilter.SONGS -> {
                             item(key = "music_only_songs_header") {
-                                SearchSectionHeader(
-                                    title = stringResource(R.string.search_section_songs),
-                                    count = state.songs.size
-                                )
+                                SearchSectionHeader(title = stringResource(R.string.search_section_songs))
                             }
                             itemsIndexed(
                                 items = state.songs,
@@ -384,9 +446,11 @@ fun MusicSearchContent(
                                     index + 1,
                                     state.songs.size
                                 )
-                                TrackListItem(
+                                SearchSongRow(
                                     track = track,
                                     highlightQuery = state.submittedQuery,
+                                    isCurrent = currentTrackId == (track.videoId ?: track.id),
+                                    isPlaying = isPlaying,
                                     onClick = { onSongClick(track) },
                                     onMoreClick = { onSongMoreClick(track) },
                                     modifier = Modifier
@@ -400,10 +464,7 @@ fun MusicSearchContent(
 
                         MusicSearchFilter.ALBUMS -> {
                             item(key = "music_only_albums_header") {
-                                SearchSectionHeader(
-                                    title = stringResource(R.string.search_section_albums),
-                                    count = state.albums.size
-                                )
+                                SearchSectionHeader(title = stringResource(R.string.search_section_albums))
                             }
                             itemsIndexed(
                                 items = state.albums,
@@ -430,10 +491,7 @@ fun MusicSearchContent(
 
                         MusicSearchFilter.ARTISTS -> {
                             item(key = "music_only_artists_header") {
-                                SearchSectionHeader(
-                                    title = stringResource(R.string.search_section_artists),
-                                    count = state.artists.size
-                                )
+                                SearchSectionHeader(title = stringResource(R.string.search_section_artists))
                             }
                             itemsIndexed(
                                 items = state.artists,
@@ -460,10 +518,7 @@ fun MusicSearchContent(
 
                         MusicSearchFilter.PLAYLISTS -> {
                             item(key = "music_only_playlists_header") {
-                                SearchSectionHeader(
-                                    title = stringResource(R.string.search_section_playlists),
-                                    count = state.playlists.size
-                                )
+                                SearchSectionHeader(title = stringResource(R.string.search_section_playlists))
                             }
                             itemsIndexed(
                                 items = state.playlists,
@@ -474,6 +529,88 @@ fun MusicSearchContent(
                                     R.string.search_result_position_a11y,
                                     index + 1,
                                     state.playlists.size
+                                )
+                                MusicPlaylistListRow(
+                                    playlist = pl,
+                                    highlightQuery = state.submittedQuery,
+                                    onClick = { onPlaylistClick(pl) },
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = "${pl.title}, $posA11y"
+                                        }
+                                )
+                            }
+                        }
+
+                        MusicSearchFilter.VIDEOS -> {
+                            item(key = "music_only_videos_header") {
+                                SearchSectionHeader(title = stringResource(R.string.search_section_videos))
+                            }
+                            itemsIndexed(
+                                items = state.videos,
+                                key = { _, track -> "only_video_${track.videoId ?: track.id}" },
+                                contentType = { _, _ -> "music_video" }
+                            ) { index, track ->
+                                val posA11y = stringResource(
+                                    R.string.search_result_position_a11y,
+                                    index + 1,
+                                    state.videos.size
+                                )
+                                TrackListItem(
+                                    track = track,
+                                    highlightQuery = state.submittedQuery,
+                                    onClick = { onSongClick(track) },
+                                    onMoreClick = { onSongMoreClick(track) },
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .semantics {
+                                            contentDescription = "${track.title}, ${track.artist}, $posA11y"
+                                        }
+                                )
+                            }
+                        }
+
+                        MusicSearchFilter.FEATURED_PLAYLISTS -> {
+                            item(key = "music_only_featured_header") {
+                                SearchSectionHeader(title = stringResource(R.string.search_section_featured_playlists))
+                            }
+                            itemsIndexed(
+                                items = state.featuredPlaylists,
+                                key = { _, pl -> "only_featured_${pl.playlistId}" },
+                                contentType = { _, _ -> "music_featured_playlist" }
+                            ) { index, pl ->
+                                val posA11y = stringResource(
+                                    R.string.search_result_position_a11y,
+                                    index + 1,
+                                    state.featuredPlaylists.size
+                                )
+                                MusicPlaylistListRow(
+                                    playlist = pl,
+                                    highlightQuery = state.submittedQuery,
+                                    onClick = { onPlaylistClick(pl) },
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = "${pl.title}, $posA11y"
+                                        }
+                                )
+                            }
+                        }
+
+                        MusicSearchFilter.PODCASTS -> {
+                            item(key = "music_only_podcasts_header") {
+                                SearchSectionHeader(title = stringResource(R.string.search_section_podcasts))
+                            }
+                            itemsIndexed(
+                                items = state.podcasts,
+                                key = { _, pl -> "only_podcast_${pl.playlistId}" },
+                                contentType = { _, _ -> "music_podcast" }
+                            ) { index, pl ->
+                                val posA11y = stringResource(
+                                    R.string.search_result_position_a11y,
+                                    index + 1,
+                                    state.podcasts.size
                                 )
                                 MusicPlaylistListRow(
                                     playlist = pl,
@@ -505,78 +642,25 @@ fun MusicSearchContent(
 }
 
 @Composable
-private fun MusicTopResultHero(
-    track: MediaTrack,
-    highlightQuery: String,
-    onPlayClick: () -> Unit,
-    onMoreClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .m3ExpressiveClickable(pressedScale = 0.98f, onClick = onPlayClick),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 92.dp)
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            AsyncImage(
-                model = com.example.tsuki.ui.components.rememberListImageModel(track.artworkUrl),
-                contentDescription = track.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(68.dp)
-                    .clip(RoundedCornerShape(18.dp))
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                HighlightedText(
-                    text = track.title,
-                    query = highlightQuery,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                HighlightedText(
-                    text = track.artist,
-                    query = highlightQuery,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            FilledTonalIconButton(
-                onClick = onPlayClick,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = stringResource(R.string.common_play)
-                )
-            }
-            IconButton(
-                onClick = onMoreClick,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = stringResource(R.string.common_options),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+private fun DidYouMeanLine(correction: String, onClick: () -> Unit) {
+    val text = stringResource(R.string.search_did_you_mean, correction)
+    val accent = MaterialTheme.colorScheme.primary
+    val styled = buildAnnotatedString {
+        append(text)
+        val start = text.indexOf(correction)
+        if (start >= 0) {
+            addStyle(SpanStyle(color = accent, fontWeight = FontWeight.Bold), start, start + correction.length)
         }
     }
+    Text(
+        text = styled,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp)
+    )
 }
 
 @Composable
@@ -604,7 +688,7 @@ private fun MusicAlbumListRow(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.size(56.dp)
+                modifier = Modifier.size(56.dp).tsukiSharedArtwork(album.browseId)
             ) {
                 val thumb = album.thumbnails.lastOrNull()
                 if (!thumb.isNullOrBlank()) {
@@ -677,7 +761,7 @@ private fun MusicArtistListRow(
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(54.dp)
+                modifier = Modifier.size(54.dp).tsukiSharedArtwork(artist.browseId)
             ) {
                 val thumb = artist.thumbnails.lastOrNull()
                 if (!thumb.isNullOrBlank()) {
@@ -710,9 +794,10 @@ private fun MusicArtistListRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (!artist.subscribers.isNullOrBlank()) {
+                val subscribersText = artist.subscribers
+                if (!subscribersText.isNullOrBlank()) {
                     Text(
-                        text = artist.subscribers,
+                        text = subscribersText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -749,7 +834,7 @@ private fun MusicPlaylistListRow(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.size(56.dp)
+                modifier = Modifier.size(56.dp).tsukiSharedArtwork(playlist.playlistId)
             ) {
                 val thumb = playlist.thumbnails.lastOrNull()
                 if (!thumb.isNullOrBlank()) {
@@ -782,9 +867,10 @@ private fun MusicPlaylistListRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (!playlist.author.isNullOrBlank()) {
+                val authorText = playlist.author
+                if (!authorText.isNullOrBlank()) {
                     HighlightedText(
-                        text = playlist.author,
+                        text = authorText,
                         query = highlightQuery,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -793,6 +879,50 @@ private fun MusicPlaylistListRow(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MoodGenreTile(
+    item: MusicMoodGenreItem,
+    artworkUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .heightIn(min = 56.dp)
+            .m3ExpressiveClickable(pressedScale = 0.97f, onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!artworkUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = com.example.tsuki.ui.components.rememberListImageModel(artworkUrl),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+            }
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

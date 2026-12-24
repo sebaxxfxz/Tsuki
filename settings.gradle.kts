@@ -25,3 +25,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "TSuki"
 include(":app")
+include(":core:domain")
+include(":core:data")
+include(":core:network")
+include(":core:playback")

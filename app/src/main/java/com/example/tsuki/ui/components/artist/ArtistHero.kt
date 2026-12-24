@@ -1,5 +1,11 @@
 package com.example.tsuki.ui.components.artist
 
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.tsuki.ui.components.HeroTopScrim
+import com.example.tsuki.ui.components.computeParallaxHeaderProgress
+import com.example.tsuki.ui.components.computeParallaxHeaderSpec
+import com.example.tsuki.ui.components.tsukiSharedArtwork
+import com.example.tsuki.ui.player.rememberReducedMotion
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -7,6 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import com.example.tsuki.ui.components.EditorialHeroFooter
+import com.example.tsuki.ui.components.SquirclePlayButton
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,13 +30,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,14 +42,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -50,11 +54,23 @@ import com.example.tsuki.R
 import com.example.tsuki.artist.ArtistPage
 import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.rememberHiResImageModel
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalDensity
+import com.example.tsuki.ui.components.HeroPalette
+import com.example.tsuki.ui.player.CanvasArtworkPlayer
+import com.example.tsuki.ui.player.canvas.ArtistEditorialMedia
+import com.example.tsuki.ui.theme.tabularNums
+
+val ArtistHeroHeight = 420.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArtistHero(
     artist: ArtistPage,
+    editorial: ArtistEditorialMedia?,
+    showMotionVideo: Boolean,
+    palette: HeroPalette,
     isOnline: Boolean,
     scrollOffsetPx: () -> Int,
     onPlay: () -> Unit,
@@ -65,6 +81,7 @@ fun ArtistHero(
 ) {
     val configuration = LocalConfiguration.current
     val isPortrait = configuration.screenWidthDp < configuration.screenHeightDp
+    val reducedMotion = rememberReducedMotion()
     val entrance = remember(artist.browseId) { Animatable(0f) }
     LaunchedEffect(artist.browseId) {
         entrance.animateTo(1f, M3MotionTokens.expressiveDefault())
@@ -72,15 +89,38 @@ fun ArtistHero(
 
     val statsLine = remember(artist.monthlyListenersText, artist.subscriberText) {
         listOfNotNull(
-            artist.monthlyListenersText?.takeIf { it.isNotBlank() },
-            artist.subscriberText?.takeIf { it.isNotBlank() }
+            artist.subscriberText?.takeIf { it.isNotBlank() },
+            artist.monthlyListenersText?.takeIf { it.isNotBlank() }
         ).joinToString(" • ")
     }
-    val hasSongs = artist.topSongs.isNotEmpty()
-    val canPlayMusic = hasSongs && isOnline
+    val canPlayMusic = artist.topSongs.isNotEmpty() && isOnline
     val hasChannel = !artist.channelId.isNullOrBlank()
 
+    val pills: @Composable (Modifier) -> Unit = { rowModifier ->
+        FlowRow(
+            modifier = rowModifier,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ArtistPill(Icons.Rounded.Shuffle, stringResource(R.string.artist_action_shuffle), canPlayMusic, onShuffle)
+            ArtistPill(Icons.Rounded.Radio, stringResource(R.string.artist_action_radio), canPlayMusic, onRadio)
+            if (hasChannel) {
+                FilledTonalIconButton(onClick = onOpenChannel, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = stringResource(R.string.artist_action_open_channel),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+
     if (isPortrait) {
+        val heroHeightPx = with(LocalDensity.current) { ArtistHeroHeight.toPx() }
+        val isHeroVisible by remember(heroHeightPx, scrollOffsetPx) {
+            derivedStateOf { scrollOffsetPx() < heroHeightPx * 0.9f }
+        }
         Column(
             modifier = modifier
                 .fillMaxWidth()
@@ -89,81 +129,52 @@ fun ArtistHero(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(360.dp)
+                    .height(ArtistHeroHeight)
                     .clipToBounds()
             ) {
+                val parallax = Modifier.graphicsLayer {
+                    val progress = computeParallaxHeaderProgress(0, scrollOffsetPx(), size.height)
+                    val spec = computeParallaxHeaderSpec(progress, size.height)
+                    alpha = spec.imageAlpha
+                    if (!reducedMotion) {
+                        translationY = spec.imageTranslationY
+                        scaleX = spec.imageScale
+                        scaleY = spec.imageScale
+                    }
+                }
                 AsyncImage(
-                    model = rememberHiResImageModel(artist.avatarUrl),
+                    model = rememberHiResImageModel(editorial?.heroImageUrl ?: artist.avatarUrl),
                     contentDescription = artist.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            val offset = scrollOffsetPx().coerceAtLeast(0).toFloat()
-                            val clampedShift = (offset * 0.35f).coerceAtMost(size.height * 0.28f)
-                            translationY = clampedShift
-                            val scale = 1f + (clampedShift / size.height.coerceAtLeast(1f)) * 0.14f
-                            scaleX = scale
-                            scaleY = scale
-                        }
+                        .tsukiSharedArtwork(artist.browseId)
+                        .then(parallax)
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to MaterialTheme.colorScheme.scrim.copy(alpha = 0.48f),
-                                    0.32f to Color.Transparent,
-                                    0.62f to MaterialTheme.colorScheme.background.copy(alpha = 0.35f),
-                                    1.0f to MaterialTheme.colorScheme.background
-                                )
-                            )
-                        )
-                )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                if (showMotionVideo && !reducedMotion &&
+                    (editorial?.motionVideoUrl != null || editorial?.motionFallbackUrl != null)
                 ) {
-                    Text(
-                        text = artist.name,
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth()
+                    CanvasArtworkPlayer(
+                        primaryUrl = editorial.motionVideoUrl,
+                        fallbackUrl = editorial.motionFallbackUrl,
+                        isPlaying = isHeroVisible,
+                        modifier = Modifier.fillMaxSize().then(parallax)
                     )
-                    if (statsLine.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = statsLine,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
                 }
+                HeroTopScrim()
+                EditorialHeroFooter(
+                    eyebrow = stringResource(R.string.eyebrow_artist),
+                    title = artist.name,
+                    meta = statsLine,
+                    palette = palette,
+                    playEnabled = canPlayMusic,
+                    onPlay = onPlay,
+                    logoUrl = editorial?.logoUrl,
+                    playColor = palette.accent,
+                    playContentColor = palette.onAccent
+                )
             }
-            ArtistActionRow(
-                canPlayMusic = canPlayMusic,
-                hasChannel = hasChannel,
-                centered = true,
-                onPlay = onPlay,
-                onShuffle = onShuffle,
-                onRadio = onRadio,
-                onOpenChannel = onOpenChannel,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
+            pills(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
         }
     } else {
         Row(
@@ -179,7 +190,7 @@ fun ArtistHero(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 1.dp,
                 shadowElevation = 1.dp,
-                modifier = Modifier.size(256.dp)
+                modifier = Modifier.tsukiSharedArtwork(artist.browseId).size(256.dp)
             ) {
                 AsyncImage(
                     model = rememberHiResImageModel(artist.avatarUrl),
@@ -195,8 +206,8 @@ fun ArtistHero(
             ) {
                 Text(
                     text = artist.name,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -204,89 +215,32 @@ fun ArtistHero(
                 if (statsLine.isNotEmpty()) {
                     Text(
                         text = statsLine,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium.tabularNums(),
+                        color = palette.meta,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                ArtistActionRow(
-                    canPlayMusic = canPlayMusic,
-                    hasChannel = hasChannel,
-                    centered = false,
-                    onPlay = onPlay,
-                    onShuffle = onShuffle,
-                    onRadio = onRadio,
-                    onOpenChannel = onOpenChannel,
-                    modifier = Modifier.fillMaxWidth()
+                SquirclePlayButton(
+                    size = 56.dp,
+                    corner = 18.dp,
+                    iconSize = 28.dp,
+                    enabled = canPlayMusic,
+                    onClick = onPlay,
+                    color = palette.accent,
+                    contentColor = palette.onAccent
                 )
+                pills(Modifier.fillMaxWidth())
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ArtistActionRow(
-    canPlayMusic: Boolean,
-    hasChannel: Boolean,
-    centered: Boolean,
-    onPlay: () -> Unit,
-    onShuffle: () -> Unit,
-    onRadio: () -> Unit,
-    onOpenChannel: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = if (centered) {
-            Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-        } else {
-            Arrangement.spacedBy(8.dp)
-        },
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        FilledTonalButton(
-            onClick = onPlay,
-            enabled = canPlayMusic,
-            shape = CircleShape,
-            modifier = Modifier.heightIn(min = 48.dp)
-        ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.common_play), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        OutlinedButton(
-            onClick = onShuffle,
-            enabled = canPlayMusic,
-            shape = CircleShape,
-            modifier = Modifier.heightIn(min = 48.dp)
-        ) {
-            Icon(Icons.Rounded.Shuffle, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.artist_action_shuffle), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        OutlinedButton(
-            onClick = onRadio,
-            enabled = canPlayMusic,
-            shape = CircleShape,
-            modifier = Modifier.heightIn(min = 48.dp)
-        ) {
-            Icon(Icons.Rounded.Radio, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.artist_action_radio), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (hasChannel) {
-            OutlinedButton(
-                onClick = onOpenChannel,
-                shape = CircleShape,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.artist_action_open_channel), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+private fun ArtistPill(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+    FilledTonalButton(onClick = onClick, enabled = enabled, shape = CircleShape, modifier = Modifier.heightIn(min = 48.dp)) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

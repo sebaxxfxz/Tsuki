@@ -6,33 +6,28 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -40,7 +35,11 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,16 +50,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.R
 import com.example.tsuki.data.local.FavoritesManager
@@ -71,19 +65,21 @@ import com.example.tsuki.playback.PlayerController
 import com.example.tsuki.shazam.MusicRecognizer
 import com.example.tsuki.shazam.RecognitionOutcome
 import com.example.tsuki.ui.components.AddToPlaylistSheet
-import com.example.tsuki.ui.components.HomeRadialBackdrop
 import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.PermissionRationaleSheet
 import com.example.tsuki.ui.components.TagSongSheet
-import com.example.tsuki.ui.screens.recognition.LowAudioHoldMs
 import com.example.tsuki.ui.screens.recognition.LevelLowThreshold
+import com.example.tsuki.ui.screens.recognition.LowAudioHoldMs
+import com.example.tsuki.ui.screens.recognition.RecognitionErrorCard
 import com.example.tsuki.ui.screens.recognition.RecognitionHero
+import com.example.tsuki.ui.screens.recognition.RecognitionNoMatchCard
 import com.example.tsuki.ui.screens.recognition.RecognitionPhase
 import com.example.tsuki.ui.screens.recognition.RecognitionResultContent
-import com.example.tsuki.ui.screens.recognition.RecognitionStatusCard
+import com.example.tsuki.ui.screens.recognition.RecognitionStatusHeader
 import com.example.tsuki.ui.screens.recognition.friendlyError
 import com.example.tsuki.ui.screens.recognition.recognitionHistorySection
 import com.example.tsuki.ui.theme.PlayerColorManager
+import com.example.tsuki.ui.theme.PlayerColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -103,8 +99,8 @@ fun RecognitionScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val historyManager = remember { RecognitionHistoryManager.getInstance(context) }
-    val favoritesManager = remember { FavoritesManager.getInstance(context) }
+    val historyManager = remember { com.example.tsuki.di.koinGet<RecognitionHistoryManager>() }
+    val favoritesManager = remember { com.example.tsuki.di.koinGet<FavoritesManager>() }
     val history by historyManager.history.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -124,7 +120,8 @@ fun RecognitionScreen(
     var resolvedTrack by remember { mutableStateOf<MediaTrack?>(null) }
     var liked by remember { mutableStateOf(false) }
     var showLowAudio by remember { mutableStateOf(false) }
-    var resultTint by remember { mutableStateOf<Color?>(null) }
+    var resultColors by remember { mutableStateOf<PlayerColors?>(null) }
+    val listState = rememberLazyListState()
 
     fun hasPermission(): Boolean {
         val perm = android.Manifest.permission.RECORD_AUDIO
@@ -229,6 +226,30 @@ fun RecognitionScreen(
         }
     }
 
+    val bubbleRunning by com.example.tsuki.recognition.FloatingRecognitionService.isRunning.collectAsStateWithLifecycle()
+
+    fun startBubble() {
+        if (android.provider.Settings.canDrawOverlays(context)) {
+            com.example.tsuki.recognition.FloatingRecognitionService.start(context)
+        } else {
+            snack(context.getString(R.string.rec_bubble_overlay_hint))
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:${context.packageName}")
+                    )
+                )
+            }
+        }
+    }
+
+    val bubbleMicLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startBubble() else snack(context.getString(R.string.rec_bubble_mic_needed))
+    }
+
     LaunchedEffect(Unit) {
         historyManager.refresh()
     }
@@ -262,265 +283,197 @@ fun RecognitionScreen(
         val current = outcome
         resolvedTrack = null
         liked = false
-        resultTint = null
+        resultColors = null
         if (current == null) return@LaunchedEffect
+        launch {
+            resultColors = withContext(Dispatchers.IO) {
+                runCatching { PlayerColorManager.getOrExtract(context, current.coverArtUrl, publish = false) }.getOrNull()
+            }
+        }
         val track = withContext(Dispatchers.IO) {
             runCatching { resolveTrack(current.title.orEmpty(), current.artist.orEmpty()) }.getOrNull()
         }
         resolvedTrack = track
         liked = track != null && favoritesManager.isTrackFavorite(track)
-        val colors = withContext(Dispatchers.IO) {
-            runCatching { PlayerColorManager.getOrExtract(context, current.coverArtUrl, publish = false) }.getOrNull()
-        }
-        resultTint = colors?.accent
     }
 
     BackHandler {
         if (playlistTrack != null) playlistTrack = null else onBack()
     }
 
-    val tint by animateColorAsState(
-        targetValue = resultTint ?: MaterialTheme.colorScheme.primary,
-        animationSpec = M3MotionTokens.effectsSlow(),
-        label = "resultTint"
-    )
-
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        AnimatedVisibility(
-            visible = phase != RecognitionPhase.RESULT,
-            enter = fadeIn(tween(320)),
-            exit = fadeOut(tween(200)),
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            HomeRadialBackdrop()
-        }
-
-        AnimatedVisibility(
-            visible = phase == RecognitionPhase.RESULT,
-            enter = fadeIn(tween(420)),
-            exit = fadeOut(tween(200))
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    tint.copy(alpha = 0.50f),
-                                    tint.copy(alpha = 0.16f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width / 2f, size.height * 0.16f),
-                                radius = size.width * 1.15f
-                            )
-                        )
-                    }
-            )
-        }
-
-        Scaffold(
-            modifier = modifier.fillMaxSize(),
-            containerColor = Color.Transparent,
-            topBar = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    FilledTonalIconButton(
-                        onClick = onBack,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        )
-                    ) {
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.rec_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(R.string.common_back)
                         )
                     }
-                    Column {
-                        Text(
-                            text = stringResource(R.string.rec_kicker).uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                letterSpacing = 0.9.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.primary
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        },
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+    ) { innerPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(bottom = 128.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            item(key = "hero") {
+                AnimatedVisibility(
+                    visible = phase != RecognitionPhase.RESULT,
+                    enter = fadeIn(M3MotionTokens.effectsDefault()) + scaleIn(M3MotionTokens.expressiveDefault(), initialScale = 0.94f),
+                    exit = fadeOut(M3MotionTokens.effectsFast()) + scaleOut(M3MotionTokens.effectsFast(), targetScale = 0.94f)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        RecognitionHero(
+                            phase = phase,
+                            levelState = levelState,
+                            onClick = { heroTap() }
                         )
-                        Text(
-                            text = stringResource(R.string.rec_title),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.onBackground
+                        RecognitionStatusHeader(
+                            phase = phase,
+                            round = round,
+                            levelState = levelState,
+                            progressState = progressState,
+                            showLowAudio = showLowAudio
                         )
                     }
                 }
-            },
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
-        ) { innerPadding ->
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(bottom = 128.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                item(key = "hero") {
-                    AnimatedVisibility(
-                        visible = phase != RecognitionPhase.RESULT,
-                        enter = fadeIn(M3MotionTokens.effectsDefault()) + scaleIn(M3MotionTokens.expressiveDefault(), initialScale = 0.94f),
-                        exit = fadeOut(M3MotionTokens.effectsFast()) + scaleOut(M3MotionTokens.effectsFast(), targetScale = 0.94f)
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            RecognitionHero(
-                                phase = phase,
-                                levelState = levelState,
-                                progressState = progressState,
-                                round = round,
-                                showLowAudio = showLowAudio,
-                                onClick = { heroTap() }
-                            )
-                            Text(
-                                stringResource(R.string.rec_privacy_disclaimer),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(top = 18.dp, start = 48.dp, end = 48.dp)
-                            )
-                        }
-                    }
-                }
+            }
 
-                val res = outcome
-                if (phase == RecognitionPhase.RESULT && res != null) {
-                    item(key = "result") {
-                        RecognitionResultContent(
-                            outcome = res,
-                            tint = tint,
-                            liked = liked,
-                            onPlay = { onPlayResult(res.title.orEmpty(), res.artist.orEmpty()) },
-                            onQueue = {
-                                runWithTrack { track ->
-                                    playerController.addToQueue(track)
-                                    snack(context.getString(R.string.pld_added))
-                                }
-                            },
-                            onLike = {
-                                runWithTrack { track ->
-                                    scope.launch {
-                                        val added = favoritesManager.toggleFavorite(track)
-                                        resolvedTrack = track
-                                        liked = added
-                                        snack(context.getString(if (added) R.string.pld_added_like else R.string.pld_removed_like))
-                                    }
-                                }
-                            },
-                            onPlaylist = { runWithTrack { track -> playlistTrack = track } },
-                            onShare = {
-                                val text = buildString {
-                                    append(res.title.orEmpty())
-                                    if (!res.artist.isNullOrBlank()) append(" — ${res.artist}")
-                                    if (!res.shazamUrl.isNullOrBlank()) append(" ${res.shazamUrl}")
-                                }
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, text)
-                                }
-                                context.startActivity(Intent.createChooser(send, context.getString(R.string.common_share)))
-                            },
-                            onOpenShazam = if (res.shazamUrl.isNullOrBlank()) null else ({
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(res.shazamUrl)))
-                                }
-                            }),
-                            onSearchAnother = { heroTap() }
-                        )
-                    }
-                }
-
-                if (phase == RecognitionPhase.NOMATCH) {
-                    item(key = "nomatch") {
-                        RecognitionStatusCard(
-                            icon = Icons.Rounded.MusicNote,
-                            message = stringResource(R.string.rec_louder),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            primaryLabel = stringResource(R.string.rec_keep_listening),
-                            primaryIcon = Icons.Rounded.GraphicEq,
-                            onPrimary = { if (hasPermission()) start(extended = true) else pendingPermission = true },
-                            secondaryLabel = stringResource(R.string.common_retry),
-                            secondaryIcon = Icons.Rounded.Refresh,
-                            onSecondary = { if (hasPermission()) start() else pendingPermission = true }
-                        )
-                    }
-                }
-
-                if (phase == RecognitionPhase.ERROR) {
-                    item(key = "recerror") {
-                        RecognitionStatusCard(
-                            icon = Icons.Rounded.CloudOff,
-                            message = errorText.orEmpty(),
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            primaryLabel = stringResource(R.string.common_retry),
-                            primaryIcon = Icons.Rounded.Refresh,
-                            onPrimary = { if (hasPermission()) start() else pendingPermission = true }
-                        )
-                    }
-                }
-
-                if (history.isNotEmpty()) {
-                    recognitionHistorySection(
-                        entries = history,
-                        onOpen = { entry ->
-                            outcome = RecognitionOutcome(
-                                title = entry.title,
-                                artist = entry.artist,
-                                album = entry.album,
-                                coverArtUrl = entry.coverUrl,
-                                shazamUrl = entry.shazamUrl
-                            )
-                            phase = RecognitionPhase.RESULT
-                        },
-                        onPlay = { entry -> onPlayResult(entry.title, entry.artist) },
-                        onRemove = { entry ->
-                            scope.launch(Dispatchers.IO) {
-                                historyManager.remove(entry.createdAt, entry.title)
+            val res = outcome
+            if (phase == RecognitionPhase.RESULT && res != null) {
+                item(key = "result") {
+                    RecognitionResultContent(
+                        outcome = res,
+                        artworkColors = resultColors,
+                        liked = liked,
+                        onPlay = { onPlayResult(res.title.orEmpty(), res.artist.orEmpty()) },
+                        onQueue = {
+                            runWithTrack { track ->
+                                playerController.addToQueue(track)
+                                snack(context.getString(R.string.pld_added))
                             }
-                            scope.launch {
-                                val result = snackbarHostState.showSnackbar(
-                                    message = context.getString(R.string.rec_removed),
-                                    actionLabel = context.getString(R.string.common_undo),
-                                    duration = SnackbarDuration.Short
-                                )
-                                if (result == SnackbarResult.ActionPerformed) {
-                                    withContext(Dispatchers.IO) {
-                                        historyManager.add(
-                                            RecognitionEntry(
-                                                title = entry.title,
-                                                artist = entry.artist,
-                                                album = entry.album,
-                                                coverUrl = entry.coverUrl,
-                                                shazamUrl = entry.shazamUrl
-                                            )
-                                        )
-                                    }
+                        },
+                        onLike = {
+                            runWithTrack { track ->
+                                scope.launch {
+                                    val added = favoritesManager.toggleFavorite(track)
+                                    resolvedTrack = track
+                                    liked = added
+                                    snack(context.getString(if (added) R.string.pld_added_like else R.string.pld_removed_like))
                                 }
                             }
                         },
-                        onClear = {
-                            scope.launch(Dispatchers.IO) { historyManager.clear() }
+                        onPlaylist = { runWithTrack { track -> playlistTrack = track } },
+                        onShare = {
+                            val text = buildString {
+                                append(res.title.orEmpty())
+                                if (!res.artist.isNullOrBlank()) append(" — ${res.artist}")
+                                if (!res.shazamUrl.isNullOrBlank()) append(" ${res.shazamUrl}")
+                            }
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            context.startActivity(Intent.createChooser(send, context.getString(R.string.common_share)))
+                        },
+                        onOpenShazam = if (res.shazamUrl.isNullOrBlank()) null else ({
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(res.shazamUrl)))
+                            }
+                        }),
+                        onSearchAnother = { heroTap() }
+                    )
+                }
+            }
+
+            if (phase == RecognitionPhase.NOMATCH) {
+                item(key = "nomatch") {
+                    RecognitionNoMatchCard(
+                        onKeepListening = { if (hasPermission()) start(extended = true) else pendingPermission = true },
+                        onRetry = { heroTap() }
+                    )
+                }
+            }
+
+            if (phase == RecognitionPhase.ERROR) {
+                item(key = "recerror") {
+                    RecognitionErrorCard(message = errorText.orEmpty(), onRetry = { heroTap() })
+                }
+            }
+
+            if (phase != RecognitionPhase.RESULT) {
+                item(key = "bubble") {
+                    BubbleToggle(
+                        running = bubbleRunning,
+                        onToggle = {
+                            when {
+                                bubbleRunning -> com.example.tsuki.recognition.FloatingRecognitionService.stop(context)
+                                hasPermission() -> startBubble()
+                                else -> bubbleMicLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                            }
                         }
                     )
                 }
+            }
+
+            if (history.isNotEmpty()) {
+                recognitionHistorySection(
+                    entries = history,
+                    onOpen = { entry ->
+                        outcome = RecognitionOutcome(
+                            title = entry.title,
+                            artist = entry.artist,
+                            album = entry.album,
+                            coverArtUrl = entry.coverUrl,
+                            shazamUrl = entry.shazamUrl
+                        )
+                        phase = RecognitionPhase.RESULT
+                        scope.launch { listState.animateScrollToItem(0) }
+                    },
+                    onPlay = { entry -> onPlayResult(entry.title, entry.artist) },
+                    onRemove = { entry ->
+                        scope.launch(Dispatchers.IO) {
+                            historyManager.remove(entry.createdAt, entry.title)
+                        }
+                        scope.launch {
+                            val result = snackbarHostState.showSnackbar(
+                                message = context.getString(R.string.rec_removed),
+                                actionLabel = context.getString(R.string.common_undo),
+                                duration = SnackbarDuration.Short
+                            )
+                            if (result == SnackbarResult.ActionPerformed) {
+                                withContext(Dispatchers.IO) {
+                                    historyManager.add(
+                                        RecognitionEntry(
+                                            title = entry.title,
+                                            artist = entry.artist,
+                                            album = entry.album,
+                                            coverUrl = entry.coverUrl,
+                                            shazamUrl = entry.shazamUrl
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onClear = {
+                        scope.launch(Dispatchers.IO) { historyManager.clear() }
+                    }
+                )
             }
         }
     }
@@ -550,6 +503,50 @@ fun RecognitionScreen(
                 permissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
             },
             onDismiss = { showMicRationale = false }
+        )
+    }
+}
+
+@Composable
+private fun BubbleToggle(running: Boolean, onToggle: () -> Unit) {
+    Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp)) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(value = running, role = Role.Switch, onValueChange = { onToggle() })
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BubbleChart,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.rec_bubble_title), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = stringResource(R.string.rec_bubble_summary),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = running, onCheckedChange = null)
+            }
+        }
+        Text(
+            text = stringResource(R.string.rec_privacy_disclaimer),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         )
     }
 }

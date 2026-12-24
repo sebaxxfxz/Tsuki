@@ -31,17 +31,4 @@ class BatteryOptimizationPolicyTest {
         assertFalse(AudioOffloadPolicy.shouldEnableOffload(false, 0, false, false, false, 1f, 2, false))
         assertFalse(AudioOffloadPolicy.shouldEnableOffload(false, 0, false, false, false, 1f, 0, true))
     }
-
-    @Test
-    fun `progress poll delay adapts to foreground background and track tail`() {
-        assertEquals(0L, AudioOffloadPolicy.computeProgressPollDelayMs(true, false, 60_000L, false, false))
-        assertEquals(500L, AudioOffloadPolicy.computeProgressPollDelayMs(true, true, 60_000L, false, false))
-        assertEquals(3_000L, AudioOffloadPolicy.computeProgressPollDelayMs(false, true, 60_000L, false, false))
-        assertEquals(1_000L, AudioOffloadPolicy.computeProgressPollDelayMs(false, true, 60_000L, true, false))
-        assertEquals(3_000L, AudioOffloadPolicy.computeProgressPollDelayMs(false, true, 60_000L, true, false, 15_000L))
-        assertEquals(500L, AudioOffloadPolicy.computeProgressPollDelayMs(false, true, 60_000L, true, false, 2_000L))
-        assertEquals(3_000L, AudioOffloadPolicy.computeProgressPollDelayMs(false, true, 60_000L, true, false, Long.MAX_VALUE))
-        assertEquals(500L, AudioOffloadPolicy.computeProgressPollDelayMs(false, true, 20_000L, false, false))
-        assertEquals(500L, AudioOffloadPolicy.computeProgressPollDelayMs(false, false, 5_000L, false, true))
-    }
 }

@@ -21,7 +21,7 @@ import kotlin.math.max
 
 @Composable
 fun Modifier.shimmerEffect(
-    shape: Shape = RoundedCornerShape(8.dp),
+    shape: Shape = MaterialTheme.shapes.extraSmall,
     durationMillis: Int = 1200,
     delayMillis: Int = 0,
 ): Modifier = shimmerEffect(
@@ -34,7 +34,7 @@ fun Modifier.shimmerEffect(
 @Composable
 fun Modifier.shimmerEffect(
     transition: InfiniteTransition,
-    shape: Shape = RoundedCornerShape(8.dp),
+    shape: Shape = MaterialTheme.shapes.extraSmall,
     durationMillis: Int = 1200,
     delayMillis: Int = 0,
 ): Modifier {
@@ -69,7 +69,7 @@ fun Modifier.shimmerEffect(
 @Composable
 fun ShimmerBone(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(8.dp),
+    shape: Shape = MaterialTheme.shapes.extraSmall,
     delayMillis: Int = 0,
     transition: InfiniteTransition? = null
 ) {
@@ -105,7 +105,7 @@ fun ShimmerVideoCardHorizontal(modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "shimmer")
     Row(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
         Box {
-            ShimmerBone(modifier = Modifier.width(160.dp).aspectRatio(16f/9f), shape = RoundedCornerShape(8.dp), transition = transition)
+            ShimmerBone(modifier = Modifier.width(160.dp).aspectRatio(16f/9f), shape = MaterialTheme.shapes.extraSmall, transition = transition)
             ShimmerBone(modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).width(36.dp).height(16.dp), shape = RoundedCornerShape(4.dp), delayMillis = 150, transition = transition)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -123,7 +123,7 @@ fun ShimmerChipRow(modifier: Modifier = Modifier, chipCount: Int = 5) {
     val transition = rememberInfiniteTransition(label = "shimmer")
     Row(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         repeat(chipCount) { index ->
-            ShimmerBone(modifier = Modifier.width((60 + (index * 12) % 40).dp).height(32.dp), shape = RoundedCornerShape(16.dp), delayMillis = index * 60, transition = transition)
+            ShimmerBone(modifier = Modifier.width((60 + (index * 12) % 40).dp).height(32.dp), shape = MaterialTheme.shapes.medium, delayMillis = index * 60, transition = transition)
         }
     }
 }

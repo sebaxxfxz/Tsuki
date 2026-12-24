@@ -16,10 +16,13 @@ interface MusicSearchDataSource {
     ): MusicSearchPage
 
     suspend fun searchMusicFallback(query: String): List<MediaTrack>
+
+    suspend fun searchMusicGlobal(query: String): MusicSearchPage =
+        searchMusicInnerTube(query, MusicSearchFilter.SONGS, null)
 }
 
 class DefaultMusicSearchDataSource(
-    private val innerTubeClient: TSukiInnerTubeClient = TSukiInnerTubeClient.getInstance(),
+    private val innerTubeClient: TSukiInnerTubeClient = (com.example.tsuki.di.koinGetOrNull<TSukiInnerTubeClient>() ?: TSukiInnerTubeClient()),
     private val extractor: YouTubeExtractor = YouTubeExtractor(),
     private val authProvider: () -> SearchAuthContext = { SearchAuthContext() }
 ) : MusicSearchDataSource {
@@ -39,6 +42,11 @@ class DefaultMusicSearchDataSource(
         )
     }
 
+    override suspend fun searchMusicGlobal(query: String): MusicSearchPage {
+        val auth = authProvider()
+        return innerTubeClient.searchMusicGlobal(query, auth.visitorData, auth.cookie)
+    }
+
     override suspend fun searchMusicFallback(query: String): List<MediaTrack> {
         return withTimeoutOrNull(5_000L) {
             extractor.searchMusic(query)
@@ -49,6 +57,19 @@ class DefaultMusicSearchDataSource(
 class MusicSearchEngine(
     private val dataSource: MusicSearchDataSource
 ) {
+    suspend fun searchGlobal(query: String): MusicSearchPage {
+        val normalized = SearchQueryPolicy.normalize(query)
+        val page = try {
+            dataSource.searchMusicGlobal(normalized)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        if (page != null && !page.isEmpty) return page
+        return searchPage(query = normalized, filter = MusicSearchFilter.SONGS)
+    }
+
     suspend fun searchPage(
         query: String,
         filter: MusicSearchFilter,

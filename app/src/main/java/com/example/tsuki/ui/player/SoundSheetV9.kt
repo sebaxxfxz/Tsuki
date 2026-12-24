@@ -109,7 +109,7 @@ internal fun V9SoundSheetV9(
     val saverActive by playerController.dataSaverActiveFlow.collectAsStateWithLifecycle()
     val eqPresetKey by prefs.eqPreset.collectAsStateWithLifecycle(initialValue = "custom")
     val eqEnabled by prefs.eqEnabled.collectAsStateWithLifecycle(initialValue = false)
-    val connectivity = remember { ConnectivityObserver.getInstance(context) }
+    val connectivity = remember { com.example.tsuki.di.koinGet<ConnectivityObserver>() }
     val isOnline by connectivity.networkStatus.collectAsStateWithLifecycle(
         initialValue = connectivity.isCurrentlyOnline()
     )

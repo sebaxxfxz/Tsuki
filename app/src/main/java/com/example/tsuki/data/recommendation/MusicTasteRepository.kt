@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import java.io.File
 
-class MusicTasteRepository private constructor(context: Context) {
+class MusicTasteRepository(context: Context) {
 
     private val file = File(context.applicationContext.filesDir, "tsuki_music_taste.json")
     private val json = Json { ignoreUnknownKeys = true }
@@ -15,15 +15,6 @@ class MusicTasteRepository private constructor(context: Context) {
 
     private val _versionFlow = MutableStateFlow(0L)
     val versionFlow: StateFlow<Long> = _versionFlow.asStateFlow()
-
-    companion object {
-        @Volatile private var instance: MusicTasteRepository? = null
-
-        fun getInstance(context: Context): MusicTasteRepository =
-            instance ?: synchronized(this) {
-                instance ?: MusicTasteRepository(context).also { instance = it }
-            }
-    }
 
     fun snapshot(): MusicTasteState = synchronized(this) { state }
 
