@@ -21,6 +21,10 @@
 capturas/
 midscene_run/
 AGENTS.md
+CLAUDE.md
+MAP.md
+ARCHITECTURE.md
+plans/
 *.apk
 *.aab
 *.jks
