@@ -2,6 +2,15 @@
 
 package com.example.tsuki.ui.components
 
+import androidx.compose.material.icons.filled.WatchLater
+import androidx.compose.material.icons.outlined.WatchLater
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.tsuki.data.local.LocalPlaylistManager
+import com.example.tsuki.data.local.containsVideo
+import com.example.tsuki.data.local.toggleWatchLater
+import com.example.tsuki.data.local.watchLaterTracks
+import com.example.tsuki.playback.PlayerController
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -64,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.example.tsuki.ui.theme.tabularNums
 import com.example.tsuki.R
 import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.HomePreferences
@@ -117,7 +127,7 @@ fun DownloadQualityDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val downloadEngine = remember { DownloadEngine.getInstance(context) }
+    val downloadEngine = remember { com.example.tsuki.di.koinGet<DownloadEngine>() }
     var isDownloading by remember { mutableStateOf(false) }
     var progressPercent by remember { mutableIntStateOf(0) }
 
@@ -193,7 +203,7 @@ fun DownloadQualityDialog(
                             onDismiss()
                         }
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
                     modifier = Modifier.fillMaxWidth()
@@ -226,7 +236,7 @@ fun DownloadQualityDialog(
                             onDismiss()
                         }
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
                     modifier = Modifier.fillMaxWidth()
@@ -259,7 +269,7 @@ fun DownloadQualityDialog(
                             onDismiss()
                         }
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
                     modifier = Modifier.fillMaxWidth()
@@ -316,6 +326,7 @@ fun SponsorBlockProgressOverlay(
 fun MixArtworkPlaceholder(modifier: Modifier = Modifier) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    val decorColor = MaterialTheme.colorScheme.onSurfaceVariant
     Box(
         modifier = modifier.background(
             Brush.linearGradient(
@@ -329,12 +340,12 @@ fun MixArtworkPlaceholder(modifier: Modifier = Modifier) {
     ) {
         Canvas(Modifier.matchParentSize()) {
             drawCircle(
-                Color.White.copy(alpha = 0.05f),
+                decorColor.copy(alpha = 0.05f),
                 radius = size.minDimension * 0.42f,
                 center = Offset(size.width * 0.78f, size.height * 0.30f)
             )
             drawCircle(
-                Color.White.copy(alpha = 0.04f),
+                decorColor.copy(alpha = 0.04f),
                 radius = size.minDimension * 0.30f,
                 center = Offset(size.width * 0.18f, size.height * 0.78f)
             )
@@ -410,7 +421,7 @@ fun VideoCardEnhanced(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val favManager = remember { FavoritesManager.getInstance(context) }
+    val favManager = remember { com.example.tsuki.di.koinGet<FavoritesManager>() }
 
     var isFavorite by remember { mutableStateOf(false) }
 
@@ -457,7 +468,7 @@ fun VideoCardEnhanced(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(MaterialTheme.shapes.medium)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 .combinedClickable(
                     interactionSource = interactionSource,
@@ -519,7 +530,6 @@ fun VideoCardEnhanced(
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp
                         )
                     }
                 } else if (video.isLive) {
@@ -538,7 +548,6 @@ fun VideoCardEnhanced(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 fontWeight = FontWeight.Black,
-                                fontSize = 10.sp
                             )
                         }
                     }
@@ -549,11 +558,10 @@ fun VideoCardEnhanced(
                     ) {
                         Text(
                             text = formatDuration(video.durationSeconds),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.tabularNums(),
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
                         )
                     }
                 }
@@ -579,10 +587,10 @@ fun VideoCardEnhanced(
             ) {
                 val currentSeekSec = (scrubPercent * video.durationSeconds).toInt()
                 Surface(
-                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     shape = CircleShape,
-                    shadowElevation = 8.dp,
+                    tonalElevation = 3.dp,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
                     Row(
@@ -635,8 +643,9 @@ fun VideoCardEnhanced(
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .clickable {
-                        if (video.channelId != null && onChannelClick != null) {
-                            onChannelClick(video.channelId)
+                        val channelId = video.channelId
+                        if (channelId != null && onChannelClick != null) {
+                            onChannelClick(channelId)
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -679,7 +688,7 @@ fun VideoCardEnhanced(
                             append(video.publishedTimeText)
                         }
                     },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.tabularNums(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -699,7 +708,7 @@ fun VideoCardEnhanced(
                     )
                 }
                 if (showMenu) {
-                    val downloadEngine = remember { DownloadEngine.getInstance(context) }
+                    val downloadEngine = remember { com.example.tsuki.di.koinGet<DownloadEngine>() }
                     val isDownloaded = remember(video.id) { downloadEngine.isDownloaded(video.videoId ?: video.id) }
                     val favLabel = if (isFavorite) stringResource(R.string.common_favorite) else stringResource(R.string.player_add_fav)
                     val radioLabel = stringResource(R.string.pld_start_radio)
@@ -707,6 +716,9 @@ fun VideoCardEnhanced(
                     val addQueueLabel = stringResource(R.string.pld_add_queue)
                     val dlLabel = if (isDownloaded) stringResource(R.string.video_downloaded_saved) else stringResource(R.string.common_download)
                     val moreLabel = stringResource(R.string.common_more_options)
+                    val inWatchLater = rememberInWatchLater(video)
+                    val watchLaterLabel = stringResource(if (inWatchLater) R.string.vid_watch_later_remove else R.string.vid_watch_later)
+                    val audioOnlyLabel = stringResource(R.string.vid_audio_only)
                     val resumeLabel = if (shouldResume && progressEntry != null) {
                         "Reanudar (${formatDuration((progressEntry.positionMs / 1000).toInt())})"
                     } else null
@@ -770,6 +782,20 @@ fun VideoCardEnhanced(
                                         onAddToQueue?.invoke(video)
                                         Toast.makeText(context, context.getString(R.string.pld_added), Toast.LENGTH_SHORT).show()
                                     }
+                                )
+                            )
+                            add(
+                                TsukiSheetAction(
+                                    label = watchLaterLabel,
+                                    icon = if (inWatchLater) Icons.Filled.WatchLater else Icons.Outlined.WatchLater,
+                                    onClick = { scope.launch { toggleWatchLaterWithToast(context, video) } }
+                                )
+                            )
+                            add(
+                                TsukiSheetAction(
+                                    label = audioOnlyLabel,
+                                    icon = Icons.Outlined.Headphones,
+                                    onClick = { playAudioOnly(video) }
                                 )
                             )
                             add(
@@ -852,7 +878,7 @@ fun VideoCardCompact(
             modifier = Modifier
                 .width(132.dp)
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         ) {
             if (video.artworkUrl.isNullOrBlank()) {
@@ -873,10 +899,9 @@ fun VideoCardCompact(
                 ) {
                     Text(
                         text = formatDuration(video.durationSeconds),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.tabularNums(),
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        fontSize = 10.sp
                     )
                 }
             }
@@ -908,7 +933,7 @@ fun VideoCardCompact(
             )
             Text(
                 text = "${video.artist}${if (video.viewCount > 0) " • " + formatViewCount(video.viewCount) else ""}",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.tabularNums(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -958,7 +983,7 @@ fun CompactVideoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         ) {
             if (video.artworkUrl.isNullOrBlank()) {
@@ -979,10 +1004,9 @@ fun CompactVideoCard(
                 ) {
                     Text(
                         text = formatDuration(video.durationSeconds),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.tabularNums(),
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        fontSize = 10.sp
                     )
                 }
             }
@@ -1027,7 +1051,7 @@ fun CompactVideoCard(
                     append(video.publishedTimeText)
                 }
             },
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.tabularNums(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1121,12 +1145,40 @@ fun VideoCardGrid(
         Text(
             text = listOfNotNull(video.artist, video.viewCountText, video.publishedTimeText)
                 .joinToString(" · "),
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.tabularNums(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+@Composable
+private fun rememberInWatchLater(video: MediaTrack): Boolean {
+    val context = LocalContext.current
+    val tracks by remember {
+        watchLaterTracks(HomePreferences(context), com.example.tsuki.di.koinGet<LocalPlaylistManager>())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    LaunchedEffect(Unit) { com.example.tsuki.di.koinGet<LocalPlaylistManager>().refresh() }
+    return tracks.containsVideo(video)
+}
+
+private suspend fun toggleWatchLaterWithToast(context: android.content.Context, video: MediaTrack) {
+    runCatching {
+        toggleWatchLater(
+            HomePreferences(context),
+            com.example.tsuki.di.koinGet<LocalPlaylistManager>(),
+            video,
+            context.getString(R.string.vid_watch_later)
+        )
+    }.onSuccess { added ->
+        val message = if (added) R.string.pld_added else R.string.vid_watch_later_removed
+        Toast.makeText(context, context.getString(message), Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun playAudioOnly(video: MediaTrack) {
+    com.example.tsuki.di.koinGet<PlayerController>().playTrack(video, playAsVideo = false)
 }
 
 @Composable
@@ -1138,8 +1190,8 @@ fun VideoQuickActionsSheetTSuki(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { HomePreferences(context) }
-    val favManager = remember { FavoritesManager.getInstance(context) }
-    val historyManager = remember { WatchHistoryManager.getInstance(context) }
+    val favManager = remember { com.example.tsuki.di.koinGet<FavoritesManager>() }
+    val historyManager = remember { com.example.tsuki.di.koinGet<WatchHistoryManager>() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1161,7 +1213,7 @@ fun VideoQuickActionsSheetTSuki(
                     contentDescription = null,
                     modifier = Modifier
                         .size(64.dp)
-                        .clip(RoundedCornerShape(12.dp)),
+                        .clip(MaterialTheme.shapes.small),
                     contentScale = ContentScale.Crop
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -1190,7 +1242,7 @@ fun VideoQuickActionsSheetTSuki(
                     }
                     onDismiss()
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 color = Color.Transparent,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1200,7 +1252,40 @@ fun VideoQuickActionsSheetTSuki(
                 }
             }
 
-            val progressStore = remember { VideoWatchProgressStore.getInstance(context) }
+            val inWatchLater = rememberInWatchLater(video)
+            Surface(
+                onClick = {
+                    scope.launch {
+                        toggleWatchLaterWithToast(context, video)
+                        onDismiss()
+                    }
+                },
+                shape = MaterialTheme.shapes.small,
+                color = Color.Transparent,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(if (inWatchLater) Icons.Filled.WatchLater else Icons.Outlined.WatchLater, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+                    Text(stringResource(if (inWatchLater) R.string.vid_watch_later_remove else R.string.vid_watch_later), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+
+            Surface(
+                onClick = {
+                    playAudioOnly(video)
+                    onDismiss()
+                },
+                shape = MaterialTheme.shapes.small,
+                color = Color.Transparent,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Outlined.Headphones, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+                    Text(stringResource(R.string.vid_audio_only), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+
+            val progressStore = remember { com.example.tsuki.di.koinGet<VideoWatchProgressStore>() }
             val targetVideoId = video.videoId?.takeIf { it.isNotBlank() } ?: video.id
             Surface(
                 onClick = {
@@ -1210,7 +1295,7 @@ fun VideoQuickActionsSheetTSuki(
                     }
                     onDismiss()
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 color = Color.Transparent,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1228,7 +1313,7 @@ fun VideoQuickActionsSheetTSuki(
                     }
                     onDismiss()
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 color = Color.Transparent,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1238,13 +1323,14 @@ fun VideoQuickActionsSheetTSuki(
                 }
             }
 
-            if (onChannelClick != null && video.channelId != null) {
+            val channelId = video.channelId
+            if (onChannelClick != null && channelId != null) {
                 Surface(
                     onClick = {
                         onDismiss()
-                        onChannelClick(video.channelId)
+                        onChannelClick(channelId)
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = Color.Transparent,
                     modifier = Modifier.fillMaxWidth()
                 ) {

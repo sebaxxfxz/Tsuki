@@ -1,13 +1,6 @@
 package com.example.tsuki.ui.player
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,14 +8,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -32,7 +23,6 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
@@ -56,9 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.rememberHiResImageModel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -85,8 +74,8 @@ fun PlayerTrackMenuV9(
     modifier: Modifier = Modifier
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val haptic = LocalHapticFeedback.current
-    var hasAppeared by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotion()
+    var hasAppeared by remember { mutableStateOf(reducedMotion) }
     var dnaExpanded by remember { mutableStateOf(false) }
 
     var dnaRecord by remember(track.id) { mutableStateOf<SongDnaRecord?>(SongDnaCache.get(track.id)) }
@@ -108,10 +97,15 @@ fun PlayerTrackMenuV9(
         }
     }
 
+    val entrance by animateFloatAsState(
+        targetValue = if (hasAppeared) 1f else 0f,
+        animationSpec = M3MotionTokens.effectsSlow(),
+        label = "menuEntrance"
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier
     ) {
@@ -122,112 +116,60 @@ fun PlayerTrackMenuV9(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
-        ) {
-            val heroAlpha by animateFloatAsState(
-                targetValue = if (hasAppeared) 1f else 0f,
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
-                label = "heroAlpha"
-            )
-            val heroTranslationY by animateFloatAsState(
-                targetValue = if (hasAppeared) 0f else 18f,
-                animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f),
-                label = "heroTranslationY"
-            )
-
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        alpha = heroAlpha
-                        translationY = heroTranslationY
-                    }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    AsyncImage(
-                        model = rememberHiResImageModel(track.artworkUrl, compact = true),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (track.album.isNotBlank()) "${track.artist} • ${track.album}" else track.artist,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (isDownloaded) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DownloadDone,
-                                contentDescription = stringResource(R.string.common_downloaded),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier
-                                    .padding(8.dp)
-                                    .size(18.dp)
-                            )
-                        }
-                    }
+                .graphicsLayer {
+                    alpha = entrance
+                    translationY = (1f - entrance) * 24.dp.toPx()
                 }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val quickAlpha by animateFloatAsState(
-                targetValue = if (hasAppeared) 1f else 0f,
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f),
-                label = "quickAlpha"
-            )
-            val quickTranslationY by animateFloatAsState(
-                targetValue = if (hasAppeared) 0f else 24f,
-                animationSpec = spring(dampingRatio = 0.75f, stiffness = 330f),
-                label = "quickTranslationY"
-            )
-
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer {
-                        alpha = quickAlpha
-                        translationY = quickTranslationY
-                    },
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                AsyncImage(
+                    model = rememberHiResImageModel(track.artworkUrl, compact = true),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(MaterialTheme.shapes.small)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (track.album.isNotBlank()) "${track.artist} • ${track.album}" else track.artist,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 M3QuickTileButton(
                     icon = Icons.Rounded.Radio,
-                    label = stringResource(R.string.player_radio),
+                    label = stringResource(R.string.artist_action_radio),
                     onClick = onPlayRadio,
                     modifier = Modifier.weight(1f)
                 )
                 M3QuickTileButton(
                     icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    label = stringResource(R.string.player_add_to_playlist),
+                    label = stringResource(R.string.pld_playlist_word),
                     onClick = onAddToPlaylist,
                     modifier = Modifier.weight(1f)
                 )
@@ -248,85 +190,28 @@ fun PlayerTrackMenuV9(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            val dnaAlpha by animateFloatAsState(
-                targetValue = if (hasAppeared) 1f else 0f,
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 360f),
-                label = "dnaAlpha"
-            )
-            val dnaTranslationY by animateFloatAsState(
-                targetValue = if (hasAppeared) 0f else 30f,
-                animationSpec = spring(dampingRatio = 0.75f, stiffness = 310f),
-                label = "dnaTranslationY"
-            )
-
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        alpha = dnaAlpha
-                        translationY = dnaTranslationY
-                    }
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                dnaExpanded = !dnaExpanded
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.tsuki_song_dna_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = stringResource(R.string.tsuki_song_dna_sub),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        M3ExpandChevron(dnaExpanded)
-                    }
-
-                    AnimatedVisibility(
-                        visible = dnaExpanded,
-                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)) + fadeIn(),
-                        exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 620f)) + fadeOut()
-                    ) {
+            M3SegmentedCardItem(
+                index = 0,
+                count = 1,
+                icon = Icons.Rounded.AutoAwesome,
+                title = stringResource(R.string.tsuki_song_dna_title),
+                subtitle = stringResource(R.string.tsuki_song_dna_sub),
+                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                onClick = { dnaExpanded = !dnaExpanded },
+                trailing = { M3ExpandChevron(dnaExpanded) },
+                contentBelow = {
+                    M3SheetExpandable(visible = dnaExpanded) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 12.dp),
+                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
 
                             if (isDnaLoading) {
                                 Box(
@@ -453,72 +338,52 @@ fun PlayerTrackMenuV9(
                         }
                     }
                 }
+            )
+
+            M3SheetSectionHeader(stringResource(R.string.menu_section_actions))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                M3SegmentedCardItem(
+                    index = 0,
+                    count = 2,
+                    icon = Icons.Rounded.ContentCopy,
+                    title = stringResource(R.string.player_link_only),
+                    onClick = onCopyLink,
+                    trailing = { M3SheetChevron() }
+                )
+                M3SegmentedCardItem(
+                    index = 1,
+                    count = 2,
+                    icon = Icons.AutoMirrored.Rounded.Label,
+                    title = stringResource(R.string.tag_title),
+                    onClick = onShowTagSheet,
+                    trailing = { M3SheetChevron() }
+                )
             }
 
-            val listAlpha by animateFloatAsState(
-                targetValue = if (hasAppeared) 1f else 0f,
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 340f),
-                label = "listAlpha"
-            )
-            val listTranslationY by animateFloatAsState(
-                targetValue = if (hasAppeared) 0f else 36f,
-                animationSpec = spring(dampingRatio = 0.75f, stiffness = 290f),
-                label = "listTranslationY"
-            )
-
+            M3SheetSectionHeader(stringResource(R.string.menu_section_modes))
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        alpha = listAlpha
-                        translationY = listTranslationY
-                    }
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                M3SheetSectionHeader(stringResource(R.string.menu_section_actions))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    M3SegmentedCardItem(
-                        index = 0,
-                        count = 2,
-                        icon = Icons.Rounded.ContentCopy,
-                        title = stringResource(R.string.player_link_only),
-                        onClick = onCopyLink,
-                        trailing = { M3SheetChevron() }
-                    )
-                    M3SegmentedCardItem(
-                        index = 1,
-                        count = 2,
-                        icon = Icons.AutoMirrored.Rounded.Label,
-                        title = stringResource(R.string.tag_title),
-                        onClick = onShowTagSheet,
-                        trailing = { M3SheetChevron() }
-                    )
-                }
-
-                M3SheetSectionHeader(stringResource(R.string.menu_section_modes))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    M3SegmentedCardItem(
-                        index = 0,
-                        count = 2,
-                        icon = Icons.Rounded.GraphicEq,
-                        title = stringResource(R.string.player_sound),
-                        onClick = onOpenSound,
-                        trailing = { M3SheetChevron() }
-                    )
-                    M3SegmentedCardItem(
-                        index = 1,
-                        count = 2,
-                        icon = Icons.Rounded.DarkMode,
-                        title = stringResource(R.string.player_aod),
-                        onClick = onShowAod,
-                        trailing = { M3SheetChevron() }
-                    )
-                }
+                M3SegmentedCardItem(
+                    index = 0,
+                    count = 2,
+                    icon = Icons.Rounded.GraphicEq,
+                    title = stringResource(R.string.player_sound),
+                    onClick = onOpenSound,
+                    trailing = { M3SheetChevron() }
+                )
+                M3SegmentedCardItem(
+                    index = 1,
+                    count = 2,
+                    icon = Icons.Rounded.DarkMode,
+                    title = stringResource(R.string.player_aod),
+                    onClick = onShowAod,
+                    trailing = { M3SheetChevron() }
+                )
             }
         }
     }
@@ -527,8 +392,8 @@ fun PlayerTrackMenuV9(
 @Composable
 private fun DnaInfoBadge(text: String, modifier: Modifier = Modifier) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+        shape = MaterialTheme.shapes.extraSmall,
+        color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = modifier
     ) {
         Text(

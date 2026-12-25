@@ -1,30 +1,44 @@
 package com.example.tsuki.ui.screens
 
+import com.example.tsuki.ui.components.SquirclePlayButton
+import com.example.tsuki.ui.screens.playlist.PlaylistCoverCropDialog
+import com.example.tsuki.data.local.playlistPreviewArtworkCache
+import com.example.tsuki.ui.components.playlistCoverRequest
+import androidx.compose.foundation.layout.heightIn
+import com.example.tsuki.ui.components.tsukiSharedArtwork
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import com.example.tsuki.ui.screens.playlist.PlaylistHeader
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.example.tsuki.ui.screens.playlist.resolvePlaylistMosaicUrls
+import com.example.tsuki.ui.theme.tabularNums
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,120 +46,62 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.DragHandle
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.TableChart
-import androidx.compose.material.icons.rounded.Videocam
-import com.example.tsuki.playlistimport.PlaylistExporters
-import com.example.tsuki.ui.player.SoundSheetCard
-import com.example.tsuki.ui.player.SoundSheetRow
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import com.example.tsuki.R
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
-import com.example.tsuki.data.local.FavoritesManager
-import com.example.tsuki.data.local.LocalPlaylistManager
-import com.example.tsuki.data.local.PlayerPreferences
+import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.network.AudioQualityPolicy
 import com.example.tsuki.network.TSukiInnerTubeClient
 import com.example.tsuki.network.TSukiPlaylist
-import com.example.tsuki.playback.DownloadEngine
 import com.example.tsuki.playback.PlayerController
 import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.ShimmerTrackListRows
-import com.example.tsuki.ui.components.m3ExpressiveClickable
-import com.example.tsuki.ui.components.playlistCoverFile
+import com.example.tsuki.ui.components.TsukiConfirmSheet
+import com.example.tsuki.ui.components.TsukiInputSheet
+import com.example.tsuki.ui.components.TsukiSelectOption
+import com.example.tsuki.ui.components.TsukiSelectSheet
 import com.example.tsuki.ui.components.rememberHiResImageModel
-import com.example.tsuki.ui.components.rememberListImageModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
+import com.example.tsuki.ui.viewmodels.PlaylistDetailViewModel
+import com.example.tsuki.ui.viewmodels.PlaylistSort
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import org.koin.compose.viewmodel.koinViewModel
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
-
-private enum class PlaylistSort(val labelRes: Int) {
-    RECENT(R.string.pld_sort_recent),
-    TITLE(R.string.pld_sort_title),
-    ARTIST(R.string.pld_sort_artist),
-    DURATION(R.string.pld_sort_duration)
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -160,237 +116,106 @@ fun PlaylistDetailScreen(
     onExpandPlayer: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    initialTracks: List<MediaTrack>? = null
+    initialTracks: List<MediaTrack>? = null,
+    viewModel: PlaylistDetailViewModel = koinViewModel(key = "pl_${playlist.id}")
 ) {
-    var tracks by remember(playlist.id) { mutableStateOf<List<MediaTrack>>(initialTracks ?: emptyList()) }
-    var isLoading by remember(playlist.id) { mutableStateOf(initialTracks == null) }
-    var loadFailed by remember(playlist.id) { mutableStateOf(false) }
-    var retryKey by remember { mutableStateOf(0) }
-    var isLocalPlaylist by remember { mutableStateOf(false) }
-    var displayTitle by remember(playlist.id) { mutableStateOf(playlist.title) }
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val playerState = playerController?.uiState?.collectAsStateWithLifecycle()?.value
+    val currentId = playerState?.currentTrack?.let { it.videoId ?: it.id }
+    val localId = playlist.id.toLongOrNull()
+
+    val syncedIds by viewModel.syncedIds.collectAsStateWithLifecycle()
+    val dataSaverActive by AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
+
+    var retryKey by remember { mutableIntStateOf(0) }
     var query by remember(playlist.id) { mutableStateOf("") }
-    var sortMode by remember { mutableStateOf(PlaylistSort.RECENT) }
+    var isSearchOpen by remember(playlist.id) { mutableStateOf(false) }
+    var focusSearch by remember { mutableStateOf(false) }
+    var sortMode by remember(playlist.id) { mutableStateOf(viewModel.savedSort(playlist.id)) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showDockMenu by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
-    val context = LocalContext.current
-    val connectivity = remember { com.example.tsuki.util.ConnectivityObserver.getInstance(context) }
-    val isOnline by connectivity.networkStatus.collectAsStateWithLifecycle(initialValue = connectivity.isCurrentlyOnline())
-    val scope = rememberCoroutineScope()
-    val downloadEngine = remember { DownloadEngine.getInstance(context) }
-    val favoritesManager = remember { FavoritesManager.getInstance(context) }
-    val localManager = remember { LocalPlaylistManager.getInstance(context) }
-    var isBatchDownloading by remember { mutableStateOf(false) }
-    var batchProgressText by remember { mutableStateOf("") }
-    var batchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val listState = rememberLazyListState()
-    val playerState = playerController?.uiState?.collectAsStateWithLifecycle()?.value
-    val currentId = playerState?.currentTrack?.let { it.videoId ?: it.id }
-    val localId = playlist.id.toLongOrNull()
-    var coverFile by remember(playlist.id) { mutableStateOf<java.io.File?>(null) }
     var showCoverPreview by remember { mutableStateOf(false) }
     var longPressedTrack by remember { mutableStateOf<MediaTrack?>(null) }
     var pendingDeleteTrack by remember { mutableStateOf<MediaTrack?>(null) }
+    val listState = rememberLazyListState()
+
     val exportM3uLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
         if (uri != null) {
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use {
-                            it.write(PlaylistExporters.exportToM3u(tracks).toByteArray(Charsets.UTF_8))
-                        } != null
-                    }.getOrDefault(false)
-                }
-                android.widget.Toast.makeText(context, if (ok) context.getString(R.string.pld_exported_m3u) else context.getString(R.string.pld_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.exportM3u(uri) { ok ->
+                Toast.makeText(context, if (ok) context.getString(R.string.pld_exported_m3u) else context.getString(R.string.pld_export_failed), Toast.LENGTH_SHORT).show()
             }
         }
     }
     val exportCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) {
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use {
-                            it.write(PlaylistExporters.exportToCsv(tracks).toByteArray(Charsets.UTF_8))
-                        } != null
-                    }.getOrDefault(false)
-                }
-                android.widget.Toast.makeText(context, if (ok) context.getString(R.string.pld_exported_csv) else context.getString(R.string.pld_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.exportCsv(uri) { ok ->
+                Toast.makeText(context, if (ok) context.getString(R.string.pld_exported_csv) else context.getString(R.string.pld_export_failed), Toast.LENGTH_SHORT).show()
             }
-        }
-    }
-    LaunchedEffect(playlist.id) {
-        coverFile = withContext(Dispatchers.IO) {
-            playlistCoverFile(context, playlist.id).takeIf { it.exists() }
         }
     }
     val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            scope.launch {
-                val saved = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-                        val bounds = BitmapFactory.Options()
-                        bounds.inJustDecodeBounds = true
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                        var sample = 1
-                        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
-                        val opts = BitmapFactory.Options()
-                        opts.inSampleSize = sample
-                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
-                        val dest = playlistCoverFile(context, playlist.id)
-                        dest.parentFile?.mkdirs()
-                        dest.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, 85, out) }
-                        if (!bmp.isRecycled) bmp.recycle()
-                        dest
-                    }.getOrNull()
-                }
-                if (saved != null) {
-                    com.example.tsuki.ui.components.invalidatePlaylistCoverCache(playlist.id)
-                    coverFile = saved
-                    android.widget.Toast.makeText(context, context.getString(R.string.pld_cover_updated), android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    android.widget.Toast.makeText(context, context.getString(R.string.pld_cover_save_failed), android.widget.Toast.LENGTH_SHORT).show()
-                }
+            viewModel.pickCustomCover(uri) {
+                Toast.makeText(context, context.getString(R.string.pld_cover_save_failed), Toast.LENGTH_SHORT).show()
             }
         }
     }
-    val remoteCoverModel = rememberHiResImageModel(playlist.thumbnailUrl)
-    val coverModel: Any? = coverFile ?: remoteCoverModel
+
+    LaunchedEffect(playlist.id) { viewModel.loadCover(playlist.id) }
+    LaunchedEffect(playlist.id, retryKey) {
+        viewModel.loadPlaylist(playlist, innerTubeClient, cookie, visitorData, dataSyncId, initialTracks)
+    }
+
+    val cachedPreview = if (localId != null && state.isLoading && state.tracks.isEmpty()) playlistPreviewArtworkCache[playlist.id] else null
+    val coverUrl = if (localId != null && (state.tracks.isNotEmpty() || cachedPreview != null)) null else playlist.thumbnailUrl
+    val mosaicUrls = remember(state.coverFile, coverUrl, state.tracks, cachedPreview) {
+        val artwork = cachedPreview ?: state.tracks.take(if (localId != null) 4 else 1).map { it.artworkUrl }
+        resolvePlaylistMosaicUrls(state.coverFile != null, coverUrl, artwork)
+    }
+    val remoteCoverModel = rememberHiResImageModel(mosaicUrls.singleOrNull())
+    val customCoverModel = remember(state.coverFile, state.coverVersion) {
+        state.coverFile?.let { playlistCoverRequest(context, it, state.coverVersion) }
+    }
+    val coverModel: Any? = customCoverModel ?: remoteCoverModel
+    val autoOffline = localId != null && state.isLocalPlaylist && localId.toString() in syncedIds
 
     val entrance = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        launch { entrance.animateTo(1f, M3MotionTokens.expressiveDefault()) }
-    }
-
-    LaunchedEffect(playlist.id, retryKey) {
-        isLoading = true
-        loadFailed = false
-        if (initialTracks != null) {
-            isLocalPlaylist = false
-            tracks = initialTracks
-            isLoading = false
-            return@LaunchedEffect
-        }
-        val cookieVal = cookie ?: ""
-        val loaded = withContext(Dispatchers.IO) {
-            if (playlist.id == "LM") {
-                val playerPrefs = PlayerPreferences(context)
-                val syncEnabled = playerPrefs.syncLikedEnabled.first()
-                if (syncEnabled && cookieVal.isNotBlank()) {
-                    val fetched = try { innerTubeClient.fetchLikedMusicTracks(cookieVal, visitorData, dataSyncId) } catch (_: Exception) { emptyList() }
-                    if (fetched.isNotEmpty()) fetched else FavoritesManager.getInstance(context).getFavoriteTracks()
-                } else {
-                    FavoritesManager.getInstance(context).getFavoriteTracks()
-                }
-            } else {
-                val localPl = if (localId != null) {
-                    try { LocalPlaylistManager.getInstance(context).getPlaylist(localId) } catch (_: Exception) { null }
-                } else null
-                if (localPl != null) {
-                    localPl.tracks
-                } else {
-                    try {
-                        val playlistTracks = if (playlist.id.startsWith("MPRE")) {
-                            innerTubeClient.fetchAlbumTracks(playlist.id, visitorData, cookie)?.tracks ?: emptyList()
-                        } else {
-                            val fetched = innerTubeClient.fetchPlaylistTracks(playlist.id, cookieVal, visitorData, dataSyncId)
-                            if (fetched.isNotEmpty()) fetched
-                            else innerTubeClient.fetchAlbumTracks(playlist.id, visitorData, cookie)?.tracks ?: emptyList()
-                        }
-                        if (playlistTracks.isNotEmpty()) {
-                            playlistTracks.map { track ->
-                                track.copy(
-                                    album = if (track.album.isBlank()) playlist.title else track.album,
-                                    artist = if ((track.artist.isBlank() || track.artist == "YouTube Music") && playlist.subtitle.isNotBlank() && !playlist.subtitle.contains("YouTube Music", ignoreCase = true)) playlist.subtitle else track.artist,
-                                    artworkUrl = if ((track.artworkUrl.isNullOrBlank() || track.artworkUrl.contains("hqdefault.jpg")) && !playlist.thumbnailUrl.isNullOrBlank()) playlist.thumbnailUrl else track.artworkUrl
-                                )
-                            }
-                        } else emptyList()
-                    } catch (_: Exception) {
-                        loadFailed = true
-                        emptyList()
-                    }
-                }
-            }
-        }
-        val localCheck = if (playlist.id != "LM" && localId != null) {
-            withContext(Dispatchers.IO) {
-                try { LocalPlaylistManager.getInstance(context).getPlaylist(localId) } catch (_: Exception) { null }
-            }
-        } else null
-        isLocalPlaylist = localCheck != null
-        if (localCheck != null) displayTitle = localCheck.name
-        else if (displayTitle.isBlank()) displayTitle = playlist.title
-        tracks = if (localCheck != null) localCheck.tracks else loaded
-        isLoading = false
-    }
+    LaunchedEffect(Unit) { launch { entrance.animateTo(1f, M3MotionTokens.expressiveDefault()) } }
 
     BackHandler(onBack = onBack)
-
-    val visibleTracks by remember(tracks, query, sortMode) {
-        derivedStateOf {
-            val q = query.trim().lowercase()
-            val filtered = if (q.isEmpty()) tracks else tracks.filter {
-                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
-            }
-            when (sortMode) {
-                PlaylistSort.TITLE -> filtered.sortedBy { it.title.lowercase() }
-                PlaylistSort.ARTIST -> filtered.sortedBy { it.artist.lowercase() }
-                PlaylistSort.DURATION -> filtered.sortedByDescending { it.effectiveDurationSeconds }
-                PlaylistSort.RECENT -> filtered
-            }
-        }
+    BackHandler(enabled = isSearchOpen) {
+        query = ""
+        isSearchOpen = false
     }
 
-    val totalDurationText by remember(tracks) {
-        derivedStateOf {
-            val s = tracks.sumOf { it.effectiveDurationSeconds }
-            if (s <= 0) "" else if (s >= 3600) "${s / 3600} h ${ (s % 3600) / 60 } min" else if (s >= 60) "${s / 60} min" else "$s s"
-        }
+    val visibleTracks by remember(state.tracks, query, sortMode) {
+        derivedStateOf { state.visibleTracks(query, sortMode) }
     }
-    val haptic = LocalHapticFeedback.current
-    val canReorder = isLocalPlaylist && localId != null && query.isBlank() && sortMode == PlaylistSort.RECENT && tracks.size > 1
-    val trackIndexOffset = 2 + if (!isLoading && !loadFailed && tracks.size >= 5) 1 else 0
-    var orderSaveJob by remember { mutableStateOf<Job?>(null) }
-    val itemKeys = remember(visibleTracks) {
-        val occurrenceMap = mutableMapOf<String, Int>()
-        visibleTracks.map { item ->
-            val k = item.videoId ?: item.id
-            val count = occurrenceMap.getOrDefault(k, 0)
-            occurrenceMap[k] = count + 1
-            "${k}_#$count"
-        }
+    val totalDurationText by remember(state.tracks) {
+        derivedStateOf { state.totalDurationText() }
     }
+    val suggestions by remember {
+        derivedStateOf { filterPlaylistSuggestions(state.suggestionPool, state.tracks.mapTo(HashSet()) { it.videoId ?: it.id }) }
+    }
+    val canReorder = state.isLocalPlaylist && localId != null && query.isBlank() && sortMode == PlaylistSort.RECENT && state.tracks.size > 1
+    val trackIndexOffset = 2
+    val itemKeys = remember(visibleTracks) { state.buildItemKeys(visibleTracks) }
     val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
-        val lid = localId
-        val f = from.index - trackIndexOffset
-        val t = to.index - trackIndexOffset
-        if (isLocalPlaylist && lid != null && f in tracks.indices && t in tracks.indices && f != t) {
-            val updated = tracks.toMutableList()
-            val moved = updated.removeAt(f)
-            updated.add(t, moved)
-            tracks = updated
-            orderSaveJob?.cancel()
-            orderSaveJob = scope.launch {
-                delay(200)
-                localManager.setTrackOrder(lid, updated)
-            }
+        val lid = localId ?: return@rememberReorderableLazyListState
+        if (viewModel.reorderTrack(lid, from.index - trackIndexOffset, to.index - trackIndexOffset)) {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         }
     }
 
-    val barThresholdPx = with(LocalDensity.current) { 270.dp.roundToPx() }
-    val showBar by remember(barThresholdPx) {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > barThresholdPx }
+    val showBar by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
     }
-    val barColor by animateColorAsState(
-        targetValue = if (showBar) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f) else Color.Transparent,
-        animationSpec = M3MotionTokens.effectsDefault(),
-        label = "playlistBar"
-    )
 
     fun startPlayback(list: List<MediaTrack>, startIndex: Int, shuffle: Boolean = false) {
         if (list.isEmpty()) return
@@ -411,899 +236,380 @@ fun PlaylistDetailScreen(
     }
 
     fun sharePlaylist() {
-        val url = if (isLocalPlaylist || playlist.id == "LM") "" else "https://music.youtube.com/playlist?list=${playlist.id}"
-        val text = if (url.isBlank()) displayTitle else "$displayTitle $url"
+        val url = if (state.isLocalPlaylist || playlist.id == "LM") "" else "https://music.youtube.com/playlist?list=${playlist.id}"
+        val text = if (url.isBlank()) state.displayTitle else "${state.displayTitle} $url"
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
         }
-        runCatching { context.startActivity(Intent.createChooser(sendIntent, "Compartir playlist")) }
+        runCatching { context.startActivity(Intent.createChooser(sendIntent, context.getString(R.string.pld_share_chooser))) }
     }
 
     fun openInYtm() {
-        if (isLocalPlaylist || playlist.id == "LM") return
-        val url = "https://music.youtube.com/playlist?list=${playlist.id}"
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        if (state.isLocalPlaylist || playlist.id == "LM") return
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/playlist?list=${playlist.id}"))) }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        PullToRefreshBox(
-            isRefreshing = isLoading,
-            onRefresh = { retryKey++ },
-            modifier = Modifier.fillMaxSize()
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 150.dp)
-            ) {
+    Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
+                val source = stringResource(if (state.isLocalPlaylist) R.string.music_source_local_playlist else R.string.music_source_ytm)
+                Text(
+                    text = if (showBar) state.displayTitle.ifBlank { playlist.title } else source,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                }
+            },
+            actions = {
+                if (showBar) {
+                    SquirclePlayButton(
+                        size = 40.dp,
+                        corner = 14.dp,
+                        iconSize = 22.dp,
+                        enabled = state.tracks.isNotEmpty(),
+                        onClick = { startPlayback(state.tracks, 0, shuffle = false) }
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+        )
+        PullToRefreshBox(isRefreshing = state.isLoading, onRefresh = { retryKey++ }, modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 150.dp)) {
                 item(key = "hero") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp)
-                            .graphicsLayer { alpha = entrance.value }
-                            .m3ExpressiveClickable(onClick = { showCoverPreview = true })
-                    ) {
-                        AsyncImage(
-                            model = coverModel,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.0f to MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
-                                            0.35f to Color.Transparent,
-                                            0.65f to Color.Transparent,
-                                            1.0f to MaterialTheme.colorScheme.background
-                                        )
-                                    )
-                                )
-                        )
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                displayTitle,
-                                style = MaterialTheme.typography.headlineLarge,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            val subtitleVal = if (playlist.subtitle.isNotBlank()) playlist.subtitle else if (isLocalPlaylist) stringResource(R.string.music_source_local_playlist) else stringResource(R.string.music_source_ytm)
-                            Text(
-                                subtitleVal,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(Modifier.size(4.dp))
-                                Text(
-                                    if (tracks.isEmpty()) "YouTube Music" else pluralStringResource(R.plurals.songs_count, tracks.size, tracks.size) + if (totalDurationText.isNotBlank()) " • $totalDurationText" else "",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
+                    val meta = if (state.tracks.isEmpty()) "" else listOf(
+                        pluralStringResource(R.plurals.songs_count, state.tracks.size, state.tracks.size),
+                        totalDurationText,
+                        if (state.isLocalPlaylist) "" else playlist.subtitle
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    val allDownloaded = remember(state.tracks, state.isBatchDownloading) { viewModel.areAllTracksDownloaded(state.tracks) }
+                    PlaylistHeader(
+                        title = state.displayTitle.ifBlank { playlist.title },
+                        meta = meta,
+                        coverModel = coverModel,
+                        mosaicUrls = mosaicUrls,
+                        coverModifier = Modifier
+                            .graphicsLayer {
+                                val offset = listState.firstVisibleItemScrollOffset
+                                val progress = if (listState.firstVisibleItemIndex > 0) 1f else (offset / size.height).coerceIn(0f, 1f)
+                                scaleX = 1f - 0.3f * progress
+                                scaleY = 1f - 0.3f * progress
+                                alpha = 1f - progress
+                                translationY = 0.15f * size.height * progress
+                            }
+                            .tsukiSharedArtwork(playlist.id),
+                        playEnabled = state.tracks.isNotEmpty(),
+                        allDownloaded = allDownloaded,
+                        isDownloading = state.isBatchDownloading,
+                        onPlay = { startPlayback(state.visibleTracks("", sortMode), 0, shuffle = false) },
+                        onShuffle = { startPlayback(state.tracks, 0, shuffle = true) },
+                        onDownload = {
+                            if (allDownloaded) {
+                                Toast.makeText(context, context.getString(R.string.pld_all_downloaded), Toast.LENGTH_SHORT).show()
+                            } else {
+                                viewModel.toggleBatchDownload(
+                                    onStarted = { Toast.makeText(context, context.getString(R.string.pld_downloading_all), Toast.LENGTH_SHORT).show() },
+                                    onCompleted = { ok, fail ->
+                                        val msg = if (fail > 0) context.getString(R.string.pld_batch_done, ok, fail) else context.getString(R.string.pld_batch_done_ok, ok)
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
                                 )
                             }
-                        }
-                    }
+                        },
+                        onCoverClick = { showCoverPreview = true },
+                        onEditCover = if (state.isLocalPlaylist) {
+                            { pickCover.launch("image/*") }
+                        } else null,
+                        modifier = Modifier.graphicsLayer { alpha = entrance.value }
+                    )
                 }
                 item(key = "actions") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .graphicsLayer { alpha = entrance.value }
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Button(
-                                onClick = { startPlayback(tracks, 0, shuffle = false) },
-                                enabled = tracks.isNotEmpty(),
+                    Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = entrance.value }) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = stringResource(R.string.artist_section_songs),
+                                style = MaterialTheme.typography.titleLargeEmphasized,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (state.isLocalPlaylist && localId != null) {
+                                IconButton(onClick = { viewModel.setAutoOffline(localId, !autoOffline) }) {
+                                    Icon(
+                                        Icons.Rounded.OfflinePin,
+                                        contentDescription = stringResource(R.string.pld_auto_offline),
+                                        tint = if (autoOffline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (state.tracks.size >= 5 || (state.tracks.size > 1 && (state.isLocalPlaylist || sortMode != PlaylistSort.RECENT))) {
+                                IconButton(onClick = { showSortMenu = true }) {
+                                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.common_sort))
+                                }
+                            }
+                            if (state.tracks.size >= 5) {
+                                IconButton(
+                                    onClick = {
+                                        if (isSearchOpen) query = "" else focusSearch = true
+                                        isSearchOpen = !isSearchOpen
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.pld_search_hint), tint = if (isSearchOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            IconButton(onClick = { showDockMenu = true }, enabled = state.isLocalPlaylist || state.tracks.isNotEmpty()) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.common_more_options))
+                            }
+                        }
+                        AnimatedVisibility(visible = isSearchOpen && (state.tracks.size >= 5 || query.isNotEmpty())) {
+                            val focusRequester = remember { FocusRequester() }
+                            LaunchedEffect(Unit) {
+                                if (focusSearch) {
+                                    focusRequester.requestFocus()
+                                    focusSearch = false
+                                }
+                            }
+                            Surface(
                                 shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(56.dp)
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp)
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.size(8.dp))
-                                Text(stringResource(R.string.common_play))
-                            }
-                            FilledTonalIconButton(
-                                onClick = { startPlayback(tracks, 0, shuffle = true) },
-                                enabled = tracks.isNotEmpty(),
-                                modifier = Modifier.size(56.dp)
-                            ) {
-                                Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.common_shuffle), modifier = Modifier.size(22.dp))
-                            }
-                                    val allDownloaded = remember(tracks, isBatchDownloading) {
-                                        tracks.isNotEmpty() && tracks.all { downloadEngine.isDownloaded(it.videoId ?: it.id) }
-                                    }
-                                    FilledTonalIconButton(
-                                        onClick = {
-                                            if (allDownloaded) {
-                                                android.widget.Toast.makeText(context, context.getString(R.string.pld_all_downloaded), android.widget.Toast.LENGTH_SHORT).show()
-                                            } else if (isBatchDownloading) {
-                                                batchJob?.cancel()
-                                            } else {
-                                                batchJob = scope.launch {
-                                                    isBatchDownloading = true
-                                                    android.widget.Toast.makeText(context, context.getString(R.string.pld_downloading_all), android.widget.Toast.LENGTH_SHORT).show()
-                                                    try {
-                                                        val result = downloadEngine.downloadTracksBatch(tracks) { cur, tot, title ->
-                                                            batchProgressText = "$cur/$tot • $title"
-                                                        }
-                                                        if (result.failed > 0) {
-                                                            android.widget.Toast.makeText(context, context.getString(R.string.pld_batch_done, result.success, result.failed), android.widget.Toast.LENGTH_LONG).show()
-                                                        } else {
-                                                            android.widget.Toast.makeText(context, context.getString(R.string.pld_batch_done_ok, result.success), android.widget.Toast.LENGTH_LONG).show()
-                                                        }
-                                                    } finally {
-                                                        isBatchDownloading = false
-                                                        batchProgressText = ""
-                                                        batchJob = null
-                                                    }
+                                Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    BasicTextField(
+                                        value = query,
+                                        onValueChange = { query = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                                        decorationBox = { field ->
+                                            Box {
+                                                if (query.isEmpty()) {
+                                                    Text(stringResource(R.string.pld_search_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                                 }
-                                            }
-                                        },
-                                        enabled = tracks.isNotEmpty(),
-                                        modifier = Modifier.size(56.dp)
-                                    ) {
-                                        if (isBatchDownloading) {
-                                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                        } else {
-                                            Icon(
-                                                imageVector = if (allDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                                contentDescription = if (allDownloaded) stringResource(R.string.pld_playlist_downloaded) else stringResource(R.string.pld_download_playlist),
-                                                tint = if (allDownloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    Box {
-                                        FilledTonalIconButton(
-                                            onClick = { showDockMenu = true },
-                                            enabled = tracks.isNotEmpty(),
-                                            modifier = Modifier.size(56.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.common_more_options))
-                                        }
-                                        if (showDockMenu) {
-                                            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                                            ModalBottomSheet(
-                                                onDismissRequest = { showDockMenu = false },
-                                                sheetState = sheetState,
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 16.dp)
-                                                        .padding(bottom = 24.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    Text(
-                                                        text = displayTitle,
-                                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
-                                                    )
-                                                    SoundSheetCard {
-                                                        SoundSheetRow(
-                                                            icon = Icons.Rounded.Radio,
-                                                            title = stringResource(R.string.pld_start_radio_playlist),
-                                                            onClick = {
-                                                                showDockMenu = false
-                                                                val first = tracks.firstOrNull()
-                                                                if (first != null) {
-                                                                    if (!isOnline) {
-                                                                        android.widget.Toast.makeText(context, context.getString(R.string.common_no_connection), android.widget.Toast.LENGTH_SHORT).show()
-                                                                    } else {
-                                                                        playerController?.playWithRadio(first, false)
-                                                                        onExpandPlayer()
-                                                                        android.widget.Toast.makeText(context, context.getString(R.string.pld_starting_radio), android.widget.Toast.LENGTH_SHORT).show()
-                                                                    }
-                                                                }
-                                                            }
-                                                        )
-                                                        SoundSheetRow(
-                                                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                                            title = stringResource(R.string.pld_add_all),
-                                                            onClick = {
-                                                                showDockMenu = false
-                                                                tracks.forEach { playerController?.addToQueue(it) }
-                                                                android.widget.Toast.makeText(context, context.getString(R.string.pld_added_count, context.resources.getQuantityString(R.plurals.songs_count, tracks.size, tracks.size)), android.widget.Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        )
-                                                        SoundSheetRow(
-                                                            icon = Icons.Rounded.Share,
-                                                            title = stringResource(R.string.pld_share),
-                                                            onClick = {
-                                                                showDockMenu = false
-                                                                sharePlaylist()
-                                                            }
-                                                        )
-                                                        SoundSheetRow(
-                                                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                                            title = stringResource(R.string.pld_export_m3u),
-                                                            onClick = {
-                                                                showDockMenu = false
-                                                                exportM3uLauncher.launch("${displayTitle}.m3u")
-                                                            }
-                                                        )
-                                                        SoundSheetRow(
-                                                            icon = Icons.Rounded.TableChart,
-                                                            title = stringResource(R.string.pld_export_csv),
-                                                            onClick = {
-                                                                showDockMenu = false
-                                                                exportCsvLauncher.launch("${displayTitle}.csv")
-                                                            }
-                                                        )
-                                                        SoundSheetRow(
-                                                            icon = Icons.Rounded.AddPhotoAlternate,
-                                                            title = stringResource(R.string.pld_change_cover),
-                                                            onClick = {
-                                                                showDockMenu = false
-                                                                pickCover.launch("image/*")
-                                                            }
-                                                        )
-                                                        if (coverFile != null) {
-                                                            SoundSheetRow(
-                                                                icon = Icons.Rounded.Close,
-                                                                title = stringResource(R.string.pld_remove_cover),
-                                                                onClick = {
-                                                                    showDockMenu = false
-                                                                    scope.launch {
-                                                                        withContext(Dispatchers.IO) {
-                                                                            runCatching { coverFile?.delete() }
-                                                                        }
-                                                                        coverFile = null
-                                                                        android.widget.Toast.makeText(context, context.getString(R.string.pld_cover_reset), android.widget.Toast.LENGTH_SHORT).show()
-                                                                    }
-                                                                }
-                                                            )
-                                                        }
-                                                        if (!isLocalPlaylist && playlist.id != "LM" && !playlist.id.startsWith("mood:")) {
-                                                            SoundSheetRow(
-                                                                icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                                                                title = stringResource(R.string.pld_open_ytm),
-                                                                onClick = {
-                                                                    showDockMenu = false
-                                                                    openInYtm()
-                                                                }
-                                                            )
-                                                        }
-                                                        if (isLocalPlaylist) {
-                                                            SoundSheetRow(
-                                                                icon = Icons.Rounded.Edit,
-                                                                title = stringResource(R.string.pld_rename),
-                                                                onClick = {
-                                                                    showDockMenu = false
-                                                                    renameText = displayTitle
-                                                                    showRename = true
-                                                                }
-                                                            )
-                                                            SoundSheetRow(
-                                                                icon = Icons.Rounded.Delete,
-                                                                title = stringResource(R.string.lib_delete_playlist),
-                                                                onClick = {
-                                                                    showDockMenu = false
-                                                                    showDeleteConfirm = true
-                                                                }
-                                                            )
-                                                        }
-                                                    }
-                                                }
+                                                field()
                                             }
                                         }
-                                    }
-                                }
-                                if (batchProgressText.isNotBlank()) {
-                                    Text(
-                                        text = stringResource(R.string.pld_downloading_progress, batchProgressText),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                                     )
+                                    Text("${visibleTracks.size}/${state.tracks.size}", style = MaterialTheme.typography.labelMedium.tabularNums(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    IconButton(onClick = { query = ""; isSearchOpen = false }, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.pld_close_search), modifier = Modifier.size(18.dp))
+                                    }
                                 }
-                    }
-                }
-                if (!isLoading && !loadFailed && tracks.size >= 5) {
-                    item(key = "filter") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextField(
-                                    value = query,
-                                    onValueChange = { query = it },
-                                    placeholder = { Text(stringResource(R.string.pld_search_hint)) },
-                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                                    trailingIcon = {
-                                        if (query.isNotEmpty()) {
-                                            IconButton(onClick = { query = "" }) {
-                                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.pld_clear_search))
-                                            }
-                                        }
-                                    },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(20.dp),
-                                    colors = TextFieldDefaults.colors(
-                                        focusedIndicatorColor = Color.Transparent,
-                                        unfocusedIndicatorColor = Color.Transparent
-                                    ),
-                                    modifier = Modifier.weight(1f)
+                            }
+                        }
+                        if (state.batchProgressText.isNotBlank()) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                                Text(
+                                    text = stringResource(R.string.pld_downloading_progress, state.batchProgressText),
+                                    style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                if (visibleTracks.size != tracks.size) {
-                                    Text(
-                                        "${visibleTracks.size}/${tracks.size}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Box {
-                                    FilledTonalIconButton(
-                                        onClick = { showSortMenu = true },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.common_sort))
-                                    }
-                                    if (showSortMenu) {
-                                        com.example.tsuki.ui.components.TsukiSelectSheet(
-                                            title = stringResource(R.string.common_sort),
-                                            options = PlaylistSort.entries.map { mode ->
-                                                com.example.tsuki.ui.components.TsukiSelectOption(
-                                                    label = stringResource(mode.labelRes),
-                                                    selected = sortMode == mode,
-                                                    onClick = { sortMode = mode }
-                                                )
-                                            },
-                                            onDismiss = { showSortMenu = false }
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
                 }
                 when {
-                    isLoading -> item(key = "loading") {
-                        ShimmerTrackListRows(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp)
-                        )
-                    }
-                    loadFailed -> item(key = "error") {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                stringResource(R.string.pld_load_failed),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    state.isLoading -> item(key = "loading") { ShimmerTrackListRows(modifier = Modifier.fillMaxWidth().padding(32.dp)) }
+                    state.loadFailed -> item(key = "error") {
+                        Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Text(stringResource(R.string.pld_load_failed), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(8.dp))
                             TextButton(onClick = { retryKey++ }) { Text(stringResource(R.string.common_retry)) }
                         }
                     }
-                    tracks.isEmpty() -> item(key = "empty") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                stringResource(R.string.pld_empty),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    state.tracks.isEmpty() -> item(key = "empty") {
+                        Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
+                            Text(stringResource(R.string.pld_empty), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     visibleTracks.isEmpty() -> item(key = "noresults") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                stringResource(R.string.home_no_results, query),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Box(modifier = Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
+                            Text(stringResource(R.string.home_no_results, query), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     else -> itemsIndexed(visibleTracks, key = { index, _ -> itemKeys.getOrElse(index) { "track_$index" } }) { index, track ->
                         val itemKey = itemKeys.getOrElse(index) { "${track.videoId ?: track.id}_$index" }
-                        ReorderableItem(reorderableState, key = itemKey) { isDragging ->
                         val trackKey = track.videoId ?: track.id
-                        val isCurrent = currentId != null && currentId == trackKey
-                        val dismissState = key(itemKey) { rememberSwipeToDismissBoxState() }
-                        LaunchedEffect(dismissState.currentValue) {
-                            if (dismissState.currentValue == SwipeToDismissBoxValue.StartToEnd) {
-                                val lid = localId
-                                if (isLocalPlaylist && lid != null) {
-                                    pendingDeleteTrack = track
-                                } else {
-                                    playerController?.addToQueue(track)
-                                    android.widget.Toast.makeText(context, context.getString(R.string.pld_added), android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                                dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-                            }
-                        }
-                        SwipeToDismissBox(
-                            state = dismissState,
-                            enableDismissFromStartToEnd = true,
-                            enableDismissFromEndToStart = false,
-                            backgroundContent = {
-                                val settled = dismissState.currentValue == SwipeToDismissBoxValue.Settled &&
-                                    dismissState.targetValue == SwipeToDismissBoxValue.Settled
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(
-                                            if (settled) Color.Transparent
-                                            else if (isLocalPlaylist) MaterialTheme.colorScheme.errorContainer
-                                            else MaterialTheme.colorScheme.primaryContainer
-                                        ),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    if (!settled) {
-                                    Icon(
-                                        imageVector = if (isLocalPlaylist) Icons.Rounded.Delete else Icons.AutoMirrored.Rounded.QueueMusic,
-                                        contentDescription = null,
-                                        tint = if (isLocalPlaylist) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(start = 24.dp)
-                                    )
+                        ReorderableItem(reorderableState, key = itemKey) { isDragging ->
+                            PlaylistDetailTrackRow(
+                                track = track,
+                                itemKey = itemKey,
+                                isCurrent = currentId != null && currentId == trackKey,
+                                isDragging = isDragging,
+                                trackNumber = index + 1,
+                                isFirst = index == 0,
+                                isLast = index == visibleTracks.lastIndex,
+                                isPlaying = playerState?.isPlaying == true,
+                                isLocalPlaylist = state.isLocalPlaylist,
+                                canReorder = canReorder,
+                                isDownloaded = remember(trackKey, state.isBatchDownloading) { viewModel.isTrackDownloaded(trackKey) },
+                                onSwipeAction = {
+                                    if (state.isLocalPlaylist && localId != null) {
+                                        pendingDeleteTrack = track
+                                    } else {
+                                        playerController?.addToQueue(track)
+                                        Toast.makeText(context, context.getString(R.string.pld_added), Toast.LENGTH_SHORT).show()
                                     }
+                                },
+                                onClick = { startPlayback(visibleTracks, index, shuffle = false) },
+                                onLongClick = { longPressedTrack = track },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
+                }
+                if (state.isLocalPlaylist && localId != null && query.isBlank() && state.tracks.isNotEmpty() && !state.isLoading && isOnline && !dataSaverActive) {
+                    item(key = "suggestions_header") {
+                        LaunchedEffect(Unit) { viewModel.loadSuggestions(cookie, visitorData, dataSyncId) }
+                        PlaylistSuggestionsHeader(
+                            isLoading = state.isLoadingSuggestions,
+                            onRefresh = { viewModel.loadSuggestions(cookie, visitorData, dataSyncId, force = true) }
+                        )
+                    }
+                    items(suggestions, key = { "suggestion_${it.videoId ?: it.id}" }) { suggestion ->
+                        PlaylistSuggestionRow(
+                            track = suggestion,
+                            onClick = { startPlayback(listOf(suggestion), 0) },
+                            onAdd = {
+                                viewModel.addSuggestion(localId, suggestion) {
+                                    Toast.makeText(context, context.getString(R.string.pld_suggestion_added), Toast.LENGTH_SHORT).show()
                                 }
                             },
                             modifier = Modifier.animateItem()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .graphicsLayer {
-                                        val s = if (isDragging) 0.97f else 1f
-                                        scaleX = s
-                                        scaleY = s
-                                        shadowElevation = if (isDragging) 16f else 0f
-                                        shape = RoundedCornerShape(20.dp)
-                                        clip = true
-                                    }
-                                    .background(
-                                        if (isDragging) MaterialTheme.colorScheme.surfaceContainerHighest
-                                        else if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                        else Color.Transparent
-                                    )
-                                    .combinedClickable(
-                                        onClick = { startPlayback(visibleTracks, index, shuffle = false) },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            longPressedTrack = track
-                                        }
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (track.artworkUrl != null) {
-                                        AsyncImage(
-                                            model = rememberListImageModel(track.artworkUrl),
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Icon(
-                                            Icons.Rounded.MusicNote,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        if (isCurrent) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.GraphicEq,
-                                                contentDescription = stringResource(R.string.pld_now_playing),
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        Text(
-                                            track.title,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        track.durationText?.let { dur ->
-                                            Text(
-                                                dur,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        if (track.explicit) {
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = MaterialTheme.colorScheme.outlineVariant
-                                            ) {
-                                                Text(
-                                                    "E",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            track.artist,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (track.isVideoItem) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Videocam,
-                                                contentDescription = "Video",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                        val trackDownloaded = remember(trackKey, isBatchDownloading) {
-                                            downloadEngine.isDownloaded(trackKey)
-                                        }
-                                        if (trackDownloaded) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DownloadDone,
-                                                contentDescription = stringResource(R.string.pld_downloaded),
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                if (canReorder) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .draggableHandle(
-                                                onDragStarted = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                }
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DragHandle,
-                                            contentDescription = stringResource(R.string.pld_drag_reorder),
-                                            tint = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
-                                }
-                            }
-                        }
+                        )
                     }
                 }
             }
         }
 
-        Surface(
-            color = barColor,
-            tonalElevation = if (showBar) 3.dp else 0.dp,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-        ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (showBar) Color.Transparent else MaterialTheme.colorScheme.scrim.copy(alpha = 0.35f)
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.common_back),
-                                tint = if (showBar) MaterialTheme.colorScheme.onSurface else Color.White
-                            )
+        }
+
+        if (showSortMenu) {
+            TsukiSelectSheet(
+                title = stringResource(R.string.common_sort),
+                options = PlaylistSort.entries.map { mode ->
+                    TsukiSelectOption(stringResource(if (mode == PlaylistSort.RECENT && state.isLocalPlaylist) R.string.pld_sort_manual else mode.labelRes), sortMode == mode) {
+                        sortMode = mode
+                        viewModel.saveSort(playlist.id, mode)
+                    }
+                },
+                onDismiss = { showSortMenu = false }
+            )
+        }
+
+        if (showDockMenu) {
+            PlaylistDockMenuSheet(
+                displayTitle = state.displayTitle.ifBlank { playlist.title },
+                hasCustomCover = state.coverFile != null,
+                isLocalPlaylist = state.isLocalPlaylist,
+                showOpenInYtm = !state.isLocalPlaylist && playlist.id != "LM" && !playlist.id.startsWith("mood:"),
+                onDismiss = { showDockMenu = false },
+                onStartRadio = {
+                    showDockMenu = false
+                    state.tracks.firstOrNull()?.let { first ->
+                        if (!isOnline) {
+                            Toast.makeText(context, context.getString(R.string.common_no_connection), Toast.LENGTH_SHORT).show()
+                        } else {
+                            playerController?.playWithRadio(first, false)
+                            onExpandPlayer()
+                            Toast.makeText(context, context.getString(R.string.pld_starting_radio), Toast.LENGTH_SHORT).show()
                         }
                     }
-                    AnimatedVisibility(
-                        visible = showBar,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                    AsyncImage(
-                        model = coverModel,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            displayTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            if (tracks.isEmpty()) stringResource(R.string.pld_playlist_word) else pluralStringResource(R.plurals.songs_count, tracks.size, tracks.size),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                },
+                onAddAllToQueue = {
+                    showDockMenu = false
+                    state.tracks.forEach { playerController?.addToQueue(it) }
+                    Toast.makeText(context, context.getString(R.string.pld_added_count, context.resources.getQuantityString(R.plurals.songs_count, state.tracks.size, state.tracks.size)), Toast.LENGTH_SHORT).show()
+                },
+                onShare = { showDockMenu = false; sharePlaylist() },
+                onExportM3u = { showDockMenu = false; exportM3uLauncher.launch("${state.displayTitle}.m3u") },
+                onExportCsv = { showDockMenu = false; exportCsvLauncher.launch("${state.displayTitle}.csv") },
+                onChangeCover = { showDockMenu = false; pickCover.launch("image/*") },
+                onReframeCover = {
+                    showDockMenu = false
+                    viewModel.reframeCustomCover(playlist.id) {
+                        Toast.makeText(context, context.getString(R.string.pld_cover_save_failed), Toast.LENGTH_SHORT).show()
                     }
-                    FilledTonalIconButton(
-                        onClick = { startPlayback(tracks, 0, shuffle = false) },
-                        enabled = tracks.isNotEmpty(),
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = stringResource(R.string.common_play))
+                },
+                onRemoveCover = {
+                    showDockMenu = false
+                    viewModel.removeCustomCover { Toast.makeText(context, context.getString(R.string.pld_cover_reset), Toast.LENGTH_SHORT).show() }
+                },
+                onOpenInYtm = { showDockMenu = false; openInYtm() },
+                onRename = { showDockMenu = false; renameText = state.displayTitle; showRename = true },
+                onDelete = { showDockMenu = false; showDeleteConfirm = true }
+            )
+        }
+
+        state.cropSource?.let { source ->
+            PlaylistCoverCropDialog(
+                source = source,
+                onConfirm = { crop ->
+                    viewModel.saveCustomCover(playlist.id, crop) { ok ->
+                        Toast.makeText(context, context.getString(if (ok) R.string.pld_cover_updated else R.string.pld_cover_save_failed), Toast.LENGTH_SHORT).show()
                     }
-                        }
-                    }
-                }
-            }
+                },
+                onDismiss = viewModel::cancelCrop
+            )
+        }
 
         if (showCoverPreview) {
-            Dialog(
-                onDismissRequest = { showCoverPreview = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.85f))
-                        .m3ExpressiveClickable(onClick = { showCoverPreview = false }),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AsyncImage(
-                        model = coverModel,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp)
-                            .clip(RoundedCornerShape(28.dp))
-                    )
-                    FilledTonalIconButton(
-                        onClick = { showCoverPreview = false },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(16.dp)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_close))
-                    }
-                }
-            }
+            PlaylistCoverPreviewDialog(coverModel = coverModel, mosaicUrls = mosaicUrls, onDismiss = { showCoverPreview = false })
         }
 
-        val sheetTrack = longPressedTrack
-        if (sheetTrack != null) {
+        longPressedTrack?.let { sheetTrack ->
             val sheetKey = sheetTrack.videoId ?: sheetTrack.id
-            val sheetDownloaded = downloadEngine.isDownloaded(sheetKey)
-            ModalBottomSheet(
-                onDismissRequest = { longPressedTrack = null },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 32.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (sheetTrack.artworkUrl != null) {
-                                AsyncImage(
-                                    model = rememberListImageModel(sheetTrack.artworkUrl),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                sheetTrack.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                sheetTrack.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = { longPressedTrack = null }) {
-                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_close))
-                        }
+            PlaylistTrackActionsSheet(
+                track = sheetTrack,
+                isDownloaded = viewModel.isTrackDownloaded(sheetKey),
+                onDismiss = { longPressedTrack = null },
+                onStartRadio = {
+                    longPressedTrack = null
+                    if (!isOnline) {
+                        Toast.makeText(context, context.getString(R.string.common_no_connection), Toast.LENGTH_SHORT).show()
+                    } else {
+                        playerController?.playWithRadio(sheetTrack, false)
+                        onExpandPlayer()
+                        Toast.makeText(context, context.getString(R.string.pld_starting_radio_artist, sheetTrack.artist), Toast.LENGTH_SHORT).show()
                     }
-                    PlaylistSheetRow(
-                        icon = Icons.Rounded.Radio,
-                        label = stringResource(R.string.pld_start_radio),
-                        onClick = {
-                            longPressedTrack = null
-                            if (!isOnline) {
-                                android.widget.Toast.makeText(context, context.getString(R.string.common_no_connection), android.widget.Toast.LENGTH_SHORT).show()
-                            } else {
-                                playerController?.playWithRadio(sheetTrack, false)
-                                onExpandPlayer()
-                                android.widget.Toast.makeText(context, context.getString(R.string.pld_starting_radio_artist, sheetTrack.artist), android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    )
-                    PlaylistSheetRow(
-                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                        label = stringResource(R.string.pld_play_next),
-                        onClick = {
-                            longPressedTrack = null
-                            playerController?.playNext(sheetTrack)
-                            android.widget.Toast.makeText(context, context.getString(R.string.pld_will_play_next), android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                    PlaylistSheetRow(
-                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        label = stringResource(R.string.pld_add_queue),
-                        onClick = {
-                            longPressedTrack = null
-                            playerController?.addToQueue(sheetTrack)
-                            android.widget.Toast.makeText(context, context.getString(R.string.pld_added), android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                    PlaylistSheetRow(
-                        icon = Icons.Rounded.Favorite,
-                        label = stringResource(R.string.pld_liked),
-                        onClick = {
-                            longPressedTrack = null
-                            scope.launch {
-                                val added = favoritesManager.toggleFavorite(sheetTrack)
-                                android.widget.Toast.makeText(
-                                    context,
-                                    if (added) context.getString(R.string.pld_added_like) else context.getString(R.string.pld_removed_like),
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    )
-                    PlaylistSheetRow(
-                        icon = if (sheetDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                        label = if (sheetDownloaded) stringResource(R.string.pld_remove_download) else stringResource(R.string.common_download),
-                        onClick = {
-                            longPressedTrack = null
-                            if (sheetDownloaded) {
-                                downloadEngine.deleteDownloadedTrack(sheetKey)
-                                android.widget.Toast.makeText(context, context.getString(R.string.pld_track_removed_dl), android.widget.Toast.LENGTH_SHORT).show()
-                            } else {
-                                scope.launch { downloadEngine.downloadTrack(sheetTrack) }
-                                android.widget.Toast.makeText(context, context.getString(R.string.pld_downloading_track), android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    )
+                },
+                onPlayNext = {
+                    longPressedTrack = null
+                    playerController?.playNext(sheetTrack)
+                    Toast.makeText(context, context.getString(R.string.pld_will_play_next), Toast.LENGTH_SHORT).show()
+                },
+                onAddToQueue = {
+                    longPressedTrack = null
+                    playerController?.addToQueue(sheetTrack)
+                    Toast.makeText(context, context.getString(R.string.pld_added), Toast.LENGTH_SHORT).show()
+                },
+                onToggleFavorite = {
+                    longPressedTrack = null
+                    viewModel.toggleFavorite(sheetTrack) { added ->
+                        Toast.makeText(context, context.getString(if (added) R.string.pld_added_like else R.string.pld_removed_like), Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onToggleDownload = {
+                    longPressedTrack = null
+                    val started = viewModel.toggleTrackDownload(sheetTrack)
+                    Toast.makeText(context, context.getString(if (started) R.string.pld_downloading_track else R.string.pld_track_removed_dl), Toast.LENGTH_SHORT).show()
                 }
-            }
+            )
         }
 
-        val trackToDelete = pendingDeleteTrack
-        if (trackToDelete != null) {
-            com.example.tsuki.ui.components.TsukiConfirmSheet(
+        pendingDeleteTrack?.let { trackToDelete ->
+            TsukiConfirmSheet(
                 title = stringResource(R.string.pld_remove_title),
                 message = stringResource(R.string.pld_remove_confirm, trackToDelete.title),
                 confirmLabel = stringResource(R.string.common_delete),
@@ -1312,16 +618,9 @@ fun PlaylistDetailScreen(
                 onDismiss = { pendingDeleteTrack = null },
                 onConfirm = {
                     pendingDeleteTrack = null
-                    val lid = localId
-                    if (lid != null) {
-                        scope.launch {
-                            val key = trackToDelete.videoId ?: trackToDelete.id
-                            val pos = tracks.indexOfFirst { (it.videoId ?: it.id) == key }
-                            if (pos >= 0) {
-                                localManager.removeTrack(lid, pos)
-                                tracks = tracks.toMutableList().apply { removeAt(pos) }
-                                android.widget.Toast.makeText(context, context.getString(R.string.pld_track_removed), android.widget.Toast.LENGTH_SHORT).show()
-                            }
+                    localId?.let { lid ->
+                        viewModel.removeTrack(lid, trackToDelete) {
+                            Toast.makeText(context, context.getString(R.string.pld_track_removed), Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -1329,7 +628,7 @@ fun PlaylistDetailScreen(
         }
 
         if (showRename) {
-            com.example.tsuki.ui.components.TsukiInputSheet(
+            TsukiInputSheet(
                 title = stringResource(R.string.pld_rename_title),
                 value = renameText,
                 onValueChange = { renameText = it },
@@ -1339,74 +638,30 @@ fun PlaylistDetailScreen(
                 confirmEnabled = renameText.isNotBlank(),
                 onDismiss = { showRename = false },
                 onConfirm = {
-                    val lid = localId
-                    val name = renameText.trim()
-                    if (lid != null && name.isNotBlank()) {
-                        scope.launch {
-                            localManager.renamePlaylist(lid, name)
-                            displayTitle = name
-                        }
-                    }
+                    localId?.let { viewModel.renamePlaylist(it, renameText) }
                     showRename = false
                 }
             )
         }
 
         if (showDeleteConfirm) {
-            com.example.tsuki.ui.components.TsukiConfirmSheet(
+            TsukiConfirmSheet(
                 title = stringResource(R.string.lib_delete_playlist),
-                message = stringResource(R.string.pld_delete_confirm, displayTitle),
+                message = stringResource(R.string.pld_delete_confirm, state.displayTitle),
                 confirmLabel = stringResource(R.string.common_delete),
                 cancelLabel = stringResource(R.string.common_cancel),
                 destructive = true,
                 onDismiss = { showDeleteConfirm = false },
                 onConfirm = {
-                    val lid = localId
                     showDeleteConfirm = false
-                    if (lid != null) {
-                        scope.launch {
-                            localManager.deletePlaylist(lid)
-                            android.widget.Toast.makeText(context, context.getString(R.string.pld_deleted), android.widget.Toast.LENGTH_SHORT).show()
+                    localId?.let { lid ->
+                        viewModel.deletePlaylist(lid) {
+                            Toast.makeText(context, context.getString(R.string.pld_deleted), Toast.LENGTH_SHORT).show()
                             onBack()
                         }
                     }
                 }
             )
         }
-    }
-}
-
-@Composable
-private fun PlaylistSheetRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.secondaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyLarge
-        )
     }
 }

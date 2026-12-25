@@ -1,6 +1,7 @@
 package com.example.tsuki.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -29,19 +30,24 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -56,6 +62,7 @@ import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.ui.theme.PlayerColors
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -69,16 +76,29 @@ fun MinimizedMiniPlayerOrb(
     liveColors: PlayerColors,
     onRestore: () -> Unit,
     onPlayPause: () -> Unit,
-    onExpand: () -> Unit,
     size: Dp = 44.dp,
     elevated: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hideForDockFlight: Boolean = false,
+    onBoundsChanged: (Rect) -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val latestOnRestore by rememberUpdatedState(onRestore)
     val latestOnPlayPause by rememberUpdatedState(onPlayPause)
-    val latestOnExpand by rememberUpdatedState(onExpand)
+    val latestOnBoundsChanged by rememberUpdatedState(onBoundsChanged)
+    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val dragOffsetY = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val dockModifier = modifier
+        .graphicsLayer {
+            translationY = dragOffsetY.value
+            alpha = if (hideForDockFlight) 0f else 1f
+        }
+        .onGloballyPositioned { coords ->
+            coordsHolder[0] = coords
+            latestOnBoundsChanged(coords.unclippedBoundsInRoot())
+        }
     val restoreDesc = stringResource(R.string.mini_player_restore)
 
     val rawAccent = liveColors.accent
@@ -148,19 +168,35 @@ fun MinimizedMiniPlayerOrb(
                 }
                 .pointerInput(Unit) {
                     var totalDragY = 0f
+                    var restored = false
+                    val release = {
+                        scope.launch { dragOffsetY.animateTo(0f, M3MotionTokens.MiniPlayerSwipeSpring) }
+                        Unit
+                    }
                     detectVerticalDragGestures(
-                        onDragStart = { totalDragY = 0f },
-                        onVerticalDrag = { _, dragAmount ->
-                            totalDragY += dragAmount
-                        },
-                        onDragEnd = {
-                            if (totalDragY < -32.dp.toPx()) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnExpand()
-                            }
+                        onDragStart = {
                             totalDragY = 0f
+                            restored = false
                         },
-                        onDragCancel = { totalDragY = 0f }
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDragY += dragAmount
+                            if (!restored) {
+                                val offset = totalDragY.coerceIn(-42.dp.toPx(), 0f)
+                                scope.launch { dragOffsetY.snapTo(offset) }
+                                if (totalDragY < -24.dp.toPx()) {
+                                    restored = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    coordsHolder[0]?.takeIf { it.isAttached }?.let {
+                                        latestOnBoundsChanged(it.unclippedBoundsInRoot())
+                                    }
+                                    latestOnRestore()
+                                    release()
+                                }
+                            }
+                        },
+                        onDragEnd = { release() },
+                        onDragCancel = { release() }
                     )
                 }
                 .pointerInput(Unit) {
@@ -277,14 +313,14 @@ fun MinimizedMiniPlayerOrb(
             tonalElevation = 4.dp,
             shadowElevation = 8.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-            modifier = modifier.size(size)
+            modifier = dockModifier.size(size)
         ) {
             Box(modifier = Modifier.fillMaxSize().padding(2.dp)) {
                 coreContent()
             }
         }
     } else {
-        Box(modifier = modifier.size(size)) {
+        Box(modifier = dockModifier.size(size)) {
             coreContent()
         }
     }

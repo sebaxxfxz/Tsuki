@@ -6,7 +6,9 @@ import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.domain.model.MediaType
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.Locale
 
 object ForeignSqliteBackupParser {
 
@@ -27,9 +29,13 @@ object ForeignSqliteBackupParser {
             }
             if ("id" in songCols) {
                 val source = when {
-                    lowerEntries.any { it.endsWith("settings.xml") } -> BackupSourceFormat.ARCHIVETUNE
+                    lowerEntries.any { it.endsWith("settings.xml") } ||
+                        "library_top_mix" in lowerTables ||
+                        "local_music_alias" in lowerTables ||
+                        "lyrics_sync_offset" in lowerTables -> BackupSourceFormat.ARCHIVETUNE
                     lowerEntries.any { it.endsWith("backup.json") } || "history_snapshot" in lowerTables -> BackupSourceFormat.METROLIST
-                    "beat_info" in lowerTables || "song_play_stats" in lowerTables -> BackupSourceFormat.ECHO_MUSIC
+                    "beat_info" in lowerTables || "song_play_stats" in lowerTables ||
+                        lowerEntries.any { it.endsWith("settings.preferences_pb") } -> BackupSourceFormat.ECHO_MUSIC
                     else -> BackupSourceFormat.ARCHIVETUNE
                 }
                 return parseInnerTuneFamily(reader, tables, source)
@@ -95,8 +101,8 @@ object ForeignSqliteBackupParser {
                             artist = track.artist,
                             artworkUrl = track.artworkUrl,
                             isVideoItem = isVideo,
-                            playCount = 1,
-                            lastPlayedTimestamp = System.currentTimeMillis(),
+                            playCount = 0,
+                            lastPlayedTimestamp = 0L,
                             watchDurationMs = totalPlay * 1000L
                         )
                     )
@@ -143,6 +149,9 @@ object ForeignSqliteBackupParser {
             }
         }
 
+        val historyById = LinkedHashMap<String, WatchHistoryEntry>()
+        watchHistory.forEach { historyById[it.videoId] = it }
+
         if ("playback_event" in tables) {
             val peCols = reader.columnNames("playback_event")
             if ("videoId" in peCols && "timestamp" in peCols) {
@@ -162,6 +171,20 @@ object ForeignSqliteBackupParser {
                             playTimeMs = listenedMs
                         )
                     )
+                    val prev = historyById[vid]
+                    historyById[vid] = prev?.copy(
+                        playCount = prev.playCount + 1,
+                        lastPlayedTimestamp = maxOf(prev.lastPlayedTimestamp, ts)
+                    ) ?: WatchHistoryEntry(
+                        videoId = vid,
+                        title = t?.title ?: vid,
+                        artist = t?.artist ?: "Desconocido",
+                        artworkUrl = t?.artworkUrl,
+                        isVideoItem = t?.isVideoItem ?: false,
+                        playCount = 1,
+                        lastPlayedTimestamp = ts,
+                        watchDurationMs = listenedMs
+                    )
                 }
             }
         }
@@ -170,7 +193,7 @@ object ForeignSqliteBackupParser {
         if ("search_history" in tables) {
             val shCols = reader.columnNames("search_history")
             if ("query" in shCols) {
-                for (row in reader.queryRows("SELECT query FROM search_history")) {
+                for (row in reader.queryRows("SELECT query FROM search_history ORDER BY rowid DESC")) {
                     row.str("query")?.takeIf { it.isNotBlank() }?.let { searchHistory.add(it) }
                 }
             }
@@ -189,7 +212,7 @@ object ForeignSqliteBackupParser {
                             videoId = vid,
                             title = t?.title ?: vid,
                             artist = t?.artist ?: "Desconocido",
-                            lyricsRaw = raw,
+                            lyricsRaw = simpLinesToLrc(raw),
                             source = "SimpMusic"
                         )
                     )
@@ -197,13 +220,28 @@ object ForeignSqliteBackupParser {
             }
         }
 
+        val subscriptions = if ("artist" in tables) {
+            reader.rows("artist", "channelId", "name", "thumbnails", "followed").mapNotNull { row ->
+                val channelId = row.str("channelId")?.takeIf { it.isNotBlank() && row.long("followed") == 1L }
+                    ?: return@mapNotNull null
+                BackupSubscription(
+                    channelId = channelId,
+                    channelName = row.str("name").orEmpty().ifBlank { channelId },
+                    channelThumbnail = row.str("thumbnails")?.takeIf { it.isNotBlank() }
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         return BackupBundle(
             sourceFormat = BackupSourceFormat.SIMPMUSIC,
             playlists = playlists,
             favorites = favorites,
-            watchHistory = watchHistory,
+            watchHistory = finishHistory(historyById.values),
             playEvents = playEvents,
             lyrics = lyrics,
+            subscriptions = subscriptions,
             searchHistory = searchHistory.distinct()
         )
     }
@@ -295,8 +333,8 @@ object ForeignSqliteBackupParser {
                         artist = artists,
                         artworkUrl = thumb,
                         isVideoItem = isVideo,
-                        playCount = 1,
-                        lastPlayedTimestamp = System.currentTimeMillis(),
+                        playCount = 0,
+                        lastPlayedTimestamp = 0L,
                         watchDurationMs = totalPlayMs
                     )
                 )
@@ -381,12 +419,12 @@ object ForeignSqliteBackupParser {
         if ("song_play_stats" in tables) {
             val spsCols = reader.columnNames("song_play_stats")
             if ("videoId" in spsCols && "title" in spsCols) {
-                for (row in reader.queryRows("SELECT videoId, title, artist, artworkUrl, totalPlayTimeMs, playCount, lastPlayedAtMillis FROM song_play_stats")) {
+                for (row in reader.rows("song_play_stats", "videoId", "title", "artist", "artworkUrl", "totalPlayTimeMs", "playCount", "lastPlayedAtMillis")) {
                     val vid = row.str("videoId")?.takeIf { it.isNotBlank() } ?: continue
                     val prev = historyAgg[vid]
                     val pc = (row.long("playCount") ?: 1L).toInt().coerceAtLeast(1)
                     val totalMs = (row.long("totalPlayTimeMs") ?: 0L).coerceAtLeast(0L)
-                    val lastTs = (row.long("lastPlayedAtMillis") ?: System.currentTimeMillis())
+                    val lastTs = (row.long("lastPlayedAtMillis") ?: 0L)
                     historyAgg[vid] = WatchHistoryEntry(
                         videoId = vid,
                         title = row.str("title").orEmpty().ifBlank { prev?.title ?: vid },
@@ -476,7 +514,7 @@ object ForeignSqliteBackupParser {
         if ("search_history" in tables) {
             val shCols = reader.columnNames("search_history")
             if ("query" in shCols) {
-                for (row in reader.queryRows("SELECT query FROM search_history")) {
+                for (row in reader.queryRows("SELECT query FROM search_history ORDER BY rowid DESC")) {
                     row.str("query")?.takeIf { it.isNotBlank() }?.let { searchHistory.add(it) }
                 }
             }
@@ -486,7 +524,7 @@ object ForeignSqliteBackupParser {
             sourceFormat = source,
             playlists = playlists,
             favorites = favorites,
-            watchHistory = historyAgg.values.toList(),
+            watchHistory = finishHistory(historyAgg.values),
             playEvents = playEvents,
             recognitions = recognitions,
             lyrics = lyrics,
@@ -523,13 +561,13 @@ object ForeignSqliteBackupParser {
         }
         val playlists = ArrayList<BackupPlaylist>()
         val psm = LinkedHashMap<Long, MutableList<Pair<Int, String>>>()
-        for (row in reader.queryRows("SELECT playlistId, songId, position FROM SongPlaylistMap ORDER BY position ASC")) {
+        for (row in reader.rows("SongPlaylistMap", "playlistId", "songId", "position")) {
             val plId = row.long("playlistId") ?: continue
             val sid = row.str("songId") ?: continue
             val pos = (row.long("position") ?: 0L).toInt()
             psm.getOrPut(plId) { ArrayList() }.add(pos to sid)
         }
-        for (row in reader.queryRows("SELECT id, name FROM Playlist")) {
+        for (row in reader.rows("Playlist", "id", "name")) {
             val plId = row.long("id") ?: continue
             val name = row.str("name")?.takeIf { it.isNotBlank() } ?: continue
             val tracks = psm[plId]?.sortedBy { it.first }?.mapNotNull { tracksById[it.second] }.orEmpty()
@@ -558,6 +596,37 @@ object ForeignSqliteBackupParser {
             val el = json.parseToJsonElement(raw) as? JsonArray ?: return emptyList()
             el.mapNotNull { (it as? JsonPrimitive)?.content?.takeIf { s -> s.isNotBlank() } }
         }.getOrDefault(emptyList())
+    }
+
+    private fun BackupTableReader.rows(table: String, vararg wanted: String): List<Map<String, Any?>> {
+        val available = columnNames(table)
+        val present = wanted.filter { it in available }
+        return if (present.isEmpty()) emptyList() else queryRows("SELECT ${present.joinToString(", ")} FROM $table")
+    }
+
+    private fun finishHistory(entries: Collection<WatchHistoryEntry>): List<WatchHistoryEntry> {
+        val now = System.currentTimeMillis()
+        return entries.map {
+            it.copy(
+                playCount = it.playCount.coerceAtLeast(1),
+                lastPlayedTimestamp = if (it.lastPlayedTimestamp > 0L) it.lastPlayedTimestamp else now
+            )
+        }
+    }
+
+    private fun simpLinesToLrc(raw: String): String {
+        val lines = runCatching { json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return raw
+        val lrc = lines.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val start = (obj["startTimeMs"] as? JsonPrimitive)?.content?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val words = (obj["words"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            start to words
+        }
+        if (lrc.isEmpty()) return raw
+        if (lrc.all { it.first == 0L }) return lrc.joinToString("\n") { it.second }
+        return lrc.joinToString("\n") { (start, words) ->
+            String.format(Locale.US, "[%02d:%02d.%02d]%s", start / 60_000L, start / 1000L % 60L, start % 1000L / 10L, words)
+        }
     }
 
     private fun Map<String, Any?>.str(key: String): String? = this[key]?.toString()

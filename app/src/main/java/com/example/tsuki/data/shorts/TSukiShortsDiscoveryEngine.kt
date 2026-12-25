@@ -10,9 +10,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 
-class TSukiShortsDiscoveryEngine private constructor(private val context: Context) {
+class TSukiShortsDiscoveryEngine(private val context: Context) {
 
     private val rssClient = ChannelRssClient()
+    private val whitespace = Regex("\\s+")
     private val extractor = YouTubeExtractor()
 
     suspend fun getDiscoveryShorts(
@@ -78,7 +79,7 @@ class TSukiShortsDiscoveryEngine private constructor(private val context: Contex
         if (videos.size <= 1) return videos
         val result = mutableListOf<MediaTrack>()
         val tokens = videos.map { v ->
-            v to v.title.lowercase().split(Regex("\\s+")).map { it.trim { c -> !c.isLetterOrDigit() } }.filter { it.length > 2 }.toSet()
+            v to v.title.lowercase().split(whitespace).map { it.trim { c -> !c.isLetterOrDigit() } }.filter { it.length > 2 }.toSet()
         }
         val consumed = mutableSetOf<Int>()
         for (i in tokens.indices) {
@@ -104,12 +105,4 @@ class TSukiShortsDiscoveryEngine private constructor(private val context: Contex
         return result
     }
 
-    companion object {
-        @Volatile
-        private var instance: TSukiShortsDiscoveryEngine? = null
-        fun getInstance(context: Context): TSukiShortsDiscoveryEngine =
-            instance ?: synchronized(this) {
-                instance ?: TSukiShortsDiscoveryEngine(context.applicationContext).also { instance = it }
-            }
-    }
 }

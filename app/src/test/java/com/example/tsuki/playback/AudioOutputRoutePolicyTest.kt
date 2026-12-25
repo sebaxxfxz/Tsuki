@@ -121,4 +121,20 @@ class AudioOutputRoutePolicyTest {
             )
         )
     }
+
+    @Test
+    fun `deduplicateAndSortAudioOutputs drops SCO entry when same headset has a media entry`() {
+        fun bluetooth(type: Int) = AudioOutputCandidate(
+            deviceType = type,
+            kind = AudioOutputKind.BLUETOOTH,
+            name = "Buds",
+            typeLabel = "Bluetooth",
+            rawProductName = "Buds",
+            address = "",
+            priority = 6
+        )
+
+        assertEquals(listOf(8), deduplicateAndSortAudioOutputs(listOf(bluetooth(7), bluetooth(8))).map { it.deviceType })
+        assertEquals(listOf(7), deduplicateAndSortAudioOutputs(listOf(bluetooth(7))).map { it.deviceType })
+    }
 }

@@ -20,7 +20,8 @@ private data class PersistedCanvasEntry(
     val albumName: String? = null,
     val animated: String? = null,
     val animatedVertical: String? = null,
-    val expiresAtMs: Long
+    val expiresAtMs: Long,
+    val schemaVersion: Int = 1
 )
 
 class FileCanvasMetadataCache(
@@ -33,6 +34,10 @@ class FileCanvasMetadataCache(
     private val entries = LinkedHashMap<String, PersistedCanvasEntry>(maxEntries.coerceAtLeast(16), 0.75f, true)
     private var loaded = false
 
+    private companion object {
+        const val SCHEMA_VERSION = 2
+    }
+
     private fun ensureLoadedLocked() {
         if (loaded) return
         loaded = true
@@ -41,7 +46,7 @@ class FileCanvasMetadataCache(
         val parsed = runCatching {
             json.decodeFromString<List<PersistedCanvasEntry>>(file.readText())
         }.getOrNull() ?: return
-        parsed.forEach { entry ->
+        parsed.filter { it.schemaVersion >= SCHEMA_VERSION }.forEach { entry ->
             entries[entry.key] = entry
         }
         trimToMaxLocked()
@@ -98,7 +103,8 @@ class FileCanvasMetadataCache(
             albumName = artwork.albumName,
             animated = artwork.animated,
             animatedVertical = artwork.animatedVertical,
-            expiresAtMs = expiresAtMs
+            expiresAtMs = expiresAtMs,
+            schemaVersion = SCHEMA_VERSION
         )
         trimToMaxLocked()
         persistLocked()

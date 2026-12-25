@@ -130,7 +130,7 @@ class TsukiRecognitionDialogActivity : ComponentActivity() {
 private fun RecognitionDialogContent(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val historyManager = remember { RecognitionHistoryManager.getInstance(context) }
+    val historyManager = remember { com.example.tsuki.di.koinGet<RecognitionHistoryManager>() }
 
     var phase by remember { mutableStateOf(DialogRecognitionPhase.LISTENING) }
     var matchOutcome by remember { mutableStateOf<RecognitionOutcome?>(null) }

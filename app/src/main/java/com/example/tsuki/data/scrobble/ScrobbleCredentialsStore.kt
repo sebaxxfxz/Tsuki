@@ -14,20 +14,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 
-class ScrobbleCredentialsStore private constructor(private val context: Context) {
+class ScrobbleCredentialsStore(private val context: Context) {
 
     companion object {
         private const val CREDENTIALS_FILE_NAME = "tsuki_scrobble_secure.json"
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         private val mutex = Mutex()
-
-        @Volatile
-        private var instance: ScrobbleCredentialsStore? = null
-
-        fun getInstance(context: Context): ScrobbleCredentialsStore =
-            instance ?: synchronized(this) {
-                instance ?: ScrobbleCredentialsStore(context.applicationContext).also { instance = it }
-            }
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())

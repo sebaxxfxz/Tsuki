@@ -12,6 +12,7 @@ import androidx.annotation.RequiresApi
 import androidx.collection.LruCache
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -59,6 +60,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
 
+private const val BACKDROP_STIFFNESS = 60f
 private val legacyBlurCache = LruCache<String, ImageBitmap>(16)
 
 private const val MESH_SHADER_AGSL = """
@@ -127,6 +129,7 @@ fun PlayerBackgroundV9(
         dominantColor
     ),
     artworkUrl: String? = null,
+    artworkFadeMs: Int = 500,
     style: PlayerBackgroundStyle = PlayerBackgroundStyle.MESH,
     isPlaying: Boolean = true,
     intensity: PlayerBackdropIntensity = PlayerBackdropIntensity.NORMAL,
@@ -180,13 +183,13 @@ fun PlayerBackgroundV9(
     val tuned = remember(backdropPalette, dark, intensity) {
         PlayerPaletteSelector.tuneForBackdrop(backdropPalette, dark, intensity)
     }
-    val c0 by animateColorAsState(tuned.primary, tween(750), label = "backdropC0")
-    val c1 by animateColorAsState(tuned.secondary, tween(750), label = "backdropC1")
-    val c2 by animateColorAsState(tuned.tertiary, tween(750), label = "backdropC2")
-    val c3 by animateColorAsState(tuned.quaternary, tween(750), label = "backdropC3")
+    val c0 by animateColorAsState(tuned.primary, spring(stiffness = BACKDROP_STIFFNESS), label = "backdropC0")
+    val c1 by animateColorAsState(tuned.secondary, spring(stiffness = BACKDROP_STIFFNESS), label = "backdropC1")
+    val c2 by animateColorAsState(tuned.tertiary, spring(stiffness = BACKDROP_STIFFNESS), label = "backdropC2")
+    val c3 by animateColorAsState(tuned.quaternary, spring(stiffness = BACKDROP_STIFFNESS), label = "backdropC3")
     val baseTone by animateColorAsState(
         targetValue = if (dark) lerp(tuned.quaternary, Color(0xFF0A0A0E), 0.55f) else lerp(tuned.quaternary, surface, 0.55f),
-        animationSpec = tween(750),
+        animationSpec = spring(stiffness = BACKDROP_STIFFNESS),
         label = "backdropBase"
     )
 
@@ -238,6 +241,7 @@ fun PlayerBackgroundV9(
         PlayerBackgroundStyle.BLUR -> {
             BlurredArtworkBackdrop(
                 artworkUrl = artworkUrl,
+                artworkFadeMs = artworkFadeMs,
                 c0 = c0,
                 c1 = c1,
                 c2 = c2,
@@ -287,6 +291,7 @@ private fun AgslMeshBackdrop(
 @Composable
 private fun BlurredArtworkBackdrop(
     artworkUrl: String?,
+    artworkFadeMs: Int,
     c0: Color,
     c1: Color,
     c2: Color,
@@ -316,7 +321,7 @@ private fun BlurredArtworkBackdrop(
                     com.example.tsuki.ui.components.optimizeListThumbnail(artworkUrl) ?: artworkUrl
                 }
             }
-            var blurredBitmap by remember(bgUrl) { mutableStateOf(legacyBlurCache.get(bgUrl)) }
+            var blurredBitmap by remember { mutableStateOf(legacyBlurCache.get(bgUrl)) }
             LaunchedEffect(bgUrl) {
                 val cached = legacyBlurCache.get(bgUrl)
                 if (cached != null) {
@@ -350,7 +355,7 @@ private fun BlurredArtworkBackdrop(
 
             Crossfade(
                 targetState = blurredBitmap,
-                animationSpec = tween(500),
+                animationSpec = tween(artworkFadeMs),
                 label = "artworkBlurCrossfade"
             ) { bmp ->
                 if (bmp != null) {

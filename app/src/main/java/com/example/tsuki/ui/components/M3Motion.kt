@@ -48,6 +48,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -230,13 +232,15 @@ fun M3WavySlider(
     isPlaying: Boolean = true,
     isBuffering: Boolean = false,
     activeTrackColor: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-    inactiveTrackColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f),
+    inactiveTrackColor: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant,
     thumbColor: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
     waveAmplitude: androidx.compose.ui.unit.Dp = 3.5.dp,
     waveLength: androidx.compose.ui.unit.Dp = 26.dp,
     trackHeight: androidx.compose.ui.unit.Dp = 4.dp,
     showThumb: Boolean = true,
-    valueProvider: (() -> Float)? = null
+    valueProvider: (() -> Float)? = null,
+    mixWindowStart: Float? = null,
+    isMixing: Boolean = false
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -347,6 +351,23 @@ fun M3WavySlider(
                     end = androidx.compose.ui.geometry.Offset(x = width, y = centerY),
                     strokeWidth = strokeWidthPx,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+            }
+
+            if (mixWindowStart != null) {
+                val mixX = mixWindowStart.coerceIn(0f, 1f) * width
+                val mixColor = activeTrackColor.copy(alpha = if (isMixing) 0.65f else 0.32f)
+                drawLine(
+                    color = mixColor,
+                    start = androidx.compose.ui.geometry.Offset(x = mixX, y = centerY),
+                    end = androidx.compose.ui.geometry.Offset(x = width, y = centerY),
+                    strokeWidth = strokeWidthPx,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+                drawCircle(
+                    color = mixColor,
+                    radius = strokeWidthPx,
+                    center = androidx.compose.ui.geometry.Offset(mixX, centerY)
                 )
             }
 
@@ -497,87 +518,6 @@ fun M3WavyLinearProgressIndicator(
     }
 }
 
-
-
-
-
-@Composable
-fun TsukiWavyLoadingRing(
-    modifier: Modifier = Modifier,
-    color: androidx.compose.ui.graphics.Color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-    waveAmplitude: androidx.compose.ui.unit.Dp = 2.5.dp,
-    strokeWidth: androidx.compose.ui.unit.Dp = 2.5.dp,
-    baseRadius: androidx.compose.ui.unit.Dp = 21.dp,
-    contentDescription: String? = null
-) {
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "TsukiWavyRingTransition")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(
-                durationMillis = 1400,
-                easing = androidx.compose.animation.core.LinearEasing
-            ),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
-        ),
-        label = "TsukiWavyRingPhase"
-    )
-
-    val amplitudePx = with(density) { waveAmplitude.toPx() }
-    val strokeWidthPx = with(density) { strokeWidth.toPx() }
-    val baseRadiusPx = with(density) { baseRadius.toPx() }
-
-    val semanticsModifier = if (contentDescription != null) {
-        Modifier.semantics { this.contentDescription = contentDescription }
-    } else Modifier
-
-    val ringPath = remember { androidx.compose.ui.graphics.Path() }
-    androidx.compose.foundation.Canvas(
-        modifier = modifier
-            .then(semanticsModifier)
-            .size((baseRadius + waveAmplitude + strokeWidth) * 2f)
-    ) {
-        val centerX = size.width / 2f
-        val centerY = size.height / 2f
-        val maxAvailableRadius = (kotlin.math.min(size.width, size.height) / 2f) - amplitudePx - (strokeWidthPx / 2f)
-        val r0 = if (maxAvailableRadius > 0f) kotlin.math.min(baseRadiusPx, maxAvailableRadius) else baseRadiusPx
-
-        ringPath.reset()
-        val numPoints = 96
-        val wavesCount = 6
-        var isFirst = true
-
-        for (i in 0..numPoints) {
-            val theta = (i.toFloat() / numPoints) * (2 * Math.PI)
-            val waveOffset = amplitudePx * kotlin.math.sin(wavesCount * theta - phase).toFloat()
-            val r = r0 + waveOffset
-            val x = centerX + r * kotlin.math.cos(theta).toFloat()
-            val y = centerY + r * kotlin.math.sin(theta).toFloat()
-
-            if (isFirst) {
-                ringPath.moveTo(x, y)
-                isFirst = false
-            } else {
-                ringPath.lineTo(x, y)
-            }
-        }
-        ringPath.close()
-
-        drawPath(
-            path = ringPath,
-            color = color,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = strokeWidthPx,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                join = androidx.compose.ui.graphics.StrokeJoin.Round
-            )
-        )
-    }
-}
-
-
 object M3MotionTokens {
     val EmphasizedEasing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
     val EmphasizedDecelerateEasing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
@@ -642,8 +582,11 @@ object M3MotionTokens {
     val BottomSheetSpring: SpringSpec<Dp> =
         spring(dampingRatio = 0.78f, stiffness = 550f)
 
-    val BottomSheetSoftSpring: SpringSpec<Dp> =
-        spring(dampingRatio = 0.85f, stiffness = 350f)
+    val BottomSheetExpandSpring: SpringSpec<Dp> =
+        spring(dampingRatio = 0.84f, stiffness = 480f)
+
+    val BottomSheetCollapseSpring: SpringSpec<Dp> =
+        spring(dampingRatio = 0.96f, stiffness = 520f)
 
     val MiniPlayerSwipeSpring: SpringSpec<Float> =
         spring(dampingRatio = 0.75f, stiffness = 500f)
@@ -725,6 +668,56 @@ fun m3SharedAxisX(isForward: Boolean): ContentTransform {
 
 
 
+
+private fun m3ReducedTransition(): ContentTransform =
+    fadeIn(tween(140)) togetherWith fadeOut(tween(110))
+
+fun m3TabFluidTransition(isForward: Boolean, reducedMotion: Boolean = false): ContentTransform {
+    if (reducedMotion) return m3ReducedTransition()
+    val direction = if (isForward) 1 else -1
+    val enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 340f)) { direction * (it / 4) } +
+        scaleIn(spring(dampingRatio = 0.90f, stiffness = 340f), initialScale = 0.94f) +
+        fadeIn(tween(240, delayMillis = 20, easing = FastOutSlowInEasing))
+    val exit = slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 380f)) { -direction * (it / 5) } +
+        scaleOut(spring(dampingRatio = 1f, stiffness = 380f), targetScale = 0.95f) +
+        fadeOut(tween(150, easing = FastOutLinearInEasing))
+    return enter togetherWith exit
+}
+
+fun m3DepthTransition(isForward: Boolean, reducedMotion: Boolean = false): ContentTransform {
+    if (reducedMotion) return m3ReducedTransition()
+    return if (isForward) {
+        val enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 320f)) { it / 3 } +
+            scaleIn(spring(dampingRatio = 0.90f, stiffness = 320f), initialScale = 0.90f) +
+            fadeIn(tween(260))
+        val exit = scaleOut(spring(dampingRatio = 1f, stiffness = 320f), targetScale = 0.92f) +
+            fadeOut(tween(200))
+        enter togetherWith exit
+    } else {
+        val enter = scaleIn(spring(dampingRatio = 0.92f, stiffness = 340f), initialScale = 0.92f) +
+            fadeIn(tween(240))
+        val exit = slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 360f)) { it / 3 } +
+            scaleOut(spring(dampingRatio = 1f, stiffness = 360f), targetScale = 0.90f) +
+            fadeOut(tween(200))
+        enter togetherWith exit
+    }
+}
+
+@Composable
+fun Modifier.m3ContentReveal(): Modifier {
+    val reducedMotion = com.example.tsuki.ui.player.rememberReducedMotion()
+    var shown by rememberSaveable { mutableStateOf(false) }
+    val progress = remember { Animatable(if (shown) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        shown = true
+        progress.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 260f))
+    }
+    if (reducedMotion) return this
+    return graphicsLayer {
+        alpha = progress.value.coerceIn(0f, 1f)
+        translationY = (1f - progress.value) * 64.dp.toPx()
+    }
+}
 
 fun m3FadeThrough(): ContentTransform {
     return (fadeIn(

@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-class ConnectivityObserver private constructor(context: Context) {
+class ConnectivityObserver(context: Context) {
 
     private val connectivityManager =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -40,12 +40,7 @@ class ConnectivityObserver private constructor(context: Context) {
         return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
-    companion object {
-        @Volatile private var instance: ConnectivityObserver? = null
-
-        fun getInstance(context: Context): ConnectivityObserver =
-            instance ?: synchronized(this) {
-                instance ?: ConnectivityObserver(context.applicationContext).also { instance = it }
-            }
-    }
 }
+
+fun Context.isActiveNetworkMetered(): Boolean =
+    getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true

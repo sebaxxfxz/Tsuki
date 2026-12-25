@@ -7,8 +7,6 @@ import androidx.compose.foundation.background
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,24 +29,6 @@ import com.example.tsuki.data.local.TSukiBackupRepository
 import com.example.tsuki.data.recommendation.TSukiNeuroEngine
 import kotlinx.coroutines.launch
 
-private data class ContentLanguageOption(val tag: String, val label: String)
-
-private val contentLanguageOptions = listOf(
-    ContentLanguageOption("es", "Español"),
-    ContentLanguageOption("es-419", "Español (Latinoamérica)"),
-    ContentLanguageOption("en", "English"),
-    ContentLanguageOption("pt", "Portugués"),
-    ContentLanguageOption("fr", "Français"),
-    ContentLanguageOption("de", "Deutsch"),
-    ContentLanguageOption("it", "Italiano"),
-    ContentLanguageOption("ja", "日本語"),
-    ContentLanguageOption("ko", "한국어")
-)
-
-private val contentCountryOptions = listOf(
-    "ES", "MX", "AR", "CL", "CO", "PE", "US", "GB", "BR", "PT", "FR", "DE", "IT", "JP", "KR"
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PersonalizationScreen(
@@ -58,9 +38,8 @@ fun PersonalizationScreen(
     val context = LocalContext.current
     val prefs = remember { HomePreferences(context) }
     val scope = rememberCoroutineScope()
-    val contentLanguage by prefs.contentLanguageTag.collectAsStateWithLifecycle(initialValue = "es")
     val shortsEnabled by prefs.shortsRecommendationsEnabled.collectAsStateWithLifecycle(initialValue = true)
-    val contentCountry by prefs.contentCountry.collectAsStateWithLifecycle(initialValue = "ES")
+    val contentMode by prefs.contentMode.collectAsStateWithLifecycle(initialValue = HomePreferences.CONTENT_MODE_ALL)
 
     Scaffold(
         topBar = {
@@ -78,7 +57,6 @@ fun PersonalizationScreen(
         var showResetDialog by remember { mutableStateOf(false) }
         var resetSuccess by remember { mutableStateOf(false) }
         val backupRepo = remember { TSukiBackupRepository(context) }
-        var exportMsg by remember { mutableStateOf<String?>(null) }
         val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
             uri?.let {
                 scope.launch {
@@ -97,23 +75,6 @@ fun PersonalizationScreen(
                 }
             }
         }
-        val exportMasterLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-            uri?.let {
-                scope.launch {
-                    val res = backupRepo.exportMaster(it)
-                    Toast.makeText(context, if (res.isSuccess) context.getString(R.string.pers_backup_ok) else context.getString(R.string.pers_backup_fail), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        val importMasterLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            uri?.let {
-                scope.launch {
-                    val res = backupRepo.importMaster(it)
-                    Toast.makeText(context, if (res.isSuccess) context.getString(R.string.pers_restore_ok) else context.getString(R.string.pers_restore_fail), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
@@ -166,37 +127,6 @@ fun PersonalizationScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(stringResource(R.string.pers_content), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(
-                            stringResource(R.string.pers_content_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(stringResource(R.string.pers_lang), style = MaterialTheme.typography.labelLarge)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(contentLanguageOptions, key = { it.tag }) { option ->
-                                FilterChip(
-                                    selected = contentLanguage == option.tag,
-                                    onClick = { scope.launch { prefs.setContentLanguage(option.tag) } },
-                                    label = { Text(option.label) }
-                                )
-                            }
-                        }
-                        Text(stringResource(R.string.pers_country), style = MaterialTheme.typography.labelLarge)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(contentCountryOptions, key = { it }) { code ->
-                                FilterChip(
-                                    selected = contentCountry == code,
-                                    onClick = { scope.launch { prefs.setContentCountry(code) } },
-                                    label = { Text(code) }
-                                )
-                            }
-                        }
-                        Text(
-                            "Los cambios se aplican al volver a cargar el feed.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -211,6 +141,7 @@ fun PersonalizationScreen(
                             }
                             Switch(
                                 checked = shortsEnabled,
+                                enabled = contentMode != HomePreferences.CONTENT_MODE_MUSIC_ONLY,
                                 onCheckedChange = { scope.launch { prefs.setShortsRecommendationsEnabled(it) } }
                             )
                         }
@@ -239,11 +170,6 @@ fun PersonalizationScreen(
                                 Text("Import NewPipe")
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(onClick = { exportMasterLauncher.launch("tsuki_backup_${System.currentTimeMillis()}.json") }, modifier = Modifier.weight(1f)) { Text("Backup") }
-                            OutlinedButton(onClick = { importMasterLauncher.launch("application/json") }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.pers_restore)) }
-                        }
-                        if (exportMsg != null) Text(exportMsg ?: "", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }

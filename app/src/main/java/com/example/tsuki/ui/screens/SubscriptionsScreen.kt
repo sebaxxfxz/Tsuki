@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -113,7 +114,7 @@ fun SubscriptionsScreen(
     onExploreClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val subRepo = remember { TSukiSubscriptionRepository.getInstance(context) }
+    val subRepo = remember { com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>() }
     val feedRepo = remember { TSukiSubscriptionFeedRepository(context) }
     val homePrefs = remember { HomePreferences(context) }
     val scope = rememberCoroutineScope()
@@ -123,7 +124,7 @@ fun SubscriptionsScreen(
     val blockedChannels by homePrefs.blockedChannels.collectAsStateWithLifecycle(initialValue = emptySet())
     val blockedVideos by homePrefs.blockedVideos.collectAsStateWithLifecycle(initialValue = emptySet())
     val notifyEnabled by homePrefs.subNotifyEnabled.collectAsStateWithLifecycle(initialValue = false)
-    val authManager = remember { com.example.tsuki.auth.YouTubeAuthManager.getInstance(context) }
+    val authManager = remember { com.example.tsuki.di.koinGet<com.example.tsuki.auth.YouTubeAuthManager>() }
     val activeAccount by authManager.activeAccount.collectAsStateWithLifecycle()
     val currentAccount = activeAccount
     val isSignedIn = currentAccount != null && com.example.tsuki.auth.hasValidAuthCookie(currentAccount.cookie)
@@ -228,8 +229,10 @@ fun SubscriptionsScreen(
                     }
                 } catch (_: Exception) { emptyList() }
             } else page.tracks
-            videos = fallback
-            nextContinuation = page.continuation
+            if (fallback.isNotEmpty() || displaySubs.isEmpty()) {
+                videos = fallback
+                nextContinuation = page.continuation
+            }
             isLoading = false
             isRefreshing = false
         }
@@ -540,7 +543,12 @@ fun SubscriptionsScreen(
                 }
                 videos.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.subs_no_recent), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(stringResource(R.string.subs_no_recent), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = { load(forceRefresh = true) }) {
+                                Text(stringResource(R.string.common_retry))
+                            }
+                        }
                     }
                 }
                 else -> {

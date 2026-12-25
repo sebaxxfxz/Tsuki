@@ -17,7 +17,7 @@ object LyricsUtils {
         val rawEndSec: Double?,
         val hadTrailingSpace: Boolean
     )
-    val VOICE_LABEL_REGEX = Regex("""^(\[[Vv]\d{1,2}\]|[Vv]\d{1,2}\s*:)""")
+    val VOICE_LABEL_REGEX = Regex("""^(\[[Vv]\d{1,4}\]|[Vv]\d{1,4}\s*:)""")
 
     private val TTML_DETECT_REGEX = Regex("""<(?:[A-Za-z0-9_-]+:)?tt[\s>:]""", RegexOption.IGNORE_CASE)
     private val TTML_P_BEGIN_DETECT_REGEX = Regex("""<(?:[A-Za-z0-9_-]+:)?p\s+[^>]*begin\s*=""", RegexOption.IGNORE_CASE)
@@ -110,6 +110,13 @@ object LyricsUtils {
             lyrics.contains(":p begin=", ignoreCase = true) ||
             (lyrics.contains("<p", ignoreCase = true) && lyrics.contains("<span", ignoreCase = true) && lyrics.contains("begin=", ignoreCase = true))
 
+    fun agentAliases(declarations: List<Pair<String, String?>>): Map<String, String> {
+        var personIndex = 1
+        return declarations.associate { (id, type) ->
+            id to if (type == "group") "v1000" else "v${personIndex++}"
+        }
+    }
+
     fun parseTtmlLyrics(lyrics: String): List<LyricsEntry> {
         val withoutComments = lyrics.replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), "")
         val agentDeclarations = TTML_AGENT_DECLARATION_REGEX.findAll(withoutComments)
@@ -121,16 +128,7 @@ object LyricsUtils {
             }
             .toList()
 
-        val agentAliasMap = mutableMapOf<String, String>()
-        var personIndex = 1
-        for ((id, type) in agentDeclarations) {
-            if (type == "group") {
-                agentAliasMap[id] = "v1000"
-            } else {
-                agentAliasMap[id] = "v$personIndex"
-                personIndex++
-            }
-        }
+        val agentAliasMap = agentAliases(agentDeclarations)
 
         val rawParagraphMatches = TTML_PARAGRAPH_REGEX.findAll(withoutComments).toList()
         if (rawParagraphMatches.isEmpty()) return emptyList()

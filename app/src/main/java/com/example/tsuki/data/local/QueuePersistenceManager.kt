@@ -17,7 +17,7 @@ data class PersistedQueue(
     val wasPlaying: Boolean = false
 )
 
-class QueuePersistenceManager private constructor(private val context: Context) {
+class QueuePersistenceManager(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private fun queueFile(): File = File(context.filesDir, FILE_NAME)
 
@@ -55,10 +55,5 @@ class QueuePersistenceManager private constructor(private val context: Context) 
         private const val FILE_NAME = "tsuki_queue.json"
         private const val MAX_TRACKS = 200
         private const val TTL_MS = 30L * 24L * 60L * 60L * 1000L
-        @Volatile private var instance: QueuePersistenceManager? = null
-        fun getInstance(context: Context): QueuePersistenceManager =
-            instance ?: synchronized(this) {
-                instance ?: QueuePersistenceManager(context.applicationContext).also { instance = it }
-            }
     }
 }

@@ -9,21 +9,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-class ScrobbleCoordinator private constructor(context: Context) {
-
-    companion object {
-        @Volatile
-        private var instance: ScrobbleCoordinator? = null
-
-        fun getInstance(context: Context): ScrobbleCoordinator =
-            instance ?: synchronized(this) {
-                instance ?: ScrobbleCoordinator(context.applicationContext).also { instance = it }
-            }
-    }
+class ScrobbleCoordinator(
+    context: Context,
+    private val credentialsStore: ScrobbleCredentialsStore,
+    private val dbHelper: ScrobbleDatabaseHelper
+) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val credentialsStore = ScrobbleCredentialsStore.getInstance(context)
-    private val dbHelper = ScrobbleDatabaseHelper(context)
     private val lastFmClient = LastFmScrobbleClient()
     private val listenBrainzClient = ListenBrainzScrobbleClient()
 

@@ -13,6 +13,8 @@ import android.util.LruCache
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.graphics.drawable.toBitmap
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.updateAll
 import coil3.BitmapImage
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
@@ -28,6 +30,9 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,6 +48,12 @@ data class TSukiWidgetState(
     val repeatMode: Int = 0,
     val isFavorite: Boolean = false,
     val hasTrack: Boolean = false
+)
+
+data class GlanceSnapshot(
+    val state: TSukiWidgetState,
+    val palette: WidgetPalette,
+    val disc: Bitmap
 )
 
 object TSukiWidgetManager {
@@ -66,11 +77,57 @@ object TSukiWidgetManager {
     @Volatile
     private var lastState: TSukiWidgetState? = null
 
+    private val _glanceSnapshot = MutableStateFlow<GlanceSnapshot?>(null)
+    val glanceSnapshot: StateFlow<GlanceSnapshot?> = _glanceSnapshot.asStateFlow()
+
+    suspend fun ensureGlanceSnapshot(context: Context) {
+        if (_glanceSnapshot.value != null) return
+        withContext(Dispatchers.IO) {
+            val saved = loadSavedState(context.applicationContext)
+            val art = if (saved.hasTrack) getCachedSourceBitmap(context.applicationContext, saved.mediaId) else null
+            _glanceSnapshot.value = buildGlanceSnapshot(saved, art, getPaletteForState(saved, art))
+        }
+    }
+
+    private fun buildGlanceSnapshot(
+        state: TSukiWidgetState,
+        sourceArt: Bitmap?,
+        palette: WidgetPalette
+    ): GlanceSnapshot {
+        val key = if (state.hasTrack && sourceArt != null) "${state.mediaId}_vin_disc_v3" else "_idle_vin_disc_v3"
+        val disc = getOrRender(key) {
+            TSukiWidgetArtRenderer.renderVinylDisc(if (state.hasTrack) sourceArt else null, 360, palette.accentButton)
+        }
+        return GlanceSnapshot(state, palette, disc)
+    }
+
+    private fun updateGlanceWidgets(
+        context: Context,
+        state: TSukiWidgetState,
+        sourceArt: Bitmap?,
+        palette: WidgetPalette
+    ) {
+        _glanceSnapshot.value = buildGlanceSnapshot(state, sourceArt, palette)
+        scope.launch {
+            runCatching {
+                val glance = GlanceAppWidgetManager(context)
+                if (glance.getGlanceIds(TurntableGlanceWidget::class.java).isNotEmpty()) {
+                    TurntableGlanceWidget().updateAll(context)
+                }
+                if (glance.getGlanceIds(ListeningInsightsGlanceWidget::class.java).isNotEmpty()) {
+                    ListeningInsightsGlanceWidget().updateAll(context)
+                }
+            }
+        }
+    }
+
     private fun providerClasses(): List<Class<*>> = listOf(
         TSukiCapsuleWidgetReceiver::class.java,
         TSukiSpotlightWidgetReceiver::class.java,
         TSukiNowPlayingWidgetReceiver::class.java,
-        TSukiVinylWidgetReceiver::class.java
+        TSukiVinylWidgetReceiver::class.java,
+        TurntableGlanceWidgetReceiver::class.java,
+        ListeningInsightsGlanceWidgetReceiver::class.java
     )
 
     fun hasAnyActiveWidgets(context: Context): Boolean {
@@ -94,13 +151,13 @@ object TSukiWidgetManager {
         val appContext = context.applicationContext
         if (!hasAnyActiveWidgets(appContext)) return
         runCatching {
-            val controller = PlayerController.getInstance(appContext)
+            val controller = com.example.tsuki.di.koinGet<PlayerController>()
             val s = controller.uiState.value
             val track = s.currentTrack
             val mediaId = track?.let { it.videoId ?: it.id }.orEmpty()
             val fav = if (mediaId.isNotBlank()) {
                 withContext(Dispatchers.IO) {
-                    runCatching { FavoritesManager.getInstance(appContext).isFavorite(mediaId) }.getOrDefault(false)
+                    runCatching { com.example.tsuki.di.koinGet<FavoritesManager>().isFavorite(mediaId) }.getOrDefault(false)
                 }
             } else false
             onPlaybackStateChanged(
@@ -150,12 +207,12 @@ object TSukiWidgetManager {
 
         if (!finalState.hasTrack) {
             val recent = withContext(Dispatchers.IO) {
-                runCatching { WatchHistoryManager.getInstance(appContext).getRecentTracks(1).firstOrNull() }.getOrNull()
+                runCatching { com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(1).firstOrNull() }.getOrNull()
             }
             if (recent != null) {
                 val rId = recent.videoId ?: recent.id
                 val rFav = withContext(Dispatchers.IO) {
-                    runCatching { FavoritesManager.getInstance(appContext).isFavorite(rId) }.getOrDefault(false)
+                    runCatching { com.example.tsuki.di.koinGet<FavoritesManager>().isFavorite(rId) }.getOrDefault(false)
                 }
                 finalState = finalState.copy(
                     mediaId = rId,
@@ -236,6 +293,7 @@ object TSukiWidgetManager {
     ) {
         val awm = AppWidgetManager.getInstance(context)
         val palette = getPaletteForState(state, sourceArt)
+        updateGlanceWidgets(context, state, sourceArt, palette)
 
         val capsuleIds = awm.getAppWidgetIds(ComponentName(context, TSukiCapsuleWidgetReceiver::class.java))
         if (capsuleIds.isNotEmpty()) {

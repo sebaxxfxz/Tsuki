@@ -1,5 +1,8 @@
 package com.example.tsuki.ui.components
 
+import androidx.compose.ui.graphics.Color
+import com.example.tsuki.ui.player.rememberReducedMotion
+import com.example.tsuki.ui.theme.tabularNums
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -35,14 +38,21 @@ fun TrackListItem(
     highlightQuery: String = ""
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val nowPlaying = LocalNowPlaying.current
+    val isCurrent = nowPlaying.matches(track)
+    val flightSource = rememberFlightSource(track, com.example.tsuki.ui.theme.LocalThumbCornerDp.current.toFloat())
+    val playWithFlight = {
+        flightSource.launch()
+        onClick()
+    }
     val isDownloaded = remember(track.id) {
-        com.example.tsuki.playback.DownloadEngine.getInstance(context).isDownloaded(track.videoId ?: track.id)
+        com.example.tsuki.di.koinGet<com.example.tsuki.playback.DownloadEngine>().isDownloaded(track.videoId ?: track.id)
     }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .m3PressBounce(targetScale = 0.98f, onClick = onClick)
+            .m3PressBounce(targetScale = 0.98f, onClick = playWithFlight)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -50,7 +60,7 @@ fun TrackListItem(
         Surface(
             shape = RoundedCornerShape(thumbCorner.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            modifier = Modifier.size(56.dp)
+            modifier = Modifier.size(56.dp).then(flightSource.modifier)
         ) {
             AsyncImage(
                 model = rememberListImageModel(track.artworkUrl),
@@ -58,6 +68,7 @@ fun TrackListItem(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
+            if (isCurrent) NowPlayingVeil(nowPlaying.isPlaying)
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -74,6 +85,7 @@ fun TrackListItem(
                     text = track.title,
                     query = highlightQuery,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -89,7 +101,7 @@ fun TrackListItem(
             if (!track.viewCountText.isNullOrBlank() || track.durationText != null) {
                 Text(
                     text = listOfNotNull(track.viewCountText, track.durationText).joinToString(" • "),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tabularNums(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -117,11 +129,18 @@ fun TrackCard(
     modifier: Modifier = Modifier
 ) {
     var showMenu by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val nowPlaying = LocalNowPlaying.current
+    val isCurrent = nowPlaying.matches(track)
+    val flightSource = rememberFlightSource(track, com.example.tsuki.ui.theme.LocalThumbCornerDp.current.toFloat())
+    val playWithFlight = {
+        flightSource.launch()
+        onClick()
+    }
     Box(modifier = modifier) {
         Column(
             modifier = Modifier
                 .width(140.dp)
-                .m3PressBounce(targetScale = 0.95f, onClick = onClick)
+                .m3PressBounce(targetScale = 0.95f, onClick = playWithFlight)
                 .padding(8.dp)
         ) {
             val thumbCorner = com.example.tsuki.ui.theme.LocalThumbCornerDp.current
@@ -133,15 +152,20 @@ fun TrackCard(
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(thumbCorner.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .then(flightSource.modifier),
                     contentScale = ContentScale.Crop
                 )
+                if (isCurrent) {
+                    NowPlayingVeil(nowPlaying.isPlaying, Modifier.matchParentSize().clip(RoundedCornerShape(thumbCorner.dp)))
+                }
             }
             Spacer(Modifier.height(8.dp))
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -167,5 +191,16 @@ fun TrackCard(
                 onDismiss = { showMenu = false }
             )
         }
+    }
+}
+
+@Composable
+internal fun NowPlayingVeil(isPlaying: Boolean, modifier: Modifier = Modifier.fillMaxSize()) {
+    Box(modifier.background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+        EqualizerBars(
+            animate = isPlaying && !rememberReducedMotion(),
+            color = Color.White,
+            label = stringResource(R.string.pld_now_playing)
+        )
     }
 }

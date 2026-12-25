@@ -1,5 +1,11 @@
 package com.example.tsuki.ui.screens
 
+import androidx.compose.ui.draw.clipToBounds
+import com.example.tsuki.ui.components.parallaxHeaderImage
+import com.example.tsuki.ui.components.parallaxTopBarTitle
+import com.example.tsuki.ui.components.tsukiSharedArtwork
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.pluralStringResource
 import com.example.tsuki.search.SearchQueryPolicy
@@ -101,263 +107,68 @@ fun ChannelScreen(
     playerController: PlayerController?,
     onPlayVideo: (MediaTrack, List<MediaTrack>) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    viewModel: com.example.tsuki.ui.viewmodels.ChannelViewModel = org.koin.compose.viewmodel.koinViewModel(key = "ch_$channelId")
 ) {
-    val innerTube = remember { TSukiInnerTubeClient.getInstance() }
+    val innerTube = viewModel.innerTube
     val context = LocalContext.current
-    val subscriptionRepo = remember { TSukiSubscriptionRepository.getInstance(context) }
-    val scope = rememberCoroutineScope()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    var metadata by remember(channelId) { mutableStateOf<TSukiInnerTubeClient.ChannelMetadata?>(null) }
-    var aboutDetails by remember(channelId) { mutableStateOf<TSukiInnerTubeClient.ChannelMetadata?>(null) }
-    var isLoadingAbout by remember(channelId) { mutableStateOf(false) }
+    LaunchedEffect(channelId) { viewModel.bindChannel(channelId) }
 
-    var selectedTabKind by remember(channelId) { mutableStateOf(ChannelTabKind.HOME) }
-
-    var videos by remember(channelId) { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var videosContinuation by remember(channelId) { mutableStateOf<String?>(null) }
-    var isLoadingVideos by remember(channelId) { mutableStateOf(true) }
-    var isLoadingMoreVideos by remember(channelId) { mutableStateOf(false) }
-    var videoSortChips by remember(channelId) { mutableStateOf<List<TSukiInnerTubeClient.ChannelSortChip>>(emptyList()) }
-    var selectedVideoSort by remember(channelId) { mutableStateOf<String?>(null) }
+    val metadata = state.metadata
+    val aboutDetails = state.aboutDetails
+    val isLoadingAbout = state.isLoadingAbout
+    val selectedTabKind = state.selectedTabKind
+    val videos = state.videos
+    val videosContinuation = state.videosContinuation
+    val isLoadingVideos = state.isLoadingVideos
+    val isLoadingMoreVideos = state.isLoadingMoreVideos
+    val videoSortChips = state.videoSortChips
+    val selectedVideoSort = state.selectedVideoSort
     var channelSearchQuery by rememberSaveable(channelId) { mutableStateOf("") }
     var autoSearchPagesLoaded by remember(channelId, channelSearchQuery) { mutableStateOf(0) }
 
-    var shorts by remember(channelId) { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var shortsContinuation by remember(channelId) { mutableStateOf<String?>(null) }
-    var isLoadingShorts by remember(channelId) { mutableStateOf(false) }
-    var isLoadingMoreShorts by remember(channelId) { mutableStateOf(false) }
-    var shortsLoaded by remember(channelId) { mutableStateOf(false) }
+    val shorts = state.shorts
+    val shortsContinuation = state.shortsContinuation
+    val isLoadingShorts = state.isLoadingShorts
+    val isLoadingMoreShorts = state.isLoadingMoreShorts
+    val shortsLoaded = state.shortsLoaded
 
-    var liveVideos by remember(channelId) { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var liveContinuation by remember(channelId) { mutableStateOf<String?>(null) }
-    var isLoadingLive by remember(channelId) { mutableStateOf(false) }
-    var isLoadingMoreLive by remember(channelId) { mutableStateOf(false) }
-    var liveLoaded by remember(channelId) { mutableStateOf(false) }
+    val liveVideos = state.liveVideos
+    val liveContinuation = state.liveContinuation
+    val isLoadingLive = state.isLoadingLive
+    val isLoadingMoreLive = state.isLoadingMoreLive
+    val liveLoaded = state.liveLoaded
 
-    var playlists by remember(channelId) { mutableStateOf<List<TSukiInnerTubeClient.ChannelPlaylist>>(emptyList()) }
-    var playlistsContinuation by remember(channelId) { mutableStateOf<String?>(null) }
-    var isLoadingPlaylists by remember(channelId) { mutableStateOf(false) }
-    var isLoadingMorePlaylists by remember(channelId) { mutableStateOf(false) }
-    var playlistsLoaded by remember(channelId) { mutableStateOf(false) }
+    val playlists = state.playlists
+    val playlistsContinuation = state.playlistsContinuation
+    val isLoadingPlaylists = state.isLoadingPlaylists
+    val isLoadingMorePlaylists = state.isLoadingMorePlaylists
+    val playlistsLoaded = state.playlistsLoaded
 
-    var isSubscribed by remember(channelId) { mutableStateOf(false) }
+    val isSubscribed = state.isSubscribed
     var openChannelPlaylist by remember(channelId) { mutableStateOf<TSukiInnerTubeClient.ChannelPlaylist?>(null) }
 
     BackHandler {
-        if (openChannelPlaylist != null) {
-            openChannelPlaylist = null
-        } else {
-            onBack()
-        }
+        if (openChannelPlaylist != null) openChannelPlaylist = null else onBack()
     }
 
-    LaunchedEffect(channelId) {
-        subscriptionRepo.isSubscribed(channelId).collect { isSubscribed = it }
-    }
-
-    LaunchedEffect(channelId) {
-        withContext(Dispatchers.IO) {
-            try {
-                metadata = innerTube.fetchChannelMetadata(channelId)
-            } catch (_: Exception) {}
-        }
-    }
-
-    LaunchedEffect(channelId) {
-        isLoadingVideos = true
-        videos = emptyList()
-        videosContinuation = null
-        videoSortChips = emptyList()
-        selectedVideoSort = null
-        withContext(Dispatchers.IO) {
-            try {
-                val page = innerTube.fetchChannelTabPage(channelId, ChannelTabKind.VIDEOS, null, null)
-                videos = page.tracks
-                videosContinuation = page.continuation
-                videoSortChips = page.sortChips
-                selectedVideoSort = page.sortChips.firstOrNull { it.isSelected }?.title ?: page.sortChips.firstOrNull()?.title
-            } catch (_: Exception) {}
-        }
-        isLoadingVideos = false
-    }
-
-    val availableTabs = metadata?.availableTabs.orEmpty()
-    val visibleTabs = remember(metadata) {
-        buildList {
-            add(ChannelTabKind.HOME)
-            add(ChannelTabKind.VIDEOS)
-            if (availableTabs.any { it.kind == ChannelTabKind.SHORTS }) add(ChannelTabKind.SHORTS)
-            if (availableTabs.any { it.kind == ChannelTabKind.LIVE }) add(ChannelTabKind.LIVE)
-            if (metadata == null || availableTabs.isEmpty() || availableTabs.any { it.kind == ChannelTabKind.PLAYLISTS }) {
-                add(ChannelTabKind.PLAYLISTS)
-            }
-            add(ChannelTabKind.ABOUT)
-        }
-    }
-
-    LaunchedEffect(visibleTabs) {
-        if (selectedTabKind !in visibleTabs) selectedTabKind = ChannelTabKind.HOME
-    }
+    val visibleTabs = state.visibleTabs
 
     LaunchedEffect(channelId, selectedTabKind, metadata?.aboutContinuationToken) {
-        when (selectedTabKind) {
-            ChannelTabKind.SHORTS -> {
-                if (!shortsLoaded && !isLoadingShorts) {
-                    isLoadingShorts = true
-                    val tabParams = availableTabs.firstOrNull { it.kind == ChannelTabKind.SHORTS }?.params
-                    val page = withContext(Dispatchers.IO) {
-                        try { innerTube.fetchChannelTabPage(channelId, ChannelTabKind.SHORTS, tabParams, null) }
-                        catch (_: Exception) { TSukiInnerTubeClient.ChannelVideosPage(emptyList(), null) }
-                    }
-                    shorts = page.tracks
-                    shortsContinuation = page.continuation
-                    shortsLoaded = true
-                    isLoadingShorts = false
-                }
-            }
-            ChannelTabKind.LIVE -> {
-                if (!liveLoaded && !isLoadingLive) {
-                    isLoadingLive = true
-                    val tabParams = availableTabs.firstOrNull { it.kind == ChannelTabKind.LIVE }?.params
-                    val page = withContext(Dispatchers.IO) {
-                        try { innerTube.fetchChannelTabPage(channelId, ChannelTabKind.LIVE, tabParams, null) }
-                        catch (_: Exception) { TSukiInnerTubeClient.ChannelVideosPage(emptyList(), null) }
-                    }
-                    liveVideos = page.tracks
-                    liveContinuation = page.continuation
-                    liveLoaded = true
-                    isLoadingLive = false
-                }
-            }
-            ChannelTabKind.PLAYLISTS -> {
-                if (!playlistsLoaded && !isLoadingPlaylists) {
-                    isLoadingPlaylists = true
-                    val tabParams = availableTabs.firstOrNull { it.kind == ChannelTabKind.PLAYLISTS }?.params
-                    val page = withContext(Dispatchers.IO) {
-                        try { innerTube.fetchChannelPlaylistsPage(channelId, tabParams, null) }
-                        catch (_: Exception) { TSukiInnerTubeClient.ChannelPlaylistsPage(emptyList(), null) }
-                    }
-                    playlists = page.playlists
-                    playlistsContinuation = page.continuation
-                    playlistsLoaded = true
-                    isLoadingPlaylists = false
-                }
-            }
-            ChannelTabKind.ABOUT -> {
-                if (aboutDetails == null && !isLoadingAbout) {
-                    isLoadingAbout = true
-                    val token = metadata?.aboutContinuationToken
-                    val fetched = withContext(Dispatchers.IO) {
-                        try { innerTube.fetchChannelAbout(channelId, token) } catch (_: Exception) { null }
-                    }
-                    if (fetched != null) aboutDetails = fetched
-                    isLoadingAbout = false
-                }
-            }
-            else -> {}
-        }
+        viewModel.ensureTabLoaded(selectedTabKind)
     }
 
-    fun loadMoreVideos() {
-        val token = videosContinuation ?: return
-        if (isLoadingMoreVideos) return
-        isLoadingMoreVideos = true
-        scope.launch {
-            try {
-                val page = withContext(Dispatchers.IO) {
-                    innerTube.fetchChannelTabPage(channelId, ChannelTabKind.VIDEOS, null, token)
-                }
-                val existing = videos.map { it.id }.toSet()
-                videos = videos + page.tracks.filterNot { it.id in existing }
-                videosContinuation = page.continuation
-            } catch (_: Exception) {
-            } finally {
-                isLoadingMoreVideos = false
-            }
-        }
-    }
-
-    fun selectVideoSort(chip: TSukiInnerTubeClient.ChannelSortChip) {
-        if (chip.title == selectedVideoSort && !isLoadingVideos) return
-        selectedVideoSort = chip.title
-        isLoadingVideos = true
-        scope.launch {
-            try {
-                val page = withContext(Dispatchers.IO) {
-                    innerTube.fetchChannelTabPage(channelId, ChannelTabKind.VIDEOS, null, chip.continuationToken)
-                }
-                videos = page.tracks
-                videosContinuation = page.continuation
-            } catch (_: Exception) {
-            } finally {
-                isLoadingVideos = false
-            }
-        }
-    }
-
-    fun loadMoreShorts() {
-        val token = shortsContinuation ?: return
-        if (isLoadingMoreShorts) return
-        isLoadingMoreShorts = true
-        scope.launch {
-            try {
-                val page = withContext(Dispatchers.IO) {
-                    innerTube.fetchChannelTabPage(channelId, ChannelTabKind.SHORTS, null, token)
-                }
-                val existing = shorts.map { it.id }.toSet()
-                shorts = shorts + page.tracks.filterNot { it.id in existing }
-                shortsContinuation = page.continuation
-            } catch (_: Exception) {
-            } finally {
-                isLoadingMoreShorts = false
-            }
-        }
-    }
-
-    fun loadMoreLive() {
-        val token = liveContinuation ?: return
-        if (isLoadingMoreLive) return
-        isLoadingMoreLive = true
-        scope.launch {
-            try {
-                val page = withContext(Dispatchers.IO) {
-                    innerTube.fetchChannelTabPage(channelId, ChannelTabKind.LIVE, null, token)
-                }
-                val existing = liveVideos.map { it.id }.toSet()
-                liveVideos = liveVideos + page.tracks.filterNot { it.id in existing }
-                liveContinuation = page.continuation
-            } catch (_: Exception) {
-            } finally {
-                isLoadingMoreLive = false
-            }
-        }
-    }
-
-    fun loadMorePlaylists() {
-        val token = playlistsContinuation ?: return
-        if (isLoadingMorePlaylists) return
-        isLoadingMorePlaylists = true
-        scope.launch {
-            try {
-                val page = withContext(Dispatchers.IO) {
-                    innerTube.fetchChannelPlaylistsPage(channelId, null, token)
-                }
-                val existing = playlists.map { it.id }.toSet()
-                playlists = playlists + page.playlists.filterNot { it.id in existing }
-                playlistsContinuation = page.continuation
-            } catch (_: Exception) {
-            } finally {
-                isLoadingMorePlaylists = false
-            }
-        }
-    }
+    fun loadMoreVideos() = viewModel.loadMoreVideos()
+    fun selectVideoSort(chip: TSukiInnerTubeClient.ChannelSortChip) = viewModel.selectVideoSort(chip)
+    fun loadMoreShorts() = viewModel.loadMoreShorts()
+    fun loadMoreLive() = viewModel.loadMoreLive()
+    fun loadMorePlaylists() = viewModel.loadMorePlaylists()
 
     val rawName = metadata?.title ?: channelName ?: ""
     val isRawNameInvalid = rawName.startsWith("UC") && rawName.length >= 20
-    val effectiveName = if (rawName.isBlank() || isRawNameInvalid) {
-        if (metadata != null || !isLoadingVideos) "Canal" else ""
-    } else rawName
+    val effectiveName = state.effectiveName(channelName)
     val effectiveAvatar = metadata?.avatarUrl?.takeIf { it.isNotBlank() } ?: avatarUrl?.takeIf { it.isNotBlank() }
     val effectiveSubs = metadata?.subscriberText ?: subscriberText ?: ""
     val banner = metadata?.bannerUrl
@@ -386,15 +197,7 @@ fun ChannelScreen(
     }
 
     val filteredChannelVideos = remember(videos, channelSearchQuery) {
-        val foldedQuery = SearchQueryPolicy.foldForMatch(SearchQueryPolicy.normalize(channelSearchQuery))
-        if (foldedQuery.isEmpty()) {
-            videos
-        } else {
-            videos.filter { video ->
-                SearchQueryPolicy.foldForMatch(video.title).contains(foldedQuery) ||
-                    SearchQueryPolicy.foldForMatch(video.artist).contains(foldedQuery)
-            }
-        }
+        state.filteredVideos(channelSearchQuery)
     }
 
     LaunchedEffect(
@@ -440,7 +243,8 @@ fun ChannelScreen(
                         if (isRawNameInvalid || effectiveName.isBlank()) "Canal" else effectiveName,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.parallaxTopBarTitle(listState, 180.dp)
                     )
                 },
                 navigationIcon = {
@@ -466,6 +270,8 @@ fun ChannelScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(110.dp)
+                            .clipToBounds()
+                            .parallaxHeaderImage(listState)
                     ) {
                         if (!banner.isNullOrBlank()) {
                             AsyncImage(
@@ -500,7 +306,8 @@ fun ChannelScreen(
                         com.example.tsuki.ui.components.ChannelAvatar(
                             avatarUrl = effectiveAvatar,
                             channelName = effectiveName,
-                            size = 72.dp
+                            size = 72.dp,
+                            modifier = Modifier.tsukiSharedArtwork(channelId)
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                             Text(
@@ -538,24 +345,14 @@ fun ChannelScreen(
                         Button(
                             onClick = {
                                 val nextSub = !isSubscribed
-                                scope.launch {
-                                    try {
-                                        val ok = subscriptionRepo.toggleSubscription(
-                                            TSukiChannelSubscription(
-                                                channelId = channelId,
-                                                channelName = effectiveName.ifBlank { "Canal" },
-                                                channelThumbnail = effectiveAvatar ?: ""
-                                            ),
-                                            subscribe = nextSub
-                                        )
-                                        Toast.makeText(
-                                            context,
-                                            if (!ok) "Error al sincronizar suscripción"
-                                            else if (nextSub) context.getString(R.string.vid_subscribed_to, effectiveName.ifBlank { "Canal" })
-                                            else context.getString(R.string.vid_unsubscribed),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    } catch (_: Exception) {}
+                                viewModel.toggleSubscription(channelId, effectiveName.ifBlank { "Canal" }, effectiveAvatar ?: "", nextSub) { ok ->
+                                    Toast.makeText(
+                                        context,
+                                        if (!ok) "Error al sincronizar suscripción"
+                                        else if (nextSub) context.getString(R.string.vid_subscribed_to, effectiveName.ifBlank { "Canal" })
+                                        else context.getString(R.string.vid_unsubscribed),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -577,7 +374,7 @@ fun ChannelScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .offset(y = (-14).dp)
-                                .clickable { selectedTabKind = ChannelTabKind.ABOUT }
+                                .clickable { viewModel.selectTab(ChannelTabKind.ABOUT) }
                                 .padding(horizontal = 16.dp, vertical = 2.dp)
                         )
                     }
@@ -604,7 +401,7 @@ fun ChannelScreen(
                         }
                         Tab(
                             selected = selectedTabKind == kind,
-                            onClick = { selectedTabKind = kind },
+                            onClick = { viewModel.selectTab(kind) },
                             text = { Text(titleText) }
                         )
                     }
@@ -1030,223 +827,3 @@ fun ChannelScreen(
     }
 }
 
-@Composable
-private fun ChannelShortCard(
-    short: MediaTrack,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier
-            .aspectRatio(9f / 16f)
-            .clickable(onClick = onClick)
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = com.example.tsuki.ui.components.rememberListImageModel(short.artworkUrl),
-                contentDescription = short.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
-                            startY = 180f
-                        )
-                    )
-            )
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp)
-            )
-            Column(
-                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = short.title,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                short.viewCountText?.takeIf { it.isNotBlank() }?.let { views ->
-                    Text(
-                        text = views,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.8f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChannelPlaylistSheet(
-    playlist: TSukiInnerTubeClient.ChannelPlaylist,
-    innerTube: TSukiInnerTubeClient,
-    playerController: PlayerController?,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState()
-    var tracks by remember(playlist.id) { mutableStateOf<List<MediaTrack>>(emptyList()) }
-    var isLoading by remember(playlist.id) { mutableStateOf(true) }
-
-    LaunchedEffect(playlist.id) {
-        withContext(Dispatchers.IO) {
-            try {
-                tracks = innerTube.fetchYouTubePlaylistVideos(playlist.id)
-                    .ifEmpty { innerTube.fetchPlaylistTracks(playlistId = playlist.id, cookie = "") }
-            } catch (_: Exception) {}
-        }
-        isLoading = false
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            Text(
-                playlist.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            playlist.videoCountText?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            if (isLoading) {
-                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else if (tracks.isEmpty()) {
-                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.chan_fail), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 420.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(tracks, key = { idx, track -> "${track.id}_$idx" }) { _, video ->
-                        ChannelVideoRow(video = video, onClick = {
-                            playerController?.playQueue(tracks, tracks.indexOf(video).coerceAtLeast(0), true)
-                            onDismiss()
-                        })
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AboutBlock(title: String, body: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            title.uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.primary
-        )
-        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-    }
-}
-
-@Composable
-private fun ChannelVideoRow(
-    video: MediaTrack,
-    onClick: () -> Unit,
-    highlightQuery: String = ""
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        Box(modifier = Modifier.width(140.dp)) {
-            AsyncImage(
-                model = com.example.tsuki.ui.components.rememberListImageModel(video.artworkUrl),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(80.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            )
-            if (video.isLive) {
-                Surface(
-                    color = MaterialTheme.colorScheme.error,
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
-                ) {
-                    Text(
-                        text = "EN VIVO",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onError,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
-                }
-            } else if (!video.durationText.isNullOrBlank()) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.75f),
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
-                ) {
-                    Text(
-                        text = video.durationText ?: "",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-            }
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            HighlightedText(
-                text = video.title,
-                query = highlightQuery,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (highlightQuery.isNotBlank() && video.artist.isNotBlank()) {
-                HighlightedText(
-                    text = video.artist,
-                    query = highlightQuery,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (!video.viewCountText.isNullOrBlank()) {
-                Text(video.viewCountText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (!video.publishedTimeText.isNullOrBlank()) {
-                Text(video.publishedTimeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}

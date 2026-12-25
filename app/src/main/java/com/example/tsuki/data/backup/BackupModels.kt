@@ -6,8 +6,6 @@ import com.example.tsuki.data.local.WatchHistoryEntry
 import com.example.tsuki.domain.model.MediaTrack
 import kotlinx.serialization.json.JsonObject
 
-enum class MergeMode { MERGE }
-
 enum class BackupSourceFormat {
     TSUKI_ZIP,
     TSUKI_JSON,
@@ -17,6 +15,7 @@ enum class BackupSourceFormat {
     METROLIST,
     SIMPMUSIC,
     SIMPMUSIC_JSON,
+    BITCHORD,
     VIMUSIC_RIMUSIC,
     UNKNOWN
 }
@@ -85,6 +84,23 @@ data class BackupBundle(
     val searchHistory: List<String> = emptyList(),
     val subscriptions: List<BackupSubscription> = emptyList(),
     val settings: JsonObject? = null
+)
+
+data class BackupPreview(
+    val sourceFormat: BackupSourceFormat,
+    val exportedAt: Long,
+    val playlistsCount: Int,
+    val tracksCount: Int,
+    val favoritesCount: Int,
+    val historyCount: Int,
+    val playEventsCount: Int,
+    val lyricsCount: Int,
+    val tagsCount: Int,
+    val recognitionsCount: Int,
+    val subscriptionsCount: Int,
+    val searchHistoryCount: Int,
+    val hasSettings: Boolean,
+    val hasCredentials: Boolean = false
 )
 
 data class ImportSummary(

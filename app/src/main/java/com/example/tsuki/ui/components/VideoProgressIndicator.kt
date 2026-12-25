@@ -35,7 +35,7 @@ fun rememberWatchProgress(videoId: String, fallbackId: String? = null): VideoWat
     val targetId = videoId.ifBlank { fallbackId ?: "" }
     if (targetId.isBlank()) return null
     val context = LocalContext.current
-    val store = remember(context) { VideoWatchProgressStore.getInstance(context) }
+    val store = remember(context) { com.example.tsuki.di.koinGet<VideoWatchProgressStore>() }
     val progressFlow = remember(store, targetId) {
         store.observeProgress(targetId)
     }
@@ -48,7 +48,7 @@ fun rememberWatchProgressFraction(videoId: String, fallbackId: String? = null): 
     val targetId = videoId.ifBlank { fallbackId ?: "" }
     if (targetId.isBlank()) return null
     val context = LocalContext.current
-    val store = remember(context) { VideoWatchProgressStore.getInstance(context) }
+    val store = remember(context) { com.example.tsuki.di.koinGet<VideoWatchProgressStore>() }
     val progressFlow = remember(store, targetId) {
         store.observeProgressFraction(targetId)
     }
@@ -61,7 +61,7 @@ fun rememberIsWatched(videoId: String, fallbackId: String? = null): Boolean {
     val targetId = videoId.ifBlank { fallbackId ?: "" }
     if (targetId.isBlank()) return false
     val context = LocalContext.current
-    val store = remember(context) { VideoWatchProgressStore.getInstance(context) }
+    val store = remember(context) { com.example.tsuki.di.koinGet<VideoWatchProgressStore>() }
     val isWatchedFlow = remember(store, targetId) {
         store.observeIsWatched(targetId)
     }

@@ -16,18 +16,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,8 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -50,18 +51,19 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import coil3.compose.AsyncImage
+import com.example.tsuki.ui.stats.rememberArtistPhoto
 import com.example.tsuki.R
 import com.example.tsuki.data.local.WrappedGranularity
 import com.example.tsuki.data.local.WrappedPeriodReport
 import com.example.tsuki.data.local.WrappedSlideType
+import com.example.tsuki.ui.components.rememberListImageModel
 import com.example.tsuki.ui.player.ShareCardFormat
 import com.example.tsuki.ui.player.formatStatsTime
 import com.example.tsuki.ui.stats.archetypeTitleRes
@@ -69,12 +71,11 @@ import com.example.tsuki.ui.stats.captureWindowFallback
 import com.example.tsuki.ui.stats.shareBitmapPng
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun WrappedShareDialog(
     report: WrappedPeriodReport,
     slideType: WrappedSlideType,
-    dominantColor: Color,
-    accentColor: Color,
     periodLabel: String,
     onDismiss: () -> Unit
 ) {
@@ -91,8 +92,8 @@ fun WrappedShareDialog(
     ) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = Color(0xFF191922),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier
                 .padding(horizontal = 20.dp, vertical = 16.dp)
                 .widthIn(max = 420.dp)
@@ -132,8 +133,6 @@ fun WrappedShareDialog(
                     WrappedShareCardPreview(
                         report = report,
                         slideType = slideType,
-                        dominantColor = dominantColor,
-                        accentColor = accentColor,
                         periodLabel = periodLabel,
                         format = format
                     )
@@ -145,7 +144,7 @@ fun WrappedShareDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss, enabled = !isSharing) {
-                        Text(stringResource(R.string.common_close), color = Color(0xFFD6D6DE))
+                        Text(stringResource(R.string.common_close))
                     }
                     FilledTonalButton(
                         enabled = !isSharing,
@@ -171,7 +170,7 @@ fun WrappedShareDialog(
                         }
                     ) {
                         if (isSharing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            LoadingIndicator(modifier = Modifier.size(24.dp), color = LocalContentColor.current)
                         } else {
                             Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
@@ -188,8 +187,6 @@ fun WrappedShareDialog(
 private fun WrappedShareCardPreview(
     report: WrappedPeriodReport,
     slideType: WrappedSlideType,
-    dominantColor: Color,
-    accentColor: Color,
     periodLabel: String,
     format: ShareCardFormat
 ) {
@@ -198,24 +195,16 @@ private fun WrappedShareCardPreview(
         WrappedGranularity.MONTHLY -> stringResource(R.string.wrap_intro_monthly)
         else -> stringResource(R.string.wrap_intro_weekly)
     }
-    val primaryText = Color(0xFFF5F5F7)
-    val secondaryText = Color(0xFFC4C4CC)
+    val colors = wrappedSlideColors(slideType, MaterialTheme.colorScheme)
+    val primaryText = colors.content
+    val secondaryText = colors.content
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(ratio)
-            .clip(RoundedCornerShape(26.dp))
-            .background(Color(0xFF0E0E13))
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        dominantColor.copy(alpha = 0.45f),
-                        accentColor.copy(alpha = 0.22f),
-                        Color(0xFF0E0E13)
-                    )
-                )
-            )
+            .clip(MaterialTheme.shapes.extraLarge)
+            .background(colors.container)
     ) {
         Column(
             modifier = Modifier
@@ -231,11 +220,8 @@ private fun WrappedShareCardPreview(
                 Column {
                     Text(
                         text = kicker,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 2.sp
-                        ),
-                        color = accentColor
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = primaryText
                     )
                     Text(
                         text = if (report.isInProgress) {
@@ -249,7 +235,7 @@ private fun WrappedShareCardPreview(
                 }
                 Text(
                     text = "月 TSuki",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.labelLargeEmphasized,
                     color = primaryText
                 )
             }
@@ -270,12 +256,12 @@ private fun WrappedShareCardPreview(
                             )
                             Text(
                                 text = stringResource(R.string.wrap_top_song_kicker),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = accentColor
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                color = primaryText
                             )
                             Text(
                                 text = song.title,
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
+                                style = MaterialTheme.typography.titleLargeEmphasized,
                                 color = primaryText,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
@@ -299,18 +285,18 @@ private fun WrappedShareCardPreview(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             ShareArtwork(
-                                url = artist.artworkUrl,
+                                url = rememberArtistPhoto(artist.title, artist.artworkUrl),
                                 sizeDp = if (format == ShareCardFormat.STORY_9_16) 136 else 96,
                                 circular = true
                             )
                             Text(
                                 text = stringResource(R.string.wrap_top_artist_kicker),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = accentColor
+                                style = MaterialTheme.typography.labelMediumEmphasized,
+                                color = primaryText
                             )
                             Text(
                                 text = artist.title,
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
+                                style = MaterialTheme.typography.titleLargeEmphasized,
                                 color = primaryText,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
@@ -327,7 +313,7 @@ private fun WrappedShareCardPreview(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = formatStatsTime(report.totalTimeMs),
-                            style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Black),
+                            style = MaterialTheme.typography.displaySmallEmphasized,
                             color = primaryText,
                             maxLines = 1
                         )
@@ -343,13 +329,13 @@ private fun WrappedShareCardPreview(
                         )
                         report.personality?.let { p ->
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = accentColor.copy(alpha = 0.2f)
+                                shape = CircleShape,
+                                color = colors.accent,
+                                contentColor = colors.onAccent
                             ) {
                                 Text(
                                     text = stringResource(archetypeTitleRes(p.archetype)),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = primaryText,
+                                    style = MaterialTheme.typography.labelMediumEmphasized,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
@@ -362,12 +348,12 @@ private fun WrappedShareCardPreview(
                             ) {
                                 Text(
                                     text = "${idx + 1}",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Black),
-                                    color = accentColor
+                                    style = MaterialTheme.typography.titleSmallEmphasized,
+                                    color = primaryText
                                 )
                                 Text(
                                     text = "${song.title} · ${song.subtitle}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.bodySmallEmphasized,
                                     color = primaryText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -388,7 +374,7 @@ private fun WrappedShareCardPreview(
                 Text(
                     text = stringResource(R.string.stats_share_made_with),
                     style = MaterialTheme.typography.labelSmall,
-                    color = secondaryText.copy(alpha = 0.7f),
+                    color = secondaryText,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 )
             }
@@ -396,9 +382,10 @@ private fun WrappedShareCardPreview(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ShareArtwork(url: String?, sizeDp: Int, circular: Boolean) {
-    val shape = if (circular) CircleShape else RoundedCornerShape(18.dp)
+    val shape = if (circular) CircleShape else MaterialShapes.Cookie9Sided.toShape()
     if (!url.isNullOrBlank()) {
         AsyncImage(
             model = com.example.tsuki.ui.components.rememberListImageModel(url),
@@ -407,20 +394,20 @@ private fun ShareArtwork(url: String?, sizeDp: Int, circular: Boolean) {
             modifier = Modifier
                 .size(sizeDp.dp)
                 .clip(shape)
-                .background(Color(0xFF23232F))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         )
     } else {
         Box(
             modifier = Modifier
                 .size(sizeDp.dp)
                 .clip(shape)
-                .background(Color(0xFF23232F)),
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Rounded.MusicNote,
                 contentDescription = null,
-                tint = Color(0xFFA0A0AE),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(36.dp)
             )
         }

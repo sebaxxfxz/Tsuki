@@ -7,6 +7,7 @@ import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.LocalPlaylistManager
 import com.example.tsuki.data.local.LyricsDatabase
 import com.example.tsuki.data.local.RecognitionHistoryManager
+import com.example.tsuki.data.local.SearchHistoryPolicy
 import com.example.tsuki.data.local.SearchHistoryStore
 import com.example.tsuki.data.local.TSukiChannelSubscription
 import com.example.tsuki.data.local.TSukiSubscriptionRepository
@@ -16,16 +17,26 @@ import com.example.tsuki.domain.model.MediaTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
+import java.util.UUID
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object BackupManager {
 
-    private const val MAX_ZIP_ENTRIES = 64
-    private const val MAX_ZIP_BYTES = 512L * 1024L * 1024L
+    private const val MAX_ZIP_ENTRIES = 100_000
+    private const val MAX_PLAY_EVENTS = 20_000
+    private const val MAX_UNPACKED_BYTES = 512L * 1024L * 1024L
+
+    private val DATA_FILE = Regex(
+        "(.+\\.(json|db|sqlite3?)|music database)(-wal|-shm|-journal)?",
+        RegexOption.IGNORE_CASE
+    )
 
     fun filterBundle(
         bundle: BackupBundle,
@@ -40,7 +51,11 @@ object BackupManager {
         recognitions = if (options.recognitions) bundle.recognitions else emptyList(),
         searchHistory = if (options.searchHistory) bundle.searchHistory else emptyList(),
         subscriptions = if (options.subscriptions) bundle.subscriptions else emptyList(),
-        settings = if (options.settings || options.credentials) bundle.settings else null
+        settings = if (options.settings || options.credentials) {
+            bundle.settings?.let { DataStoreBackupHelper.filterSettings(it, options.settings, options.credentials) }
+        } else {
+            null
+        }
     )
 
     fun writeTsukiZip(bundle: BackupBundle, outputStream: OutputStream) {
@@ -59,26 +74,21 @@ object BackupManager {
         options: BackupExportOptions = BackupExportOptions()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val bundle = collectBundle(context, options)
-            when (format) {
-                BackupExportFormat.TSUKI_JSON -> {
-                    val text = UniversalBackupCodec.encodeTsukiJson(bundle)
-                    val output = context.contentResolver.openOutputStream(uri, "wt")
-                        ?: error("No se pudo abrir el archivo de destino")
-                    output.use { stream ->
-                        stream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                            writer.write(text)
-                            writer.flush()
-                        }
-                    }
+            val bundle = filterBundle(collectBundle(context, options), options)
+            val tmpDir = newTempDir(context)
+            try {
+                val staged = File(tmpDir, "export.bin")
+                when (format) {
+                    BackupExportFormat.TSUKI_JSON ->
+                        staged.writeText(UniversalBackupCodec.encodeTsukiJson(bundle), Charsets.UTF_8)
+                    BackupExportFormat.TSUKI_UNIVERSAL_ZIP -> writeTsukiZip(bundle, staged.outputStream())
                 }
-                BackupExportFormat.TSUKI_UNIVERSAL_ZIP -> {
-                    val output = context.contentResolver.openOutputStream(uri, "wt")
-                        ?: error("No se pudo abrir el archivo de destino")
-                    output.use { rawOut ->
-                        writeTsukiZip(bundle, rawOut)
-                    }
-                }
+                val output = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: error("No se pudo abrir el archivo de destino")
+                output.use { out -> staged.inputStream().use { it.copyTo(out) } }
+                Unit
+            } finally {
+                tmpDir.deleteRecursively()
             }
         }
     }
@@ -88,59 +98,56 @@ object BackupManager {
         options: BackupExportOptions = BackupExportOptions()
     ): BackupBundle {
         val playlists = if (options.playlists) {
-            LocalPlaylistManager.getInstance(context).getAllPlaylists().map { BackupPlaylist(it.name, it.tracks) }
+            com.example.tsuki.di.koinGet<LocalPlaylistManager>().getAllPlaylists().map { BackupPlaylist(it.name, it.tracks) }
         } else {
             emptyList()
         }
         val favorites = if (options.favorites) {
-            FavoritesManager.getInstance(context).getFavoriteTracks()
+            com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks()
         } else {
             emptyList()
         }
         val history = if (options.history) {
-            WatchHistoryManager.getInstance(context).getAllHistory()
+            com.example.tsuki.di.koinGet<WatchHistoryManager>().getAllHistory()
         } else {
             emptyList()
         }
         val playEvents = if (options.history) {
-            WatchHistoryManager.getInstance(context).getAllPlayEvents()
+            com.example.tsuki.di.koinGet<WatchHistoryManager>().getAllPlayEvents(MAX_PLAY_EVENTS)
         } else {
             emptyList()
         }
         val lyrics = if (options.lyrics) {
-            runCatching {
-                LyricsDatabase.getInstance(context).getAllCachedLyrics().map { rec ->
-                    BackupLyricsEntry(
-                        videoId = rec.videoId,
-                        title = rec.title,
-                        artist = rec.artist,
-                        lyricsRaw = rec.lyricsRaw,
-                        source = rec.source,
-                        offsetMs = rec.offsetMs
-                    )
-                }
-            }.getOrDefault(emptyList())
+            com.example.tsuki.di.koinGet<LyricsDatabase>().getAllCachedLyrics().map { rec ->
+                BackupLyricsEntry(
+                    videoId = rec.videoId,
+                    title = rec.title,
+                    artist = rec.artist,
+                    lyricsRaw = rec.lyricsRaw,
+                    source = rec.source,
+                    offsetMs = rec.offsetMs
+                )
+            }
         } else {
             emptyList()
         }
         val trackTags = if (options.tags) {
-            TrackTagsManager.getInstance(context).getAllTags()
+            com.example.tsuki.di.koinGet<TrackTagsManager>().getAllTags()
         } else {
             emptyList()
         }
         val recognitions = if (options.recognitions) {
-            RecognitionHistoryManager.getInstance(context).getAllEntries()
+            com.example.tsuki.di.koinGet<RecognitionHistoryManager>().getAllEntries()
         } else {
             emptyList()
         }
         val searchHistory = if (options.searchHistory) {
-            runCatching { SearchHistoryStore(context).history.first() }.getOrDefault(emptyList())
+            SearchHistoryStore(context).history.first()
         } else {
             emptyList()
         }
         val subscriptions = if (options.subscriptions) {
-            runCatching { TSukiSubscriptionRepository.getInstance(context).getAllSubscriptions().first() }
-                .getOrDefault(emptyList())
+            com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>().getAllSubscriptions().first()
                 .map { BackupSubscription(it.channelId, it.channelName, it.channelThumbnail) }
         } else {
             emptyList()
@@ -171,66 +178,107 @@ object BackupManager {
         )
     }
 
-    suspend fun importAll(
+    suspend fun inspectBackup(context: Context, uri: Uri): Result<BackupPreview> = withContext(Dispatchers.IO) {
+        runCatching { previewOf(loadBundle(context, uri)) }
+    }
+
+    suspend fun importBackup(
         context: Context,
         uri: Uri,
-        mode: MergeMode = MergeMode.MERGE
+        options: BackupExportOptions = BackupExportOptions()
     ): Result<ImportSummary> = withContext(Dispatchers.IO) {
-        runCatching {
-            val tmpDir = File(context.cacheDir, "backup_import_${System.currentTimeMillis()}").apply { mkdirs() }
-            try {
-                val inputFile = File(tmpDir, "incoming.bin")
-                val inputStream = context.contentResolver.openInputStream(uri)
-                    ?: error("No se pudo abrir el archivo de origen")
-                inputStream.use { inp ->
-                    inputFile.outputStream().use { out -> inp.copyTo(out) }
-                }
+        runCatching { applyBundle(context, filterBundle(loadBundle(context, uri), options)) }
+    }
 
-                val header = ByteArray(16)
-                val headerRead = inputFile.inputStream().use { it.read(header) }
-                val headSlice = if (headerRead > 0) header.copyOf(headerRead) else ByteArray(0)
+    internal fun previewOf(bundle: BackupBundle): BackupPreview {
+        val settings = bundle.settings ?: JsonObject(emptyMap())
+        return BackupPreview(
+            sourceFormat = bundle.sourceFormat,
+            exportedAt = bundle.exportedAt,
+            playlistsCount = bundle.playlists.size,
+            tracksCount = bundle.playlists.sumOf { it.tracks.size },
+            favoritesCount = bundle.favorites.size,
+            historyCount = bundle.watchHistory.size,
+            playEventsCount = bundle.playEvents.size,
+            lyricsCount = bundle.lyrics.size,
+            tagsCount = bundle.trackTags.size,
+            recognitionsCount = bundle.recognitions.size,
+            subscriptionsCount = bundle.subscriptions.size,
+            searchHistoryCount = bundle.searchHistory.size,
+            hasSettings = DataStoreBackupHelper.filterSettings(settings, general = true, credentials = false).isNotEmpty(),
+            hasCredentials = DataStoreBackupHelper.filterSettings(settings, general = false, credentials = true).isNotEmpty()
+        )
+    }
 
-                val bundle = when {
-                    UniversalBackupCodec.isZipMagic(headSlice) -> parseZipBackup(tmpDir, inputFile)
-                    UniversalBackupCodec.isSqliteMagic(headSlice) -> parseSqliteFile(inputFile, emptySet())
-                    else -> {
-                        val text = inputFile.readText(Charsets.UTF_8)
-                        UniversalBackupCodec.parseJson(text) ?: error("El archivo no contiene un backup válido")
-                    }
-                }
-
-                val summary = applyBundle(context, bundle)
-                val totalImported = summary.playlistsImported +
-                    summary.tracksImported +
-                    summary.favoritesImported +
-                    summary.watchHistoryImported +
-                    summary.playEventsImported +
-                    summary.recognitionsImported +
-                    summary.tagsImported +
-                    summary.lyricsImported +
-                    summary.subscriptionsImported +
-                    summary.searchHistoryImported +
-                    if (summary.settingsImported) 1 else 0
-
-                val isEmptyBundle = bundle.playlists.isEmpty() &&
-                    bundle.favorites.isEmpty() &&
-                    bundle.watchHistory.isEmpty() &&
-                    bundle.playEvents.isEmpty() &&
-                    bundle.lyrics.isEmpty() &&
-                    bundle.trackTags.isEmpty() &&
-                    bundle.recognitions.isEmpty() &&
-                    bundle.searchHistory.isEmpty() &&
-                    bundle.subscriptions.isEmpty() &&
-                    bundle.settings == null
-
-                if (totalImported == 0 && isEmptyBundle) {
-                    error("El backup no contenía datos reconocibles")
-                }
-                summary
-            } finally {
-                tmpDir.deleteRecursively()
+    private fun loadBundle(context: Context, uri: Uri): BackupBundle {
+        val tmpDir = newTempDir(context)
+        try {
+            val inputFile = File(tmpDir, "incoming.bin")
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: error("No se pudo abrir el archivo de origen")
+            inputStream.use { inp ->
+                inputFile.outputStream().use { out -> inp.copyTo(out) }
             }
+            return parseBackupFile(tmpDir, inputFile)
+        } finally {
+            tmpDir.deleteRecursively()
         }
+    }
+
+    private fun newTempDir(context: Context): File =
+        File(context.cacheDir, "backup_tmp_${UUID.randomUUID()}").apply { mkdirs() }
+
+    internal fun parseBackupFile(tmpDir: File, inputFile: File): BackupBundle {
+        val header = readHeader(inputFile)
+        val source = if (UniversalBackupCodec.isGzipMagic(header)) {
+            File(tmpDir, "gunzipped.bin").also { target ->
+                GZIPInputStream(inputFile.inputStream().buffered()).use { inp ->
+                    target.outputStream().use { out -> copyLimited(inp, out, 0L) }
+                }
+            }
+        } else {
+            inputFile
+        }
+        val sourceHeader = readHeader(source)
+        val bundle = when {
+            UniversalBackupCodec.isZipMagic(sourceHeader) -> parseZipBackup(tmpDir, source)
+            UniversalBackupCodec.isSqliteMagic(sourceHeader) -> parseSqliteFile(source, emptySet())
+            UniversalBackupCodec.looksLikeJsonObject(sourceHeader) ->
+                UniversalBackupCodec.parseJson(source.readText(Charsets.UTF_8))
+            else -> null
+        } ?: error("El archivo no contiene un backup válido")
+
+        val isEmpty = bundle.playlists.isEmpty() &&
+            bundle.favorites.isEmpty() &&
+            bundle.watchHistory.isEmpty() &&
+            bundle.playEvents.isEmpty() &&
+            bundle.lyrics.isEmpty() &&
+            bundle.trackTags.isEmpty() &&
+            bundle.recognitions.isEmpty() &&
+            bundle.searchHistory.isEmpty() &&
+            bundle.subscriptions.isEmpty() &&
+            bundle.settings.isNullOrEmpty()
+        if (isEmpty) error("El backup no contenía datos reconocibles")
+        return bundle
+    }
+
+    private fun readHeader(file: File): ByteArray {
+        val header = ByteArray(16)
+        val read = file.inputStream().use { it.read(header) }
+        return header.copyOf(read.coerceAtLeast(0))
+    }
+
+    private fun copyLimited(input: InputStream, output: OutputStream, alreadyRead: Long): Long {
+        var total = alreadyRead
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > MAX_UNPACKED_BYTES) error("El archivo excede el tamaño máximo permitido")
+            output.write(buf, 0, read)
+        }
+        return total
     }
 
     private fun parseZipBackup(tmpDir: File, zipFile: File): BackupBundle {
@@ -250,19 +298,11 @@ object BackupManager {
                 }
                 if (!entry.isDirectory) {
                     val baseName = name.substringAfterLast('/').substringAfterLast('\\')
-                    if (baseName.isNotBlank()) {
+                    val target = File(extractDir, baseName)
+                    val nested = '/' in name || '\\' in name
+                    if (baseName.isNotBlank() && (!nested || DATA_FILE.matches(baseName) && !target.exists())) {
                         entryNames.add(baseName)
-                        val target = File(extractDir, baseName)
-                        val buf = ByteArray(16 * 1024)
-                        target.outputStream().use { out ->
-                            while (true) {
-                                val read = zis.read(buf)
-                                if (read <= 0) break
-                                totalBytes += read
-                                if (totalBytes > MAX_ZIP_BYTES) error("El archivo ZIP excede el tamaño máximo permitido")
-                                out.write(buf, 0, read)
-                            }
-                        }
+                        target.outputStream().use { out -> totalBytes = copyLimited(zis, out, totalBytes) }
                     }
                 }
                 zis.closeEntry()
@@ -300,7 +340,11 @@ object BackupManager {
     }
 
     private fun parseSqliteFile(dbFile: File, zipEntryNames: Set<String>): BackupBundle {
-        val db = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        val db = SQLiteDatabase.openDatabase(
+            dbFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+        )
         return try {
             ForeignSqliteBackupParser.parse(AndroidSqliteTableReader(db), zipEntryNames)
         } finally {
@@ -309,14 +353,14 @@ object BackupManager {
     }
 
     private suspend fun applyBundle(context: Context, bundle: BackupBundle): ImportSummary {
-        val playlistManager = LocalPlaylistManager.getInstance(context)
-        val favoritesManager = FavoritesManager.getInstance(context)
-        val watchManager = WatchHistoryManager.getInstance(context)
-        val recognitionManager = RecognitionHistoryManager.getInstance(context)
-        val tagsManager = TrackTagsManager.getInstance(context)
-        val lyricsDb = LyricsDatabase.getInstance(context)
+        val playlistManager = com.example.tsuki.di.koinGet<LocalPlaylistManager>()
+        val favoritesManager = com.example.tsuki.di.koinGet<FavoritesManager>()
+        val watchManager = com.example.tsuki.di.koinGet<WatchHistoryManager>()
+        val recognitionManager = com.example.tsuki.di.koinGet<RecognitionHistoryManager>()
+        val tagsManager = com.example.tsuki.di.koinGet<TrackTagsManager>()
+        val lyricsDb = com.example.tsuki.di.koinGet<LyricsDatabase>()
         val searchStore = SearchHistoryStore(context)
-        val subRepo = TSukiSubscriptionRepository.getInstance(context)
+        val subRepo = com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>()
 
         var playlistsImported = 0
         var tracksImported = 0
@@ -366,8 +410,14 @@ object BackupManager {
         }
 
         var playEventsImported = 0
-        for (ev in bundle.playEvents.take(5000)) {
-            if (ev.playTimeMs > 0L) {
+        if (bundle.playEvents.isNotEmpty()) {
+            val freeSlots = (MAX_PLAY_EVENTS - watchManager.getAllPlayEvents(MAX_PLAY_EVENTS).size).coerceAtLeast(0)
+            val incoming = bundle.playEvents
+                .filter { it.playTimeMs > 0L }
+                .sortedByDescending { it.timestamp }
+                .take(freeSlots)
+                .asReversed()
+            for (ev in incoming) {
                 val inserted = watchManager.importPlayEventIfAbsent(
                     videoId = ev.videoId,
                     title = ev.title,
@@ -413,7 +463,7 @@ object BackupManager {
 
         var searchHistoryImported = 0
         val existingQueries = runCatching { searchStore.history.first().toSet() }.getOrDefault(emptySet())
-        for (q in bundle.searchHistory.reversed()) {
+        for (q in bundle.searchHistory.take(SearchHistoryPolicy.MAX_ENTRIES).reversed()) {
             if (q !in existingQueries) {
                 searchStore.add(q)
                 searchHistoryImported++
@@ -433,7 +483,7 @@ object BackupManager {
         }
 
         var settingsImported = false
-        bundle.settings?.let { settingsObj ->
+        bundle.settings?.takeIf { it.isNotEmpty() }?.let { settingsObj ->
             DataStoreBackupHelper.restoreSettings(context, settingsObj, includeSensitive = true)
             settingsImported = true
         }

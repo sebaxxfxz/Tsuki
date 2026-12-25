@@ -6,6 +6,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import androidx.collection.LruCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.drawable.toBitmap
 import androidx.palette.graphics.Palette
@@ -33,6 +34,20 @@ data class PlayerColors(
     val accent: Color,
     val backdrop: PlayerBackdropPalette = PlayerBackdropPalette(dominant, accent, dominant, dominant)
 )
+
+fun lerpPlayerColors(from: PlayerColors, to: PlayerColors, fraction: Float): PlayerColors {
+    val t = fraction.coerceIn(0f, 1f)
+    return PlayerColors(
+        dominant = lerp(from.dominant, to.dominant, t),
+        accent = lerp(from.accent, to.accent, t),
+        backdrop = PlayerBackdropPalette(
+            primary = lerp(from.backdrop.primary, to.backdrop.primary, t),
+            secondary = lerp(from.backdrop.secondary, to.backdrop.secondary, t),
+            tertiary = lerp(from.backdrop.tertiary, to.backdrop.tertiary, t),
+            quaternary = lerp(from.backdrop.quaternary, to.backdrop.quaternary, t)
+        )
+    )
+}
 
 val playerPaletteCache = LruCache<String, Pair<Color, Color>>(120)
 
@@ -207,6 +222,10 @@ object PlayerColorManager {
         val samples = palette.swatches.map { SwatchSample(it.rgb, it.population) }
         val backdrop = PlayerPaletteSelector.selectBackdropPalette(samples, domColor, accColor)
         return PlayerColors(domColor, accColor, backdrop)
+    }
+
+    fun evict(artworkUrl: String) {
+        cache.remove(artworkUrl)
     }
 
     suspend fun getOrExtract(

@@ -155,8 +155,23 @@ object DisplayRefreshRateManager {
         return modes.firstOrNull { it.modeId == selectedInfo.modeId }
     }
 
-    fun applyRefreshRate(activity: Activity, mode: RefreshRateMode = RefreshRateMode.MAX) {
+    private var aodActive = false
+    private var requestedMode = RefreshRateMode.SYSTEM
+
+    fun applyAodRefreshRate(activity: Activity) {
+        aodActive = true
+        applyRefreshRate(activity, requestedMode)
+    }
+
+    fun restoreAfterAod(activity: Activity) {
+        aodActive = false
+        applyRefreshRate(activity, requestedMode)
+    }
+
+    fun applyRefreshRate(activity: Activity, requested: RefreshRateMode = RefreshRateMode.MAX) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        requestedMode = requested
+        val mode = if (aodActive) RefreshRateMode.SYSTEM else requested
         try {
             val targetMode = findBestMode(activity, mode)
             val window = activity.window ?: return

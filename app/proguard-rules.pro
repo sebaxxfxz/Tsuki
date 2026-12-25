@@ -46,3 +46,4 @@
 }
 -keep class io.ktor.** { *; }
 -keep class com.mocharealm.** { *; }
+-keep class ai.onnxruntime.** { *; }

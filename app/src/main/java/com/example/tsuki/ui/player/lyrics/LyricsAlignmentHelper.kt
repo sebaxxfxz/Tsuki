@@ -1,6 +1,13 @@
 package com.example.tsuki.ui.player.lyrics
 
+import androidx.compose.ui.Alignment
 import com.example.tsuki.domain.model.LyricsEntry
+
+internal fun agentAlignment(agent: String?): Alignment.Horizontal = when (agent?.lowercase()) {
+    "v2" -> Alignment.End
+    "v1000" -> Alignment.CenterHorizontally
+    else -> Alignment.Start
+}
 
 fun findActiveLyricEntryIndex(lyrics: List<LyricsEntry>, positionMs: Long): Int {
     if (!lyrics.hasTimedLyrics()) return -1

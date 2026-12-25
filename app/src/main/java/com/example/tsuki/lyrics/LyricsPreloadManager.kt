@@ -15,8 +15,8 @@ import kotlinx.coroutines.launch
 
 class LyricsPreloadManager(context: Context) {
 
-    private val lyricsHelper = LyricsHelper.getInstance(context)
-    private val db = LyricsDatabase.getInstance(context)
+    private val lyricsHelper = com.example.tsuki.di.koinGet<LyricsHelper>()
+    private val db = com.example.tsuki.di.koinGet<LyricsDatabase>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var preloadJob: Job? = null
 
@@ -39,7 +39,8 @@ class LyricsPreloadManager(context: Context) {
                         title = track.title,
                         artist = track.artist,
                         durationSeconds = track.durationSeconds,
-                        preferredProvider = preferredProvider
+                        preferredProvider = preferredProvider,
+                        localUri = track.streamUrl
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e

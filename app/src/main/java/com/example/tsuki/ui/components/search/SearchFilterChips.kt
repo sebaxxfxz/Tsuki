@@ -1,6 +1,14 @@
 package com.example.tsuki.ui.components.search
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,26 +19,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,7 +56,6 @@ import com.example.tsuki.search.VideoDateFilter
 import com.example.tsuki.search.VideoDurationFilter
 import com.example.tsuki.search.VideoOrder
 import com.example.tsuki.search.VideoSearchFilters
-import com.example.tsuki.ui.components.M3MotionTokens
 
 data class SearchChipItem<T>(
     val id: T,
@@ -64,93 +71,95 @@ fun <T> SearchFilterChipsRow(
     secondaryFilterCount: Int = 0,
     onSecondaryFiltersClick: (() -> Unit)? = null
 ) {
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val listState = rememberLazyListState()
+    val selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    val tabCount = items.size + if (onSecondaryFiltersClick != null) 1 else 0
+    LaunchedEffect(selectedIndex) {
+        listState.animateScrollToItem((selectedIndex - 1).coerceAtLeast(0))
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
     ) {
-        items(items = items, key = { it.label }) { item ->
-            val selected = item.id == selectedId
-            val scale by animateFloatAsState(
-                targetValue = if (selected) 1.02f else 1f,
-                animationSpec = M3MotionTokens.spatialFast(),
-                label = "chipScale"
-            )
-            FilterChip(
-                selected = selected,
-                onClick = { onSelect(item.id) },
-                label = {
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        LazyRow(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    val fade = 24.dp.toPx()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.Black, Color.Transparent),
+                            startX = size.width - fade,
+                            endX = size.width
+                        ),
+                        topLeft = Offset(size.width - fade, 0f),
+                        size = Size(fade, size.height),
+                        blendMode = BlendMode.DstIn
                     )
                 },
-                shape = RoundedCornerShape(50),
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
-                modifier = Modifier.graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-            )
-        }
-        if (onSecondaryFiltersClick != null) {
-            item(key = "secondary_filters_chip") {
-                val active = secondaryFilterCount > 0
-                val filtersLabel = stringResource(R.string.search_filters)
-                val activeA11y = if (active) {
-                    "$filtersLabel, ${stringResource(R.string.search_filters_active_a11y, secondaryFilterCount)}"
-                } else {
-                    filtersLabel
-                }
-                FilterChip(
-                    selected = active,
-                    onClick = onSecondaryFiltersClick,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    label = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = filtersLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                            )
-                            if (active) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary
-                                ) {
-                                    Text(
-                                        text = secondaryFilterCount.toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(50),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    ),
-                    modifier = Modifier.semantics { contentDescription = activeA11y }
+            contentPadding = PaddingValues(start = 16.dp, end = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            itemsIndexed(items = items, key = { _, item -> item.label }) { index, item ->
+                SearchTab(
+                    label = item.label,
+                    selected = item.id == selectedId,
+                    index = index,
+                    count = tabCount,
+                    onClick = { onSelect(item.id) }
                 )
             }
+            if (onSecondaryFiltersClick != null) {
+                item(key = "secondary_filters_chip") {
+                    val active = secondaryFilterCount > 0
+                    val filtersLabel = stringResource(R.string.search_filters)
+                    val activeA11y = if (active) {
+                        "$filtersLabel, ${stringResource(R.string.search_filters_active_a11y, secondaryFilterCount)}"
+                    } else {
+                        filtersLabel
+                    }
+                    SearchTab(
+                        label = if (active) "$filtersLabel ($secondaryFilterCount)" else filtersLabel,
+                        selected = active,
+                        index = items.size,
+                        count = tabCount,
+                        onClick = onSecondaryFiltersClick,
+                        modifier = Modifier.semantics { contentDescription = activeA11y }
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SearchTab(
+    label: String,
+    selected: Boolean,
+    index: Int,
+    count: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    ToggleButton(
+        checked = selected,
+        onCheckedChange = { onClick() },
+        shapes = when (index) {
+            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+            count - 1 -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+        },
+        colors = ToggleButtonDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
+        modifier = modifier.semantics { role = Role.Tab }
+    ) {
+        Text(text = label, maxLines = 1)
     }
 }
 

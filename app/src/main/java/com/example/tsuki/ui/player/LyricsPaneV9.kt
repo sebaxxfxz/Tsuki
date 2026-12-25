@@ -5,6 +5,7 @@ import android.database.ContentObserver
 import android.media.AudioManager
 import android.os.Handler
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.example.tsuki.R
@@ -41,6 +43,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.tsuki.domain.model.LyricsEntry
 import com.example.tsuki.ui.components.M3WavySlider
+
+@Composable
+internal fun LyricsTonalSheet(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+        modifier = modifier,
+        content = content
+    )
+}
 
 @Composable
 fun LyricsPaneV9(
@@ -61,7 +74,7 @@ fun LyricsPaneV9(
     val progress = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
     var dragValue by remember { androidx.compose.runtime.mutableStateOf<Float?>(null) }
     Column(modifier = modifier.fillMaxSize()) {
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        LyricsTonalSheet(modifier = Modifier.weight(1f).fillMaxWidth()) {
             SyncedLyricsView(
                 lyrics = lyrics,
                 currentPositionMs = currentPosition,
@@ -71,6 +84,7 @@ fun LyricsPaneV9(
                 playbackSpeed = playbackSpeed,
                 livePositionProvider = livePositionProvider,
                 videoId = videoId,
+                verticalFade = true,
                 modifier = Modifier.fillMaxSize()
             )
         }

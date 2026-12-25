@@ -113,7 +113,6 @@ fun ResumeWatchingCard(
                         text = stringResource(R.string.wrap_plays_count, playCount),
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                     )
@@ -135,7 +134,6 @@ fun ResumeWatchingCard(
                         text = timeText,
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     )

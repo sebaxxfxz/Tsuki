@@ -24,7 +24,8 @@ class CanvasResolutionEngineTest {
             song: String,
             artist: String,
             album: String?,
-            storefront: String
+            storefront: String,
+            durationMs: Long?
         ): CanvasArtwork? {
             songCalls.add(listOf(song, artist, album, storefront))
             return onSong(song, artist, album, storefront)
@@ -36,7 +37,7 @@ class CanvasResolutionEngineTest {
     ) : ProxyCanvasGateway {
         val songCalls = mutableListOf<Triple<String, String, String>>()
 
-        override suspend fun fetchBySong(song: String, artist: String, storefront: String): CanvasArtwork? {
+        override suspend fun fetchBySong(song: String, artist: String, storefront: String, durationMs: Long?): CanvasArtwork? {
             songCalls.add(Triple(song, artist, storefront))
             return onSong(song, artist, storefront)
         }
@@ -49,7 +50,7 @@ class CanvasResolutionEngineTest {
         val songCalls = mutableListOf<Triple<String, String, String?>>()
         val albumCalls = mutableListOf<Pair<String, String>>()
 
-        override suspend fun fetchBySong(song: String, artist: String, album: String?): CanvasArtwork? {
+        override suspend fun fetchBySong(song: String, artist: String, album: String?, durationMs: Long?): CanvasArtwork? {
             songCalls.add(Triple(song, artist, album))
             return onSong(song, artist, album)
         }
@@ -298,5 +299,27 @@ class CanvasResolutionEngineTest {
         assertEquals(tidalAlbum, result)
         assertEquals(listOf("mx", "us"), apple.albumCalls.map { it.third })
         assertEquals(1, tidal.albumCalls.size)
+    }
+
+    @Test
+    fun tierOneRejectsNonExactAlbumAndFallsBackToSong() = runBlocking {
+        val liveEp = CanvasArtwork(
+            name = "Foo (Studio Live Session) - EP",
+            artist = "Artist A",
+            albumId = "70",
+            albumName = "Foo (Studio Live Session) - EP",
+            animated = "https://cdn.example/live.m3u8",
+            animatedVertical = null
+        )
+        val apple = FakeAppleGateway(onAlbum = { _, _, _ -> liveEp })
+        val engine = CanvasResolutionEngine(
+            appleGateway = apple,
+            proxyGateway = FakeProxyGateway(),
+            tidalGateway = FakeTidalGateway(),
+            defaultStorefront = { "us" }
+        )
+
+        assertNull(engine.resolveForTrack("t8", "Bar", "Artist A", "Foo"))
+        assertEquals(1, apple.songCalls.size)
     }
 }

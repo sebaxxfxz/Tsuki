@@ -89,7 +89,7 @@ object YouLyPlusLyricsProvider : LyricsProvider {
         json.optString("lrcWordByWord", "").takeIf { it.isNotBlank() }?.let { return it }
         val lyricsNode = json.opt("lyrics")
         if (lyricsNode is JSONArray) {
-            jsonArrayToEnhancedLrc(lyricsNode)?.let { return it }
+            jsonArrayToEnhancedLrc(lyricsNode, singerLabels(json))?.let { return it }
         }
         json.optString("lrc", "").takeIf { it.isNotBlank() }?.let { return it }
         json.optString("syncedLyrics", "").takeIf { it.isNotBlank() }?.let { return it }
@@ -100,7 +100,16 @@ object YouLyPlusLyricsProvider : LyricsProvider {
         return null
     }
 
-    private fun jsonArrayToEnhancedLrc(items: JSONArray): String? {
+    private fun singerLabels(json: JSONObject): Map<String, String> {
+        val agents = json.optJSONObject("metadata")?.optJSONObject("agents") ?: return emptyMap()
+        if (agents.length() < 2) return emptyMap()
+        val declarations = agents.keys().asSequence().toList()
+            .sortedBy { it.removePrefix("v").toIntOrNull() ?: Int.MAX_VALUE }
+            .map { it to agents.optJSONObject(it)?.optString("type") }
+        return LyricsUtils.agentAliases(declarations)
+    }
+
+    private fun jsonArrayToEnhancedLrc(items: JSONArray, singers: Map<String, String> = emptyMap()): String? {
         val sb = StringBuilder()
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
@@ -109,6 +118,7 @@ object YouLyPlusLyricsProvider : LyricsProvider {
             val lineText = item.optString("text", "")
             val syllabus = item.optJSONArray("syllabus")
             sb.append('[').append(formatTime(time)).append(']')
+            singers[item.optJSONObject("element")?.optString("singer")]?.let { sb.append(it).append(": ") }
             if (syllabus != null && syllabus.length() > 0) {
                 var wroteWord = false
                 for (j in 0 until syllabus.length()) {

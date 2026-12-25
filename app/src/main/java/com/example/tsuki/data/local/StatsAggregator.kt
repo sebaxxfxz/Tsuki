@@ -6,6 +6,7 @@ import java.util.TimeZone
 object StatsAggregator {
 
     private const val DAY_MS = 24L * 3600L * 1000L
+    private const val HEATMAP_WEEKS = 53
     private const val MARATHON_SESSION_MS = 45L * 60L * 1000L
 
     data class AggregatedEvents(
@@ -81,6 +82,21 @@ object StatsAggregator {
         val diff = if (dow == Calendar.SUNDAY) 6 else dow - Calendar.MONDAY
         cal.add(Calendar.DAY_OF_YEAR, -diff)
         return cal.timeInMillis
+    }
+
+    fun heatmapStart(nowMs: Long, timeZone: TimeZone = TimeZone.getDefault()): Long =
+        WatchHistoryManager.weekStartWeeksAgo(startOfWeek(nowMs, timeZone), HEATMAP_WEEKS - 1, timeZone)
+
+    fun heatmapWeeks(nowMs: Long, timeZone: TimeZone = TimeZone.getDefault()): List<List<Long>> {
+        val today = startOfDay(nowMs, timeZone)
+        val cal = Calendar.getInstance(timeZone)
+        cal.timeInMillis = heatmapStart(nowMs, timeZone)
+        val days = ArrayList<Long>(HEATMAP_WEEKS * 7)
+        while (cal.timeInMillis <= today) {
+            days.add(startOfDay(cal.timeInMillis, timeZone))
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return days.chunked(7)
     }
 
     fun startOfMonth(tsMs: Long, timeZone: TimeZone = TimeZone.getDefault()): Long {
@@ -185,6 +201,11 @@ object StatsAggregator {
         val allChunks = ArrayList<PlayChunk>(events.size)
         val cal = Calendar.getInstance(timeZone)
 
+        val albumByVideo = HashMap<String, String>()
+        for (event in events) {
+            if (event.album.isNotBlank()) albumByVideo.putIfAbsent(event.videoId, event.album.trim())
+        }
+
         var totalMs = 0L
         var firstAlbumMs: Long? = null
         var approximate = false
@@ -237,7 +258,7 @@ object StatsAggregator {
                 artistAcc.videos.getOrPut(event.videoId) { mutableListOf() }.add(chunk)
             }
 
-            val cleanAlbum = event.album.trim()
+            val cleanAlbum = event.album.trim().ifBlank { albumByVideo[event.videoId].orEmpty() }
             if (cleanAlbum.isNotBlank()) {
                 val prevFirst = firstAlbumMs
                 if (prevFirst == null || event.timestampMs < prevFirst) {
@@ -721,7 +742,7 @@ object StatsAggregator {
 
         val daily = computeDailyActivity(periodEvents, timeZone = timeZone)
         val streaks = computeStreaks(daily, nowMs = nowMs.coerceAtMost(periodEndMs), timeZone = timeZone)
-        val discoveries = computeDiscoveries(periodEvents, priorArtistKeys, limit = 5)
+        val discoveries = computeDiscoveries(periodEvents, priorArtistKeys, limit = Int.MAX_VALUE)
         val personality = computePersonality(
             totals = agg.totals,
             hourDistribution = agg.hourDistribution,

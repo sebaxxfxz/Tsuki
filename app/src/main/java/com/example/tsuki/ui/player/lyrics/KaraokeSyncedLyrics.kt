@@ -175,6 +175,7 @@ fun rememberSmoothPositionState(
     basePositionMsProvider: () -> Long,
     isPlaying: Boolean,
     playbackSpeed: Float,
+    tickIntervalMs: Long = 0L,
 ): androidx.compose.runtime.State<Long> {
     val positionState = remember { androidx.compose.runtime.mutableStateOf(basePositionMsProvider().coerceAtLeast(0L)) }
     val latestProvider = androidx.compose.runtime.rememberUpdatedState(basePositionMsProvider)
@@ -195,14 +196,19 @@ fun rememberSmoothPositionState(
                     kotlinx.coroutines.delay(250)
                     continue
                 }
-                withFrameNanos { frameTimeNanos ->
-                    val smoothed = clock.update(
+                val sample = { sampleNanos: Long ->
+                    positionState.value = clock.update(
                         sourcePositionMs = rawPositionMs,
-                        sampleTimeNanos = frameTimeNanos,
+                        sampleTimeNanos = sampleNanos,
                         speed = playbackSpeed,
                         isAdvancing = isPlaying
                     )
-                    positionState.value = smoothed
+                }
+                if (tickIntervalMs > 0L) {
+                    sample(System.nanoTime())
+                    kotlinx.coroutines.delay(tickIntervalMs)
+                } else {
+                    withFrameNanos(sample)
                 }
             }
         }

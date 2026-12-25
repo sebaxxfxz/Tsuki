@@ -1,6 +1,7 @@
 package com.example.tsuki.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,38 +19,47 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PauseCircle
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,10 +69,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,9 +93,8 @@ import com.example.tsuki.discord.DiscordSettingsState
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.playback.PlayerController
 import com.example.tsuki.ui.components.DiscordWebLoginSheet
-import com.example.tsuki.ui.components.settings.ListPreference
-import com.example.tsuki.ui.components.settings.SettingsGroup
-import com.example.tsuki.ui.components.settings.TogglePreference
+import com.example.tsuki.ui.components.rememberAvatarImageModel
+import com.example.tsuki.ui.components.rememberListImageModel
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,12 +107,11 @@ fun DiscordSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val authStore = remember(context) { DiscordAuthStore.getInstance(context) }
+    val authStore = remember(context) { com.example.tsuki.di.koinGet<DiscordAuthStore>() }
 
     val settings by authStore.settingsFlow.collectAsStateWithLifecycle(initialValue = DiscordSettingsState())
     val runtimeState by DiscordPresenceManager.runtimeState.collectAsStateWithLifecycle(initialValue = DiscordRuntimeState())
     val playerState by playerController.uiState.collectAsStateWithLifecycle()
-    val playbackTick by playerController.playbackTick.collectAsStateWithLifecycle()
 
     var showWebLogin by remember { mutableStateOf(false) }
     var showTokenDialog by remember { mutableStateOf(false) }
@@ -137,12 +148,13 @@ fun DiscordSettingsScreen(
                 title = {
                     Text(
                         text = stringResource(R.string.discord_screen_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.headlineMediumEmphasized,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.common_back)
@@ -150,7 +162,8 @@ fun DiscordSettingsScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.background
                 )
             )
         }
@@ -158,12 +171,16 @@ fun DiscordSettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(top = padding.calculateTopPadding()),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 8.dp,
+                bottom = padding.calculateBottomPadding() + 120.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item {
+            item(key = "account") {
                 DiscordAccountCard(
                     settings = settings,
                     runtimeState = runtimeState,
@@ -183,7 +200,8 @@ fun DiscordSettingsScreen(
                 )
             }
 
-            item {
+            item(key = "preview") {
+                val playbackTick by playerController.playbackTick.collectAsStateWithLifecycle()
                 DiscordPresencePreviewCard(
                     settings = settings,
                     track = playerState.currentTrack,
@@ -193,13 +211,16 @@ fun DiscordSettingsScreen(
                 )
             }
 
-            item {
-                SettingsGroup(
-                    title = stringResource(R.string.discord_group_behavior),
-                    icon = Icons.Rounded.Tune,
-                    modifier = Modifier
-                ) {
-                    TogglePreference(
+            item(key = "behavior") {
+                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                    Text(
+                        text = stringResource(R.string.discord_group_behavior),
+                        style = MaterialTheme.typography.titleLargeEmphasized,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
+                    )
+                    DiscordToggleItem(
+                        index = 0,
                         title = stringResource(R.string.discord_enable_title),
                         subtitle = stringResource(R.string.discord_enable_sub),
                         icon = Icons.Rounded.Forum,
@@ -215,7 +236,8 @@ fun DiscordSettingsScreen(
                             }
                         }
                     )
-                    TogglePreference(
+                    DiscordToggleItem(
+                        index = 1,
                         title = stringResource(R.string.discord_show_paused_title),
                         subtitle = stringResource(R.string.discord_show_paused_sub),
                         icon = Icons.Rounded.PauseCircle,
@@ -228,7 +250,8 @@ fun DiscordSettingsScreen(
                             }
                         }
                     )
-                    TogglePreference(
+                    DiscordToggleItem(
+                        index = 2,
                         title = stringResource(R.string.discord_timestamps_title),
                         subtitle = stringResource(R.string.discord_timestamps_sub),
                         icon = Icons.Rounded.Schedule,
@@ -241,25 +264,20 @@ fun DiscordSettingsScreen(
                             }
                         }
                     )
-                    ListPreference(
-                        title = stringResource(R.string.discord_status_title),
-                        subtitle = statusLabel(settings.onlineStatus),
-                        icon = Icons.Rounded.Public,
-                        selectedValue = settings.onlineStatus.wireValue,
-                        entries = listOf(
-                            DiscordOnlineStatus.ONLINE.wireValue to stringResource(R.string.discord_status_online),
-                            DiscordOnlineStatus.IDLE.wireValue to stringResource(R.string.discord_status_idle),
-                            DiscordOnlineStatus.DND.wireValue to stringResource(R.string.discord_status_dnd)
-                        ),
-                        enabled = settings.enabled,
-                        onValueChange = { value ->
-                            scope.launch {
-                                authStore.setOnlineStatus(DiscordOnlineStatus.fromWire(value))
-                                DiscordPresenceManager.refreshFromPlayer(context, force = true)
-                            }
-                        }
-                    )
                 }
+            }
+
+            item(key = "status") {
+                DiscordStatusSelector(
+                    selected = settings.onlineStatus,
+                    enabled = settings.enabled,
+                    onSelect = { status ->
+                        scope.launch {
+                            authStore.setOnlineStatus(status)
+                            DiscordPresenceManager.refreshFromPlayer(context, force = true)
+                        }
+                    }
+                )
             }
         }
     }
@@ -286,6 +304,75 @@ fun DiscordSettingsScreen(
 }
 
 @Composable
+private fun DiscordToggleItem(
+    index: Int,
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
+) {
+    SegmentedListItem(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        enabled = enabled,
+        shapes = ListItemDefaults.segmentedShapes(index = index, count = 3),
+        colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        leadingContent = { Icon(imageVector = icon, contentDescription = null) },
+        supportingContent = { Text(subtitle) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(title)
+    }
+}
+
+@Composable
+private fun DiscordStatusSelector(
+    selected: DiscordOnlineStatus,
+    enabled: Boolean,
+    onSelect: (DiscordOnlineStatus) -> Unit
+) {
+    val options = listOf(DiscordOnlineStatus.ONLINE, DiscordOnlineStatus.IDLE, DiscordOnlineStatus.DND)
+    Column(
+        modifier = Modifier.padding(top = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.discord_status_title),
+            style = MaterialTheme.typography.titleLargeEmphasized,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+        ) {
+            options.forEachIndexed { index, status ->
+                ToggleButton(
+                    checked = selected == status,
+                    onCheckedChange = { if (selected != status) onSelect(status) },
+                    enabled = enabled,
+                    shapes = when (index) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .semantics { role = Role.RadioButton }
+                ) {
+                    Text(text = statusLabel(status), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun DiscordAccountCard(
     settings: DiscordSettingsState,
     runtimeState: DiscordRuntimeState,
@@ -297,45 +384,53 @@ private fun DiscordAccountCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                val avatarShape = MaterialShapes.Cookie9Sided.toShape()
                 if (settings.avatarUrl.isNotBlank()) {
                     AsyncImage(
-                        model = com.example.tsuki.ui.components.rememberAvatarImageModel(settings.avatarUrl),
+                        model = rememberAvatarImageModel(settings.avatarUrl),
                         contentDescription = null,
                         modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape),
+                            .size(72.dp)
+                            .clip(avatarShape),
                         contentScale = ContentScale.Crop
                     )
                 } else {
-                    Surface(
-                        modifier = Modifier.size(52.dp),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(avatarShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Forum,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Forum,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(32.dp)
+                        )
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     val primaryName = if (settings.isConnected) {
                         settings.displayName.ifBlank { settings.username }.ifBlank { "Discord" }
                     } else {
@@ -343,8 +438,7 @@ private fun DiscordAccountCard(
                     }
                     Text(
                         text = primaryName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleLargeEmphasized,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -355,30 +449,29 @@ private fun DiscordAccountCard(
                     }
                     Text(
                         text = secondaryLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    DiscordStatusPill(
+                        isConnected = settings.isConnected,
+                        enabled = settings.enabled,
+                        runtimeState = runtimeState
+                    )
                 }
-
-                DiscordStatusPill(
-                    isConnected = settings.isConnected,
-                    enabled = settings.enabled,
-                    runtimeState = runtimeState
-                )
             }
 
             if (runtimeState.status == DiscordConnectionStatus.ERROR && !runtimeState.lastError.isNullOrBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = runtimeState.lastError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(16.dp)
                     )
                 }
             }
@@ -386,62 +479,42 @@ private fun DiscordAccountCard(
             if (isAuthenticating) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    LoadingIndicator(color = LocalContentColor.current)
                     Text(
                         text = stringResource(R.string.discord_verifying_token),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 }
-            } else if (!settings.isConnected) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = onWebLoginClick,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.discord_login_btn),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    OutlinedButton(onClick = onPasteTokenClick) {
-                        Text(
-                            text = stringResource(R.string.discord_paste_token_btn),
-                            maxLines = 1
-                        )
-                    }
-                }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onRefreshClick,
-                        modifier = Modifier.weight(1f)
+                val connected = settings.isConnected
+                val height = ButtonDefaults.MediumContainerHeight
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = if (connected) onRefreshClick else onWebLoginClick,
+                        shapes = ButtonDefaults.shapesFor(height),
+                        contentPadding = ButtonDefaults.contentPaddingFor(height, hasStartIcon = true),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = height)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
+                            imageVector = if (connected) Icons.Rounded.Refresh else Icons.Rounded.Forum,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(ButtonDefaults.iconSizeFor(height))
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(ButtonDefaults.iconSpacingFor(height)))
                         Text(
-                            text = stringResource(R.string.discord_refresh_btn),
-                            maxLines = 1
+                            text = stringResource(if (connected) R.string.discord_refresh_btn else R.string.discord_login_btn),
+                            style = ButtonDefaults.textStyleFor(height)
                         )
                     }
-                    OutlinedButton(onClick = onDisconnectClick) {
-                        Text(
-                            text = stringResource(R.string.discord_disconnect_btn),
-                            maxLines = 1
-                        )
+                    TextButton(
+                        onClick = if (connected) onDisconnectClick else onPasteTokenClick,
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text(text = stringResource(if (connected) R.string.discord_disconnect_btn else R.string.discord_paste_token_btn))
                     }
                 }
             }
@@ -478,8 +551,8 @@ private fun DiscordStatusPill(
         )
         runtimeState.status == DiscordConnectionStatus.CONNECTED -> Triple(
             stringResource(R.string.discord_pill_live),
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.onPrimaryContainer
+            MaterialTheme.colorScheme.primary,
+            MaterialTheme.colorScheme.onPrimary
         )
         else -> Triple(
             stringResource(R.string.discord_pill_ready),
@@ -488,14 +561,18 @@ private fun DiscordStatusPill(
         )
     }
 
+    val animatedContainer by animateColorAsState(
+        targetValue = containerColor,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "discordPillContainer"
+    )
     Surface(
-        shape = RoundedCornerShape(50),
-        color = containerColor
+        shape = CircleShape,
+        color = animatedContainer
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelMediumEmphasized,
             color = contentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
@@ -534,20 +611,21 @@ private fun DiscordPresencePreviewCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = stringResource(R.string.discord_preview_header),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary
+                style = MaterialTheme.typography.labelLargeEmphasized
             )
 
             Row(
@@ -556,14 +634,14 @@ private fun DiscordPresencePreviewCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(72.dp)
+                        .clip(MaterialTheme.shapes.large)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     contentAlignment = Alignment.Center
                 ) {
                     if (!previewTrack.artworkUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = com.example.tsuki.ui.components.rememberListImageModel(previewTrack.artworkUrl),
+                            model = rememberListImageModel(previewTrack.artworkUrl),
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop
@@ -580,15 +658,13 @@ private fun DiscordPresencePreviewCard(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = activity?.details ?: previewTrack.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = activity?.state ?: previewTrack.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -596,7 +672,6 @@ private fun DiscordPresencePreviewCard(
                         Text(
                             text = albumLine,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -607,12 +682,10 @@ private fun DiscordPresencePreviewCard(
             if (settings.showTimestamps && effectiveDuration > 0L) {
                 val progress = (effectivePos.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    LinearProgressIndicator(
+                    LinearWavyProgressIndicator(
                         progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
+                        amplitude = { if (effectivePlaying) 1f else 0f },
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -620,13 +693,11 @@ private fun DiscordPresencePreviewCard(
                     ) {
                         Text(
                             text = formatDurationMmSs(effectivePos),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MaterialTheme.typography.labelSmall
                         )
                         Text(
                             text = formatDurationMmSs(effectiveDuration),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MaterialTheme.typography.labelSmall
                         )
                     }
                 }
@@ -642,31 +713,29 @@ private fun DiscordTokenInputDialog(
     onConfirm: (String) -> Unit
 ) {
     var value by remember { mutableStateOf("") }
-    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    androidx.compose.material3.ModalBottomSheet(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        sheetState = sheetState
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 24.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = stringResource(R.string.discord_paste_token_title),
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.headlineSmallEmphasized,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = stringResource(R.string.discord_paste_token_hint),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -674,29 +743,29 @@ private fun DiscordTokenInputDialog(
                 value = value,
                 onValueChange = { value = it },
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.large,
                 visualTransformation = PasswordVisualTransformation(),
                 label = { Text(text = stringResource(R.string.discord_token_field_label)) },
                 modifier = Modifier.fillMaxWidth()
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilledTonalButton(
                     onClick = onDismiss,
-                    shape = RoundedCornerShape(16.dp),
+                    shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) {
-                    Text(text = stringResource(R.string.common_cancel), fontWeight = FontWeight.SemiBold)
+                    Text(text = stringResource(R.string.common_cancel))
                 }
                 Button(
                     onClick = { onConfirm(value) },
                     enabled = value.trim().isNotBlank(),
-                    shape = RoundedCornerShape(16.dp),
+                    shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) {
-                    Text(text = stringResource(R.string.discord_save_btn), fontWeight = FontWeight.SemiBold)
+                    Text(text = stringResource(R.string.discord_save_btn))
                 }
             }
         }

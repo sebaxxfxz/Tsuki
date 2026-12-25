@@ -38,9 +38,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
-class LyricsHelper private constructor(private val context: Context) {
+class LyricsHelper(
+    private val context: Context,
+    private val db: LyricsDatabase
+) {
 
-    private val db = LyricsDatabase.getInstance(context)
     private val cache = LruCache<String, String>(24)
     private val negativeCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val inFlight = mutableMapOf<String, CompletableDeferred<String>>()
@@ -84,7 +86,8 @@ class LyricsHelper private constructor(private val context: Context) {
         artist: String,
         durationSeconds: Int,
         forceRefresh: Boolean = false,
-        preferredProvider: String? = null
+        preferredProvider: String? = null,
+        localUri: String? = null
     ): String = withContext(Dispatchers.IO) {
         val cacheKey = cacheKeyFor(videoId, artist, title, preferredProvider)
 
@@ -128,13 +131,14 @@ class LyricsHelper private constructor(private val context: Context) {
             }
 
             try {
-                val fetched = fetchInternal(videoId, title, artist, durationSeconds, forceRefresh, preferredProvider, cacheKey)
+                val fetched = fetchInternal(videoId, title, artist, durationSeconds, forceRefresh, preferredProvider, cacheKey, localUri)
                 if (LyricsUtils.hasMeaningfulLyricsContent(fetched)) {
                     synchronized(inFlightLock) {
                         cache.put(cacheKey, fetched)
                     }
                     negativeCache.remove(cacheKey)
                 } else {
+                    if (negativeCache.size >= 200) negativeCache.clear()
                     negativeCache[cacheKey] = System.currentTimeMillis()
                 }
                 shared.complete(fetched)
@@ -160,11 +164,12 @@ class LyricsHelper private constructor(private val context: Context) {
         durationSeconds: Int,
         forceRefresh: Boolean,
         preferredProvider: String?,
-        cacheKey: String
+        cacheKey: String,
+        localUri: String?
     ): String {
         val cachedDb = if (!forceRefresh) db.getCachedLyrics(videoId) else null
         if (cachedDb != null && LyricsUtils.hasMeaningfulLyricsContent(cachedDb.raw)) {
-            val isUserEdited = cachedDb.source.equals("USER", ignoreCase = true)
+            val isUserEdited = isPinnedSource(cachedDb.source)
             val isPreferredMatch = isUserEdited ||
                 preferredProvider.isNullOrBlank() ||
                 preferredProvider.equals("Auto", ignoreCase = true) ||
@@ -174,6 +179,14 @@ class LyricsHelper private constructor(private val context: Context) {
                     scheduleWordSyncedUpgrade(videoId, title, artist, durationSeconds, preferredProvider)
                 }
                 return cachedDb.raw
+            }
+        }
+
+        if (!forceRefresh && LocalLyricsReader.isLocalUri(localUri)) {
+            val local = LocalLyricsReader.read(context, localUri!!)
+            if (local != null && LyricsUtils.hasMeaningfulLyricsContent(local)) {
+                db.saveLyrics(videoId, title, artist, local, SOURCE_LOCAL)
+                return local
             }
         }
 
@@ -191,6 +204,9 @@ class LyricsHelper private constructor(private val context: Context) {
         android.util.Log.w("LyricsHelper", "All providers exhausted, no lyrics found")
         return LyricsUtils.LYRICS_NOT_FOUND
     }
+
+    private fun isPinnedSource(source: String): Boolean =
+        source.equals("USER", ignoreCase = true) || source == SOURCE_LOCAL
 
     private data class FetchResult(val index: Int, val lyrics: String)
 
@@ -307,6 +323,7 @@ class LyricsHelper private constructor(private val context: Context) {
         if (!upgradeAttempts.add(key)) return
         upgradeScope.launch {
             runCatching {
+                if (db.getCachedLyrics(videoId)?.let { isPinnedSource(it.source) } == true) return@launch
                 val providers = providerChain(preferredProvider)
                 val result = fetchBest(videoId, title, artist, durationSeconds, providers) ?: return@launch
                 if (!LyricsUtils.hasMeaningfulLyricsContent(result.lyrics)) return@launch
@@ -318,6 +335,7 @@ class LyricsHelper private constructor(private val context: Context) {
     }
 
     companion object {
+        private const val SOURCE_LOCAL = "LOCAL"
         private const val MAX_CONCURRENT_PROVIDERS = 6
         private const val QUALITY_GRACE_MS = 1_500L
         private const val PRIORITY_GRACE_MS = 350L
@@ -330,12 +348,5 @@ class LyricsHelper private constructor(private val context: Context) {
         private const val QUALITY_PLAIN = 1
         private const val QUALITY_LINE_SYNCED = 2
         private const val QUALITY_WORD_SYNCED = 3
-
-        @Volatile private var instance: LyricsHelper? = null
-
-        fun getInstance(context: Context): LyricsHelper =
-            instance ?: synchronized(this) {
-                instance ?: LyricsHelper(context.applicationContext).also { instance = it }
-            }
     }
 }

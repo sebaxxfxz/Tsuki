@@ -68,7 +68,7 @@ class CanvasParsersTest {
     }
 
     @Test
-    fun scoreSearchResultsFiltersBlacklistedPlaylistsUnlessRequested() {
+    fun rankSearchResultsFiltersBlacklistedPlaylistsUnlessRequested() {
         val results: JsonArray = json.parseToJsonElement(
             """
             [
@@ -103,7 +103,7 @@ class CanvasParsersTest {
             """.trimIndent()
         ).jsonArray
 
-        val scored = AppleEditorialParser.scoreSearchResults(
+        val scored = AppleEditorialParser.rankSearchResults(
             results = results,
             term = "Monaco",
             artist = "Bad Bunny",
@@ -112,7 +112,7 @@ class CanvasParsersTest {
         )
 
         assertEquals(1, scored.size)
-        assertEquals("103", scored.first().second["id"]?.jsonPrimitive?.content)
+        assertEquals("103", scored.first()["id"]?.jsonPrimitive?.content)
 
         val sessionResults: JsonArray = json.parseToJsonElement(
             """
@@ -130,7 +130,7 @@ class CanvasParsersTest {
             """.trimIndent()
         ).jsonArray
 
-        val sessionScored = AppleEditorialParser.scoreSearchResults(
+        val sessionScored = AppleEditorialParser.rankSearchResults(
             results = sessionResults,
             term = "BZRP Music Sessions #53",
             artist = "Bizarrap",
@@ -138,11 +138,11 @@ class CanvasParsersTest {
             isAlbumSearch = false
         )
         assertEquals(1, sessionScored.size)
-        assertEquals("201", sessionScored.first().second["id"]?.jsonPrimitive?.content)
+        assertEquals("201", sessionScored.first()["id"]?.jsonPrimitive?.content)
     }
 
     @Test
-    fun scoreSearchResultsPrioritizesAlbumMatchMultiArtistAndUnicodeAccents() {
+    fun rankSearchResultsPrioritizesAlbumMatchMultiArtistAndUnicodeAccents() {
         val results: JsonArray = json.parseToJsonElement(
             """
             [
@@ -168,7 +168,7 @@ class CanvasParsersTest {
             """.trimIndent()
         ).jsonArray
 
-        val scored = AppleEditorialParser.scoreSearchResults(
+        val scored = AppleEditorialParser.rankSearchResults(
             results = results,
             term = "Perro Negro",
             artist = "Bad Bunny, Feid",
@@ -176,9 +176,8 @@ class CanvasParsersTest {
             isAlbumSearch = false
         )
 
-        assertEquals(2, scored.size)
-        assertEquals("2", scored.first().second["id"]?.jsonPrimitive?.content)
-        assertTrue(scored.first().first > scored.last().first)
+        assertEquals(1, scored.size)
+        assertEquals("2", scored.first()["id"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -312,7 +311,7 @@ class CanvasParsersTest {
                 artist = "Other Artist"
             )
         )
-        assertTrue(
+        assertFalse(
             CanvasIdentityMatcher.matchesAlbumIdentity(
                 canvas = canvas,
                 album = "Un Verano Sin Ti (Deluxe)",
@@ -326,6 +325,117 @@ class CanvasParsersTest {
                 artist = "Bad Bunny"
             )
         )
+    }
+
+    private fun song(
+        id: String,
+        name: String,
+        album: String,
+        durationMs: Long,
+        video: Boolean
+    ): String {
+        val motion = if (video) {
+            ""","editorialVideo":{"motionDetailSquare":{"video":"https://cdn.example/$id.m3u8"}}"""
+        } else {
+            ""
+        }
+        return """{"id":"$id","type":"songs","attributes":{"name":"$name","artistName":"Artist","albumName":"$album","durationInMillis":$durationMs$motion}}"""
+    }
+
+    private fun winners(term: String, album: String?, durationMs: Long?, vararg songs: String): List<String?> {
+        return AppleEditorialParser.rankSearchResults(
+            results = json.parseToJsonElement(songs.joinToString(",", "[", "]")).jsonArray,
+            term = term,
+            artist = "Artist",
+            album = album,
+            isAlbumSearch = false,
+            durationMs = durationMs
+        ).map { it["id"]?.jsonPrimitive?.content }
+    }
+
+    @Test
+    fun liveTakeNeverReplacesStudioWithoutVideo() {
+        val title = "Everybody Wants To Rule The World"
+        assertEquals(
+            listOf("studio"),
+            winners(
+                title, null, 251_000L,
+                song("studio", title, "Songs From The Big Chair", 251_000L, false),
+                song("live", "$title (Live From Franklin, TN)", "Songs For A Nervous Planet", 278_000L, true)
+            )
+        )
+    }
+
+    @Test
+    fun albumHintBeatsOtherAlbumWithVideo() {
+        assertEquals(
+            listOf("single"),
+            winners(
+                "Tu Boda", "Tu Boda - Single", null,
+                song("lp", "Tu Boda", "Rico o Muerto, Vol. 1", 200_000L, true),
+                song("single", "Tu Boda", "Tu Boda - Single", 200_000L, false)
+            )
+        )
+    }
+
+    @Test
+    fun withoutAlbumHintTheSameNamedSingleBeatsTheLp() {
+        assertEquals(
+            listOf("single"),
+            winners(
+                "Tu Boda", "", 226_000L,
+                song("lp", "Tu Boda", "Rico o Muerto, Vol. 1", 225_881L, true),
+                song("single", "Tu Boda", "Tu Boda - Single", 226_000L, false)
+            )
+        )
+    }
+
+    @Test
+    fun musicalVariantsMustMatchBothWays() {
+        val results = arrayOf(
+            song("remix", "X (Remix)", "A", 1L, true),
+            song("sped", "X (Sped Up)", "A", 1L, true),
+            song("live", "X (Live at Wembley)", "A", 1L, true)
+        )
+        assertEquals(emptyList<String>(), winners("X", null, null, *results))
+        assertEquals(listOf("live"), winners("X (Live)", null, null, *results))
+    }
+
+    @Test
+    fun durationBreaksTieBetweenHomonymousTakes() {
+        assertEquals(
+            listOf("studio"),
+            winners(
+                "Song", null, 228_000L,
+                song("short", "Song", "A", 188_000L, true),
+                song("studio", "Song", "B", 228_000L, false)
+            )
+        )
+    }
+
+    @Test
+    fun tidalReturnsNullWhenBestMatchHasNoVideo() {
+        val root = json.parseToJsonElement(
+            """
+            {"items":[
+              {"title":"Song","duration":228,"artists":[{"name":"Artist"}],"album":{"title":"A"}},
+              {"title":"Song","duration":188,"artists":[{"name":"Artist"}],"album":{"title":"B","videoCover":"11111111-2222-3333-4444-555555555555"}},
+              {"title":"Song","version":"Live","duration":228,"artists":[{"name":"Artist"}],"album":{"title":"C","videoCover":"11111111-2222-3333-4444-555555555555"}}
+            ]}
+            """.trimIndent()
+        ).jsonObject
+
+        assertNull(
+            TidalArtworkParser.parseSearchResponse(root, "TRACKS", "Song", "Artist", null, durationMs = 228_000L)
+        )
+    }
+
+    @Test
+    fun proxyResponseWithoutNameOrArtistIsRejected() {
+        fun parse(body: String) = ProxyArtworkParser.parse(json.parseToJsonElement(body).jsonObject)
+        assertNull(parse("""{"animated":"https://cdn.example/a.m3u8"}"""))
+        assertNull(parse("""{"name":"Song","artist":null,"animated":"https://cdn.example/a.m3u8"}"""))
+        assertNotNull(parse("""{"name":"Song","artist":"Artist","animated":"https://cdn.example/a.m3u8"}"""))
     }
 
     @OptIn(ExperimentalEncodingApi::class)

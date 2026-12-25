@@ -23,10 +23,10 @@ class MusicSearchTypedTest {
     @Test
     fun allFiltersHaveDistinctParams() {
         val filters = MusicSearchFilter.entries
-        assertEquals(4, filters.size)
+        assertEquals(7, filters.size)
         val params = filters.map { it.params }
         assertTrue(params.all { it.isNotBlank() })
-        assertEquals(4, params.toSet().size)
+        assertEquals(7, params.toSet().size)
     }
 
     @Test

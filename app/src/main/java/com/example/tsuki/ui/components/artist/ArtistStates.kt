@@ -44,41 +44,23 @@ fun ArtistLoadingSkeleton(modifier: Modifier = Modifier) {
         ShimmerBone(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(340.dp),
+                .height(420.dp),
             shape = RoundedCornerShape(0.dp),
             transition = transition
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(6.dp))
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+            modifier = Modifier.padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ShimmerBone(
-                modifier = Modifier
-                    .width(96.dp)
-                    .height(44.dp),
-                shape = CircleShape,
-                delayMillis = 60,
-                transition = transition
-            )
-            ShimmerBone(
-                modifier = Modifier
-                    .width(108.dp)
-                    .height(44.dp),
-                shape = CircleShape,
-                delayMillis = 120,
-                transition = transition
-            )
-            ShimmerBone(
-                modifier = Modifier
-                    .width(92.dp)
-                    .height(44.dp),
-                shape = CircleShape,
-                delayMillis = 180,
-                transition = transition
-            )
+            listOf(116.dp, 96.dp).forEachIndexed { index, width ->
+                ShimmerBone(
+                    modifier = Modifier.width(width).height(48.dp),
+                    shape = CircleShape,
+                    delayMillis = 60 * (index + 1),
+                    transition = transition
+                )
+            }
         }
         Spacer(Modifier.height(24.dp))
         ShimmerBone(
@@ -99,7 +81,7 @@ fun ArtistLoadingSkeleton(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 ShimmerBone(
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(52.dp),
                     shape = RoundedCornerShape(8.dp),
                     delayMillis = 80 + idx * 50,
                     transition = transition

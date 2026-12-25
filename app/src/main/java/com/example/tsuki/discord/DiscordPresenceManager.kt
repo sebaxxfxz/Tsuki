@@ -186,7 +186,7 @@ object DiscordPresenceManager {
     private suspend fun processPlaybackChange(req: PendingRequest) {
         mutex.withLock {
             try {
-                val settings = DiscordAuthStore.getInstance(req.appContext).currentSettings()
+                val settings = com.example.tsuki.di.koinGet<DiscordAuthStore>().currentSettings()
                 if (!settings.isConnected || !settings.enabled || com.example.tsuki.network.AudioQualityPolicy.isActive()) {
                     disconnectLocked()
                     _runtimeState.value = DiscordRuntimeState(status = DiscordConnectionStatus.DISCONNECTED)

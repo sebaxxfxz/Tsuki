@@ -134,8 +134,8 @@ class PlayerCustomizationConfigTest {
         assertEquals(20, resolveLyricsTextSizeSp(configuredSp = 18, inlineMode = true))
         assertEquals(24, resolveLyricsTextSizeSp(configuredSp = 24, inlineMode = true))
         assertEquals(30, resolveLyricsTextSizeSp(configuredSp = 30, inlineMode = false))
-        assertEquals(16, resolveLyricsTextSizeSp(configuredSp = 10, inlineMode = false))
-        assertEquals(40, resolveLyricsTextSizeSp(configuredSp = 50, inlineMode = false))
+        assertEquals(18, resolveLyricsTextSizeSp(configuredSp = 10, inlineMode = false))
+        assertEquals(44, resolveLyricsTextSizeSp(configuredSp = 50, inlineMode = false))
     }
 
     @Test

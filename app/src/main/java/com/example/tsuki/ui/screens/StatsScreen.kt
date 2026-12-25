@@ -2,6 +2,7 @@ package com.example.tsuki.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -39,7 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.R
@@ -50,13 +52,11 @@ import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.data.local.WrappedGranularity
 import com.example.tsuki.data.local.WrappedPeriodReport
 import com.example.tsuki.ui.components.m3FadeThrough
-import com.example.tsuki.ui.wrapped.WrappedPlayer
 import com.example.tsuki.ui.stats.StatsActivitySection
 import com.example.tsuki.ui.stats.StatsDiscoveriesCard
 import com.example.tsuki.ui.stats.StatsEmptyCard
 import com.example.tsuki.ui.stats.StatsErrorCard
 import com.example.tsuki.ui.stats.StatsHeroCard
-import com.example.tsuki.ui.stats.StatsPatternsSection
 import com.example.tsuki.ui.stats.StatsPeriodSelector
 import com.example.tsuki.ui.stats.StatsPersonalityCard
 import com.example.tsuki.ui.stats.StatsRankingsSection
@@ -65,6 +65,7 @@ import com.example.tsuki.ui.stats.StatsSkeleton
 import com.example.tsuki.ui.stats.StatsWrappedCard
 import com.example.tsuki.ui.stats.archetypeTitleRes
 import com.example.tsuki.ui.stats.statsPeriodLabel
+import com.example.tsuki.ui.wrapped.WrappedPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
@@ -79,7 +80,7 @@ fun StatsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val historyManager = remember { WatchHistoryManager.getInstance(context) }
+    val historyManager = remember { com.example.tsuki.di.koinGet<WatchHistoryManager>() }
     val homePrefs = remember { HomePreferences(context) }
     val historyVersion by historyManager.historyVersion.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -120,6 +121,7 @@ fun StatsScreen(
         }
     }
 
+    val wrappedEnabled by homePrefs.wrappedEnabled.collectAsStateWithLifecycle(initialValue = true)
     var showShareDialog by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -160,12 +162,11 @@ fun StatsScreen(
                 title = {
                     Text(
                         text = stringResource(R.string.stats_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.headlineMediumEmphasized
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, shapes = IconButtonDefaults.shapes()) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.common_back)
@@ -174,7 +175,7 @@ fun StatsScreen(
                 },
                 actions = {
                     if (canShare) {
-                        IconButton(onClick = { showShareDialog = true }) {
+                        IconButton(onClick = { showShareDialog = true }, shapes = IconButtonDefaults.shapes()) {
                             Icon(
                                 imageVector = Icons.Rounded.Share,
                                 contentDescription = stringResource(R.string.stats_share)
@@ -182,7 +183,7 @@ fun StatsScreen(
                         }
                     }
                     Box {
-                        IconButton(onClick = { showOverflowMenu = true }) {
+                        IconButton(onClick = { showOverflowMenu = true }, shapes = IconButtonDefaults.shapes()) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
                                 contentDescription = stringResource(R.string.stats_more_options)
@@ -224,7 +225,7 @@ fun StatsScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 56.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 stickyHeader(key = "sticky_period_selector") {
                     StatsPeriodSelector(
@@ -261,7 +262,7 @@ fun StatsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    verticalArrangement = Arrangement.spacedBy(24.dp)
                                 ) {
                                     StatsHeroCard(snapshot = data)
                                     StatsEmptyCard(isGlobalEmpty = isGlobalEmpty)
@@ -281,23 +282,21 @@ fun StatsScreen(
                                 ) {
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                        verticalArrangement = Arrangement.spacedBy(24.dp)
                                     ) {
                                         StatsHeroCard(snapshot = data)
                                         StatsActivitySection(
                                             dailyActivity = data.dailyActivity,
                                             streaks = data.streaks
                                         )
-                                        StatsPatternsSection(
-                                            hourDistribution = data.hourDistribution,
-                                            weekdayDistribution = data.weekdayDistribution
-                                        )
                                     }
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                        verticalArrangement = Arrangement.spacedBy(24.dp)
                                     ) {
                                         StatsWrappedCard(
+                                            enabled = wrappedEnabled,
+                                            onEnabledChange = { scope.launch { homePrefs.setWrappedEnabled(it) } },
                                             weeklyReport = weeklyReport,
                                             monthlyReport = monthlyReport,
                                             weeklyIsNew = weeklyIsNew,
@@ -322,10 +321,12 @@ fun StatsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    verticalArrangement = Arrangement.spacedBy(24.dp)
                                 ) {
                                     StatsHeroCard(snapshot = data)
                                     StatsWrappedCard(
+                                        enabled = wrappedEnabled,
+                                        onEnabledChange = { scope.launch { homePrefs.setWrappedEnabled(it) } },
                                         weeklyReport = weeklyReport,
                                         monthlyReport = monthlyReport,
                                         weeklyIsNew = weeklyIsNew,
@@ -336,10 +337,6 @@ fun StatsScreen(
                                     StatsActivitySection(
                                         dailyActivity = data.dailyActivity,
                                         streaks = data.streaks
-                                    )
-                                    StatsPatternsSection(
-                                        hourDistribution = data.hourDistribution,
-                                        weekdayDistribution = data.weekdayDistribution
                                     )
                                     StatsRankingsSection(
                                         topSongs = data.topSongs,

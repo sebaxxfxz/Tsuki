@@ -9,7 +9,8 @@ data class EditableLrcLine(
     val id: Long,
     val timeMs: Long,
     val text: String,
-    val words: List<WordTimestamp>? = null
+    val words: List<WordTimestamp>? = null,
+    val agent: String? = null
 ) {
     val isTimed: Boolean get() = timeMs >= 0L
     val hasWords: Boolean get() = !words.isNullOrEmpty()
@@ -62,7 +63,8 @@ object LrcEditorCore {
     }
 
     fun renderLineToLrc(line: EditableLrcLine): String {
-        val prefix = if (line.timeMs >= 0L) formatLrcTimestamp(line.timeMs) else ""
+        val singer = line.agent?.let { "$it: " }?.takeIf { LyricsUtils.VOICE_LABEL_REGEX.containsMatchIn(it) }.orEmpty()
+        val prefix = if (line.timeMs >= 0L) formatLrcTimestamp(line.timeMs) + singer else ""
         val words = line.words
         return if (!words.isNullOrEmpty()) {
             val wordParts = words.joinToString("") { word ->
@@ -83,7 +85,8 @@ object LrcEditorCore {
                 id = index.toLong() + 1L,
                 timeMs = entry.time,
                 text = entry.text,
-                words = entry.words
+                words = entry.words,
+                agent = entry.agent
             )
         }
 

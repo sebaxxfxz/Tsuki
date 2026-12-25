@@ -162,7 +162,7 @@ class AutoLibrarySessionCallback(
         val tracks = items.mapNotNull { trackForSync(it) }
         if (tracks.isEmpty()) return
         Handler(Looper.getMainLooper()).post {
-            runCatching { PlayerController.getInstance(context).syncExternalQueue(tracks, startIndex) }
+            runCatching { com.example.tsuki.di.koinGet<PlayerController>().syncExternalQueue(tracks, startIndex) }
         }
     }
 
@@ -171,7 +171,7 @@ class AutoLibrarySessionCallback(
         val tracks = items.mapNotNull { trackForSync(it) }
         if (tracks.isEmpty()) return
         Handler(Looper.getMainLooper()).post {
-            runCatching { PlayerController.getInstance(context).appendExternalTracks(tracks) }
+            runCatching { com.example.tsuki.di.koinGet<PlayerController>().appendExternalTracks(tracks) }
         }
     }
 
@@ -188,7 +188,7 @@ class AutoLibrarySessionCallback(
             intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
         } ?: return false
         if (event.action != KeyEvent.ACTION_DOWN) return false
-        val controller = PlayerController.getInstance(context)
+        val controller = com.example.tsuki.di.koinGet<PlayerController>()
         val main = Handler(Looper.getMainLooper())
         when (event.keyCode) {
             KeyEvent.KEYCODE_MEDIA_NEXT -> {
@@ -286,22 +286,22 @@ class AutoLibrarySessionCallback(
         return try {
             val found = when {
                 browseId.startsWith(FAVORITES_PREFIX) ->
-                    rawMatches(browseId.removePrefix(FAVORITES_PREFIX), FavoritesManager.getInstance(context).getFavoriteTracks())
+                    rawMatches(browseId.removePrefix(FAVORITES_PREFIX), com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks())
                 browseId.startsWith(RECENT_PREFIX) ->
-                    rawMatches(browseId.removePrefix(RECENT_PREFIX), WatchHistoryManager.getInstance(context).getRecentTracks(100))
+                    rawMatches(browseId.removePrefix(RECENT_PREFIX), com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(100))
                 browseId.startsWith(MOST_PREFIX) ->
-                    rawMatches(browseId.removePrefix(MOST_PREFIX), WatchHistoryManager.getInstance(context).getMostPlayedTracks(100, 30))
+                    rawMatches(browseId.removePrefix(MOST_PREFIX), com.example.tsuki.di.koinGet<WatchHistoryManager>().getMostPlayedTracks(100, 30))
                 browseId.startsWith(LOCAL_PREFIX) ->
                     rawMatches(browseId.removePrefix(LOCAL_PREFIX), LocalAudioScanner(context).scanLocalTracks())
                 browseId.startsWith(DOWNLOAD_PREFIX) ->
-                    withContext(Dispatchers.IO) { DownloadEngine.getInstance(context).getDownloadedTracks() }
+                    withContext(Dispatchers.IO) { com.example.tsuki.di.koinGet<DownloadEngine>().getDownloadedTracks() }
                         .let { rawMatches(browseId.removePrefix(DOWNLOAD_PREFIX), it) }
                 browseId.startsWith(PLAYLIST_TRACK_PREFIX) -> {
                     val rest = browseId.removePrefix(PLAYLIST_TRACK_PREFIX)
                     val plId = rest.substringBefore("_").toLongOrNull()
                     val raw = rest.substringAfter("_", "")
                     if (plId == null || raw.isEmpty()) null
-                    else rawMatches(raw, LocalPlaylistManager.getInstance(context).getPlaylist(plId)?.tracks.orEmpty())
+                    else rawMatches(raw, com.example.tsuki.di.koinGet<LocalPlaylistManager>().getPlaylist(plId)?.tracks.orEmpty())
                 }
                 browseId.startsWith(SEARCH_PREFIX) ->
                     findEverywhere(browseId.removePrefix(SEARCH_PREFIX))
@@ -318,20 +318,20 @@ class AutoLibrarySessionCallback(
         if (raw.isBlank()) return null
         trackCache.values.firstOrNull { (it.videoId ?: it.id) == raw }?.let { return it }
         try {
-            rawMatches(raw, FavoritesManager.getInstance(context).getFavoriteTracks())?.let { return it }
+            rawMatches(raw, com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks())?.let { return it }
         } catch (_: Exception) {}
         try {
-            rawMatches(raw, WatchHistoryManager.getInstance(context).getRecentTracks(30))?.let { return it }
+            rawMatches(raw, com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(30))?.let { return it }
         } catch (_: Exception) {}
         try {
-            rawMatches(raw, WatchHistoryManager.getInstance(context).getMostPlayedTracks(30, 30))?.let { return it }
+            rawMatches(raw, com.example.tsuki.di.koinGet<WatchHistoryManager>().getMostPlayedTracks(30, 30))?.let { return it }
         } catch (_: Exception) {}
         try {
-            withContext(Dispatchers.IO) { DownloadEngine.getInstance(context).getDownloadedTracks() }
+            withContext(Dispatchers.IO) { com.example.tsuki.di.koinGet<DownloadEngine>().getDownloadedTracks() }
                 .let { rawMatches(raw, it)?.let { hit -> return hit } }
         } catch (_: Exception) {}
         try {
-            LocalPlaylistManager.getInstance(context).getAllPlaylists()
+            com.example.tsuki.di.koinGet<LocalPlaylistManager>().getAllPlaylists()
                 .firstNotNullOfOrNull { pl -> rawMatches(raw, pl.tracks) }?.let { return it }
         } catch (_: Exception) {}
         if (raw.all { it.isDigit() }) {
@@ -347,7 +347,7 @@ class AutoLibrarySessionCallback(
             return track.streamUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
         }
         try {
-            withContext(Dispatchers.IO) { DownloadEngine.getInstance(context).getDownloadedTracks() }
+            withContext(Dispatchers.IO) { com.example.tsuki.di.koinGet<DownloadEngine>().getDownloadedTracks() }
                 .firstOrNull { (it.videoId ?: it.id) == rawId }
                 ?.streamUrl?.takeIf { it.isNotBlank() }?.let { return Uri.parse(it) }
         } catch (_: Exception) {}
@@ -401,16 +401,16 @@ class AutoLibrarySessionCallback(
             ordered.add(bid)
         }
         try {
-            FavoritesManager.getInstance(context).getFavoriteTracks().filter { it.matchesQuery(q) }.take(10).forEach { addTrack(it) }
+            com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks().filter { it.matchesQuery(q) }.take(10).forEach { addTrack(it) }
         } catch (_: Exception) {}
         try {
-            WatchHistoryManager.getInstance(context).getRecentTracks(30).filter { it.matchesQuery(q) }.take(10).forEach { addTrack(it) }
+            com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(30).filter { it.matchesQuery(q) }.take(10).forEach { addTrack(it) }
         } catch (_: Exception) {}
         try {
-            WatchHistoryManager.getInstance(context).getMostPlayedTracks(30, 30).filter { it.matchesQuery(q) }.take(10).forEach { addTrack(it) }
+            com.example.tsuki.di.koinGet<WatchHistoryManager>().getMostPlayedTracks(30, 30).filter { it.matchesQuery(q) }.take(10).forEach { addTrack(it) }
         } catch (_: Exception) {}
         try {
-            LocalPlaylistManager.getInstance(context).getAllPlaylists().flatMap { it.tracks }
+            com.example.tsuki.di.koinGet<LocalPlaylistManager>().getAllPlaylists().flatMap { it.tracks }
                 .filter { it.matchesQuery(q) }.distinctBy { it.videoId ?: it.id }.take(10).forEach { addTrack(it) }
         } catch (_: Exception) {}
         try {
@@ -418,7 +418,7 @@ class AutoLibrarySessionCallback(
         } catch (_: Exception) {}
         if (ordered.size < 5) {
             val remote = try {
-                TSukiInnerTubeClient.getInstance().searchMusic(q, MusicSearchFilter.SONGS).take(10)
+                com.example.tsuki.di.koinGet<TSukiInnerTubeClient>().searchMusic(q, MusicSearchFilter.SONGS).take(10)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -472,28 +472,28 @@ class AutoLibrarySessionCallback(
             try {
                 val full: List<MediaItem> = when (parentId) {
                     FAVORITES_ID -> {
-                        FavoritesManager.getInstance(context).getFavoriteTracks().map { t ->
+                        com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks().map { t ->
                             val bid = FAVORITES_PREFIX + (t.videoId ?: t.id)
                             rememberTrack(bid, t)
                             browseItem(bid, t)
                         }
                     }
                     RECENT_ID -> {
-                        WatchHistoryManager.getInstance(context).getRecentTracks(100).map { t ->
+                        com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(100).map { t ->
                             val bid = RECENT_PREFIX + (t.videoId ?: t.id)
                             rememberTrack(bid, t)
                             browseItem(bid, t)
                         }
                     }
                     MOST_PLAYED_ID -> {
-                        WatchHistoryManager.getInstance(context).getMostPlayedTracks(100, 30).map { t ->
+                        com.example.tsuki.di.koinGet<WatchHistoryManager>().getMostPlayedTracks(100, 30).map { t ->
                             val bid = MOST_PREFIX + (t.videoId ?: t.id)
                             rememberTrack(bid, t)
                             browseItem(bid, t)
                         }
                     }
                     PLAYLISTS_ID -> {
-                        LocalPlaylistManager.getInstance(context).getAllPlaylists().map { pl ->
+                        com.example.tsuki.di.koinGet<LocalPlaylistManager>().getAllPlaylists().map { pl ->
                             folderItem(
                                 PLAYLIST_PREFIX + pl.id,
                                 pl.name,
@@ -510,7 +510,7 @@ class AutoLibrarySessionCallback(
                         }
                     }
                     DOWNLOADS_ID -> {
-                        withContext(Dispatchers.IO) { DownloadEngine.getInstance(context).getDownloadedTracks() }.map { t ->
+                        withContext(Dispatchers.IO) { com.example.tsuki.di.koinGet<DownloadEngine>().getDownloadedTracks() }.map { t ->
                             val bid = DOWNLOAD_PREFIX + (t.videoId ?: t.id)
                             rememberTrack(bid, t)
                             browseItem(bid, t)
@@ -521,7 +521,7 @@ class AutoLibrarySessionCallback(
                             val plId = parentId.removePrefix(PLAYLIST_PREFIX).toLongOrNull()
                             if (plId == null) emptyList()
                             else {
-                                LocalPlaylistManager.getInstance(context).getPlaylist(plId)?.tracks.orEmpty().map { t ->
+                                com.example.tsuki.di.koinGet<LocalPlaylistManager>().getPlaylist(plId)?.tracks.orEmpty().map { t ->
                                     val bid = PLAYLIST_TRACK_PREFIX + plId + "_" + (t.videoId ?: t.id)
                                     rememberTrack(bid, t)
                                     browseItem(bid, t)
@@ -566,7 +566,7 @@ class AutoLibrarySessionCallback(
             if (plId != null) {
                 return asyncFuture {
                     try {
-                        val pl = LocalPlaylistManager.getInstance(context).getPlaylist(plId)
+                        val pl = com.example.tsuki.di.koinGet<LocalPlaylistManager>().getPlaylist(plId)
                         if (pl == null) LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE, null)
                         else LibraryResult.ofItem(
                             folderItem(
@@ -676,13 +676,13 @@ class AutoLibrarySessionCallback(
         scope.launch {
             try {
                 val queued = try {
-                    val pc = PlayerController.getInstance(context)
+                    val pc = com.example.tsuki.di.koinGet<PlayerController>()
                     pc.uiState.value.queue.getOrNull(pc.uiState.value.queueIndex)
                 } catch (_: Exception) {
                     null
                 }
                 val recent = queued ?: try {
-                    WatchHistoryManager.getInstance(context).getRecentTracks(1).firstOrNull()
+                    com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(1).firstOrNull()
                 } catch (_: Exception) {
                     null
                 }

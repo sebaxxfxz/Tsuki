@@ -51,9 +51,9 @@ class TSukiSubscriptionFeedRepository(private val context: Context) {
         }
     }
 
-    private val subRepo = TSukiSubscriptionRepository.getInstance(context)
-    private val authManager = YouTubeAuthManager.getInstance(context)
-    private val innerTubeClient = TSukiInnerTubeClient.getInstance()
+    private val subRepo = com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>()
+    private val authManager = com.example.tsuki.di.koinGet<YouTubeAuthManager>()
+    private val innerTubeClient = com.example.tsuki.di.koinGet<TSukiInnerTubeClient>()
     private val rssClient = ChannelRssClient()
     private val extractor = YouTubeExtractor()
 

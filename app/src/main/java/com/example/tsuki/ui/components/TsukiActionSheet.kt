@@ -126,7 +126,7 @@ fun TsukiActionSheet(
     headerContent: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -166,27 +166,28 @@ fun TsukiActionSheet(
                     }
                 }
             }
-            Surface(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, borderColor)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    actions.forEachIndexed { index, action ->
-                        val tint = if (action.destructive) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
+                actions.forEachIndexed { index, action ->
+                    val tint = if (action.destructive) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    Surface(
+                        onClick = {
+                            onDismiss()
+                            action.onClick()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = segmentedItemShape(index, actions.size),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, borderColor)
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onDismiss()
-                                    action.onClick()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -202,12 +203,6 @@ fun TsukiActionSheet(
                                 color = tint,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (index < actions.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                color = borderColor
                             )
                         }
                     }

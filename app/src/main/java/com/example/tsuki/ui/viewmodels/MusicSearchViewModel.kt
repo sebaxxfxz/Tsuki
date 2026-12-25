@@ -1,17 +1,20 @@
 package com.example.tsuki.ui.viewmodels
 
-import android.app.Application
 import androidx.compose.runtime.Immutable
-import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.tsuki.auth.YouTubeAuthManager
+import com.example.tsuki.data.local.FavoritesManager
+import com.example.tsuki.data.local.LocalPlaylistManager
 import com.example.tsuki.data.local.SearchHistoryStore
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.MusicAlbumItem
 import com.example.tsuki.network.MusicArtistItem
+import com.example.tsuki.network.MusicMoodGenreItem
 import com.example.tsuki.network.MusicPlaylistItem
 import com.example.tsuki.network.MusicSearchFilter
+import com.example.tsuki.network.MusicSearchResult
 import com.example.tsuki.network.SearchResultPolicy
 import com.example.tsuki.network.TSukiInnerTubeClient
 import com.example.tsuki.network.YouTubeExtractor
@@ -23,10 +26,12 @@ import com.example.tsuki.search.SearchQueryPolicy
 import com.example.tsuki.search.SearchRequestCoordinator
 import com.example.tsuki.search.SearchSuggestClient
 import com.example.tsuki.search.SearchSuggestion
+import com.example.tsuki.search.SearchSuggestionItemType
+import com.example.tsuki.search.SearchTopResultRanker
+import com.example.tsuki.search.SongResultRanker
 import com.example.tsuki.util.ConnectivityObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,9 +50,17 @@ data class MusicSearchUiState(
     val isLoadingSuggestions: Boolean = false,
     val history: List<String> = emptyList(),
     val songs: List<MediaTrack> = emptyList(),
+    val videos: List<MediaTrack> = emptyList(),
     val albums: List<MusicAlbumItem> = emptyList(),
     val artists: List<MusicArtistItem> = emptyList(),
     val playlists: List<MusicPlaylistItem> = emptyList(),
+    val featuredPlaylists: List<MusicPlaylistItem> = emptyList(),
+    val podcasts: List<MusicPlaylistItem> = emptyList(),
+    val topResult: MusicSearchResult? = null,
+    val didYouMean: String? = null,
+    val moodsAndGenres: List<MusicMoodGenreItem> = emptyList(),
+    val moodArtworks: Map<String, String> = emptyMap(),
+    val isLoadingMoods: Boolean = false,
     val continuations: Map<MusicSearchFilter, String?> = emptyMap(),
     val loadedFilters: Set<MusicSearchFilter> = emptySet(),
     val loadingFilters: Set<MusicSearchFilter> = emptySet(),
@@ -62,32 +75,44 @@ data class MusicSearchUiState(
     val showSuggestions: Boolean = false
 ) {
     val hasAnyResults: Boolean
-        get() = songs.isNotEmpty() || albums.isNotEmpty() || artists.isNotEmpty() || playlists.isNotEmpty()
+        get() = songs.isNotEmpty() ||
+            videos.isNotEmpty() ||
+            albums.isNotEmpty() ||
+            artists.isNotEmpty() ||
+            playlists.isNotEmpty() ||
+            featuredPlaylists.isNotEmpty() ||
+            podcasts.isNotEmpty() ||
+            topResult != null
 
     val activeFilterForPagination: MusicSearchFilter
         get() = selectedChip ?: MusicSearchFilter.SONGS
 
     val canLoadMore: Boolean
-        get() = !continuations[activeFilterForPagination].isNullOrBlank()
+        get() = selectedChip != null && !continuations[activeFilterForPagination].isNullOrBlank()
 
     fun bucketSize(filter: MusicSearchFilter): Int = when (filter) {
         MusicSearchFilter.SONGS -> songs.size
+        MusicSearchFilter.VIDEOS -> videos.size
         MusicSearchFilter.ALBUMS -> albums.size
         MusicSearchFilter.ARTISTS -> artists.size
         MusicSearchFilter.PLAYLISTS -> playlists.size
+        MusicSearchFilter.FEATURED_PLAYLISTS -> featuredPlaylists.size
+        MusicSearchFilter.PODCASTS -> podcasts.size
     }
 }
 
 class MusicSearchViewModel(
-    application: Application,
-    private val savedStateHandle: SavedStateHandle
-) : AndroidViewModel(application) {
+    private val savedStateHandle: SavedStateHandle,
+    private val connectivity: ConnectivityObserver,
+    private val historyStore: SearchHistoryStore,
+    private val authManager: YouTubeAuthManager,
+    private val innerTubeClient: TSukiInnerTubeClient,
+    private val suggestClient: SearchSuggestClient,
+    extractor: YouTubeExtractor,
+    private val favoritesManager: FavoritesManager,
+    private val localPlaylistManager: LocalPlaylistManager
+) : ViewModel() {
 
-    private val connectivity = ConnectivityObserver.getInstance(application)
-    private val historyStore = SearchHistoryStore(application)
-    private val authManager = YouTubeAuthManager(application)
-    private val innerTubeClient = TSukiInnerTubeClient.getInstance()
-    private val suggestClient = SearchSuggestClient(innerTubeClient)
     private val coordinator = SearchRequestCoordinator(viewModelScope)
 
     @Volatile
@@ -96,13 +121,16 @@ class MusicSearchViewModel(
     private val engine = MusicSearchEngine(
         DefaultMusicSearchDataSource(
             innerTubeClient = innerTubeClient,
-            extractor = YouTubeExtractor(),
+            extractor = extractor,
             authProvider = { authContext }
         )
     )
 
-    private var prefetchJob: Job? = null
+    private var globalQuery: String? = null
     private var priorityFilterJob: Job? = null
+    private var moodsLoaded = false
+    private var favoriteSuggestions = emptyList<SearchSuggestion>()
+    private val requestedMoodArtworkParams = mutableSetOf<String>()
 
     private val _uiState = MutableStateFlow(restoreInitialState())
     val uiState: StateFlow<MusicSearchUiState> = _uiState.asStateFlow()
@@ -142,6 +170,23 @@ class MusicSearchViewModel(
             }
         }
 
+        viewModelScope.launch {
+            favoritesManager.favoritesVersion.collect {
+                favoriteSuggestions = favoritesManager.getFavoriteTracks()
+                    .filter { !it.isLocal }
+                    .map { track ->
+                        SearchSuggestion(
+                            text = track.title,
+                            itemType = SearchSuggestionItemType.SONG,
+                            subtitle = track.artist,
+                            thumbnailUrl = track.artworkUrl,
+                            videoId = track.videoId ?: track.id
+                        )
+                    }
+            }
+        }
+        viewModelScope.launch { localPlaylistManager.refresh() }
+
         val initial = _uiState.value
         if (initial.isActive && SearchQueryPolicy.canSearch(initial.submittedQuery)) {
             executeSearch(rawQuery = initial.submittedQuery, saveToHistory = false)
@@ -176,8 +221,6 @@ class MusicSearchViewModel(
     }
 
     private fun cancelSecondaryJobs() {
-        prefetchJob?.cancel()
-        prefetchJob = null
         priorityFilterJob?.cancel()
         priorityFilterJob = null
     }
@@ -185,6 +228,53 @@ class MusicSearchViewModel(
     fun onOpen() {
         persistState(isActive = true)
         _uiState.update { it.copy(isActive = true) }
+        loadMoodsIfNeeded()
+    }
+
+    fun loadMoodsIfNeeded() {
+        if (moodsLoaded || !_uiState.value.isOnline) return
+        moodsLoaded = true
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoods = true) }
+            val items = try {
+                innerTubeClient.fetchMoodsAndGenres(
+                    visitorData = authContext.visitorData,
+                    cookie = authContext.cookie
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (items.isEmpty()) {
+                moodsLoaded = false
+            }
+            _uiState.update { it.copy(moodsAndGenres = items, isLoadingMoods = false) }
+        }
+    }
+
+    fun loadMoodArtwork(params: String) {
+        if (params.isBlank() || !_uiState.value.isOnline) return
+        if (_uiState.value.moodArtworks.containsKey(params)) return
+        if (!requestedMoodArtworkParams.add(params)) return
+        viewModelScope.launch {
+            val url = try {
+                innerTubeClient.fetchMoodCategoryArtwork(
+                    params = params,
+                    visitorData = authContext.visitorData,
+                    cookie = authContext.cookie
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (!url.isNullOrBlank()) {
+                _uiState.update { state ->
+                    state.copy(moodArtworks = state.moodArtworks + (params to url))
+                }
+            }
+        }
     }
 
     fun onClose() {
@@ -205,9 +295,14 @@ class MusicSearchViewModel(
                 suggestions = emptyList(),
                 isLoadingSuggestions = false,
                 songs = emptyList(),
+                videos = emptyList(),
                 albums = emptyList(),
                 artists = emptyList(),
                 playlists = emptyList(),
+                featuredPlaylists = emptyList(),
+                podcasts = emptyList(),
+                topResult = null,
+                didYouMean = null,
                 continuations = emptyMap(),
                 loadedFilters = emptySet(),
                 loadingFilters = emptySet(),
@@ -245,13 +340,22 @@ class MusicSearchViewModel(
                 loadMoreError = false,
                 hasSearched = false,
                 songs = if (!canSuggest) emptyList() else state.songs,
+                videos = if (!canSuggest) emptyList() else state.videos,
                 albums = if (!canSuggest) emptyList() else state.albums,
                 artists = if (!canSuggest) emptyList() else state.artists,
                 playlists = if (!canSuggest) emptyList() else state.playlists,
+                featuredPlaylists = if (!canSuggest) emptyList() else state.featuredPlaylists,
+                podcasts = if (!canSuggest) emptyList() else state.podcasts,
+                topResult = if (!canSuggest) null else state.topResult,
+                didYouMean = if (!canSuggest) null else state.didYouMean,
                 continuations = if (!canSuggest) emptyMap() else state.continuations,
                 loadedFilters = if (!canSuggest) emptySet() else state.loadedFilters,
                 failedFilters = if (!canSuggest) emptySet() else state.failedFilters,
-                suggestions = if (!canSuggest) emptyList() else state.suggestions,
+                suggestions = if (!canSuggest) {
+                    emptyList()
+                } else {
+                    mergedSuggestions(normalized, state.history, suggestClient.cachedMusic(normalized).orEmpty())
+                },
                 showSuggestions = canSuggest
             )
         }
@@ -266,26 +370,35 @@ class MusicSearchViewModel(
             onLoading = { loading ->
                 _uiState.update { it.copy(isLoadingSuggestions = loading) }
             },
-            onResult = { _, list ->
-                _uiState.update {
-                    if (SearchQueryPolicy.normalize(it.query) == normalized && it.showSuggestions) {
-                        it.copy(suggestions = list, isLoadingSuggestions = false)
-                    } else {
-                        it
-                    }
-                }
-            },
-            onFallback = { q ->
-                _uiState.update { state ->
-                    if (SearchQueryPolicy.normalize(state.query) == q && state.showSuggestions) {
-                        val local = SearchQueryPolicy.filterHistorySuggestions(state.history, q)
-                        state.copy(suggestions = local, isLoadingSuggestions = false)
-                    } else {
-                        state
-                    }
-                }
-            }
+            onResult = { _, list -> showSuggestionsFor(normalized, list) },
+            onFallback = { q -> showSuggestionsFor(q, emptyList()) }
         )
+    }
+
+    fun onFillQueryFromSuggestion(text: String) = onQueryChange(text)
+
+    private fun showSuggestionsFor(query: String, remote: List<SearchSuggestion>) {
+        _uiState.update { state ->
+            if (SearchQueryPolicy.normalize(state.query) == query && state.showSuggestions) {
+                state.copy(
+                    suggestions = mergedSuggestions(query, state.history, remote),
+                    isLoadingSuggestions = false
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    private fun mergedSuggestions(
+        query: String,
+        history: List<String>,
+        remote: List<SearchSuggestion>
+    ): List<SearchSuggestion> {
+        val playlists = localPlaylistManager.playlists.value.map {
+            SearchSuggestion(text = it.name, itemType = SearchSuggestionItemType.PLAYLIST)
+        }
+        return SearchQueryPolicy.mergeSuggestions(query, playlists + favoriteSuggestions, history, remote)
     }
 
     fun onSubmit(rawQuery: String = _uiState.value.query) {
@@ -328,21 +441,12 @@ class MusicSearchViewModel(
         }
 
         if (chip == null) {
-            scheduleSequentialPrefetch(
-                requestId = coordinator.currentSearchRequestId,
-                query = activeQuery
-            )
+            if (globalQuery != activeQuery) executeSearch(rawQuery = activeQuery, saveToHistory = false)
             return
         }
 
-        prefetchJob?.cancel()
-        prefetchJob = null
-
-        val localCount = _uiState.value.bucketSize(chip)
         val alreadyLoaded = chip in _uiState.value.loadedFilters && chip !in _uiState.value.failedFilters
-        if (localCount >= LOCAL_FILTER_THRESHOLD || alreadyLoaded) {
-            return
-        }
+        if (alreadyLoaded) return
 
         fetchPriorityFilter(
             requestId = coordinator.currentSearchRequestId,
@@ -415,7 +519,9 @@ class MusicSearchViewModel(
             }
         }
 
+        val isGlobal = _uiState.value.selectedChip == null
         val initialFilter = _uiState.value.selectedChip ?: MusicSearchFilter.SONGS
+        globalQuery = null
         coordinator.submitSearch(
             rawQuery = normalized,
             isOnline = _uiState.value.isOnline,
@@ -450,9 +556,14 @@ class MusicSearchViewModel(
                         failedFilters = emptySet(),
                         continuations = emptyMap(),
                         songs = emptyList(),
+                        videos = emptyList(),
                         albums = emptyList(),
                         artists = emptyList(),
                         playlists = emptyList(),
+                        featuredPlaylists = emptyList(),
+                        podcasts = emptyList(),
+                        topResult = null,
+                        didYouMean = null,
                         showSuggestions = false,
                         suggestions = emptyList(),
                         error = false,
@@ -464,22 +575,29 @@ class MusicSearchViewModel(
                 }
             },
             fetcher = { q ->
-                engine.searchPage(query = q, filter = initialFilter, continuation = null)
+                if (isGlobal) {
+                    engine.searchGlobal(q)
+                } else {
+                    engine.searchPage(query = q, filter = initialFilter, continuation = null)
+                }
             },
-            onSuccess = { reqId, q, page ->
+            onSuccess = { _, q, page ->
+                if (page.isGlobal) globalQuery = q
                 _uiState.update { current ->
-                    applyPageMerge(current, page, isPagination = false).copy(
+                    val merged = if (page.isGlobal) {
+                        applyGlobalPage(current, q, page)
+                    } else {
+                        applyPageMerge(current, page, isPagination = false)
+                    }
+                    merged.copy(
                         isSearching = false,
                         loadingFilters = current.loadingFilters - initialFilter,
-                        loadedFilters = current.loadedFilters + initialFilter,
+                        loadedFilters = if (page.isGlobal) current.loadedFilters else current.loadedFilters + initialFilter,
                         failedFilters = current.failedFilters - initialFilter,
                         error = false,
                         hasSearched = true,
                         isFallback = page.isFallback
                     )
-                }
-                if (_uiState.value.selectedChip == null && !page.isFallback) {
-                    scheduleSequentialPrefetch(requestId = reqId, query = q)
                 }
             },
             onError = { _, _, _ ->
@@ -494,56 +612,6 @@ class MusicSearchViewModel(
                 }
             }
         )
-    }
-
-    private fun scheduleSequentialPrefetch(requestId: Long, query: String) {
-        prefetchJob?.cancel()
-        if (!com.example.tsuki.network.DataSaverNetworkPolicy.shouldPrefetchSearchTabs(
-                com.example.tsuki.network.AudioQualityPolicy.isActive()
-            )
-        ) return
-        val pending = SECONDARY_PREFETCH_ORDER.filter { filter ->
-            filter !in _uiState.value.loadedFilters && filter !in _uiState.value.loadingFilters
-        }
-        if (pending.isEmpty()) return
-
-        prefetchJob = viewModelScope.launch {
-            for (filter in pending) {
-                delay(PREFETCH_DELAY_MS)
-                if (!com.example.tsuki.network.DataSaverNetworkPolicy.shouldPrefetchSearchTabs(
-                        com.example.tsuki.network.AudioQualityPolicy.isActive()
-                    )
-                ) return@launch
-                if (!coordinator.isLatestSearch(requestId, query)) return@launch
-                if (_uiState.value.selectedChip != null) return@launch
-                if (!_uiState.value.isOnline) return@launch
-                if (filter in _uiState.value.loadedFilters) continue
-
-                _uiState.update { it.copy(loadingFilters = it.loadingFilters + filter) }
-                try {
-                    val page = engine.searchPage(query = query, filter = filter, continuation = null)
-                    if (!coordinator.isLatestSearch(requestId, query)) return@launch
-                    _uiState.update { current ->
-                        applyPageMerge(current, page, isPagination = false).copy(
-                            loadingFilters = current.loadingFilters - filter,
-                            loadedFilters = current.loadedFilters + filter,
-                            failedFilters = current.failedFilters - filter
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    if (!coordinator.isLatestSearch(requestId, query)) return@launch
-                    _uiState.update { current ->
-                        current.copy(
-                            loadingFilters = current.loadingFilters - filter,
-                            failedFilters = current.failedFilters + filter,
-                            partialError = current.hasAnyResults
-                        )
-                    }
-                }
-            }
-        }
     }
 
     private fun fetchPriorityFilter(
@@ -588,6 +656,29 @@ class MusicSearchViewModel(
         }
     }
 
+    private fun applyGlobalPage(
+        state: MusicSearchUiState,
+        query: String,
+        page: MusicSearchPage
+    ): MusicSearchUiState {
+        fun <T> pick(filter: MusicSearchFilter, current: List<T>, global: List<T>) =
+            if (filter in state.loadedFilters) current else global
+
+        val songs = pick(MusicSearchFilter.SONGS, state.songs, page.songs)
+        val albums = pick(MusicSearchFilter.ALBUMS, state.albums, page.albums)
+        val artists = pick(MusicSearchFilter.ARTISTS, state.artists, page.artists)
+        val playlists = pick(MusicSearchFilter.PLAYLISTS, state.playlists, page.playlists)
+        return state.copy(
+            songs = songs,
+            videos = pick(MusicSearchFilter.VIDEOS, state.videos, page.videos),
+            albums = albums,
+            artists = artists,
+            playlists = playlists,
+            topResult = SearchTopResultRanker.resolveTopResult(query, page.topResult, artists, songs, albums, playlists),
+            didYouMean = page.didYouMean
+        )
+    }
+
     private fun applyPageMerge(
         state: MusicSearchUiState,
         page: MusicSearchPage,
@@ -595,9 +686,15 @@ class MusicSearchViewModel(
     ): MusicSearchUiState {
         val nextSongs = if (page.filter == MusicSearchFilter.SONGS) {
             val combined = if (isPagination) state.songs + page.songs else page.songs
-            SearchResultPolicy.deduplicateById(combined) { it.videoId ?: it.id }
+            SongResultRanker.collapse(SearchResultPolicy.deduplicateById(combined) { it.videoId ?: it.id })
         } else {
             state.songs
+        }
+        val nextVideos = if (page.filter == MusicSearchFilter.VIDEOS) {
+            val combined = if (isPagination) state.videos + page.videos else page.videos
+            SearchResultPolicy.deduplicateById(combined) { it.videoId ?: it.id }
+        } else {
+            state.videos
         }
         val nextAlbums = if (page.filter == MusicSearchFilter.ALBUMS) {
             val combined = if (isPagination) state.albums + page.albums else page.albums
@@ -617,23 +714,43 @@ class MusicSearchViewModel(
         } else {
             state.playlists
         }
+        val nextFeaturedPlaylists = if (page.filter == MusicSearchFilter.FEATURED_PLAYLISTS) {
+            val combined = if (isPagination) state.featuredPlaylists + page.featuredPlaylists else page.featuredPlaylists
+            SearchResultPolicy.deduplicateById(combined) { it.playlistId }
+        } else {
+            state.featuredPlaylists
+        }
+        val nextPodcasts = if (page.filter == MusicSearchFilter.PODCASTS) {
+            val combined = if (isPagination) state.podcasts + page.podcasts else page.podcasts
+            SearchResultPolicy.deduplicateById(combined) { it.playlistId }
+        } else {
+            state.podcasts
+        }
 
         val addedCount = when (page.filter) {
             MusicSearchFilter.SONGS -> page.songs.size
+            MusicSearchFilter.VIDEOS -> page.videos.size
             MusicSearchFilter.ALBUMS -> page.albums.size
             MusicSearchFilter.ARTISTS -> page.artists.size
             MusicSearchFilter.PLAYLISTS -> page.playlists.size
+            MusicSearchFilter.FEATURED_PLAYLISTS -> page.featuredPlaylists.size
+            MusicSearchFilter.PODCASTS -> page.podcasts.size
         }
         val nextToken = if (isPagination && addedCount == 0) null else page.continuation
         val nextContinuations = state.continuations.toMutableMap().apply {
             this[page.filter] = nextToken
         }
+        val nextTopResult = if (!isPagination && state.topResult == null) page.topResult else state.topResult
 
         return state.copy(
             songs = nextSongs,
+            videos = nextVideos,
             albums = nextAlbums,
             artists = nextArtists,
             playlists = nextPlaylists,
+            featuredPlaylists = nextFeaturedPlaylists,
+            podcasts = nextPodcasts,
+            topResult = nextTopResult,
             continuations = nextContinuations
         )
     }
@@ -645,13 +762,6 @@ class MusicSearchViewModel(
     }
 
     companion object {
-        private const val LOCAL_FILTER_THRESHOLD = 8
-        private const val PREFETCH_DELAY_MS = 300L
-        private val SECONDARY_PREFETCH_ORDER = listOf(
-            MusicSearchFilter.ALBUMS,
-            MusicSearchFilter.ARTISTS,
-            MusicSearchFilter.PLAYLISTS
-        )
         private const val KEY_IS_ACTIVE = "music_search_active"
         private const val KEY_QUERY = "music_search_query"
         private const val KEY_SUBMITTED_QUERY = "music_search_submitted"

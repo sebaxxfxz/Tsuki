@@ -26,15 +26,13 @@ data class TSukiChannelSubscription(
     val lastCheckTime: Long = 0L
 )
 
-class TSukiSubscriptionRepository private constructor(private val context: Context) {
+class TSukiSubscriptionRepository(
+    private val context: Context,
+    private val authManager: com.example.tsuki.auth.YouTubeAuthManager,
+    private val innerTubeClient: com.example.tsuki.network.TSukiInnerTubeClient
+) {
 
     companion object {
-        @Volatile
-        private var instance: TSukiSubscriptionRepository? = null
-        fun getInstance(context: Context): TSukiSubscriptionRepository =
-            instance ?: synchronized(this) {
-                instance ?: TSukiSubscriptionRepository(context.applicationContext).also { instance = it }
-            }
         private fun channelKey(id: String) = stringPreferencesKey("channel_$id")
         private val ORDER_KEY = stringPreferencesKey("subscriptions_order")
     }
@@ -94,9 +92,9 @@ class TSukiSubscriptionRepository private constructor(private val context: Conte
     suspend fun toggleSubscription(channel: TSukiChannelSubscription, subscribe: Boolean): Boolean {
         if (subscribe) subscribe(channel) else unsubscribe(channel.channelId)
         com.example.tsuki.data.subscriptions.TSukiSubscriptionFeedRepository.invalidateCache()
-        val account = com.example.tsuki.auth.YouTubeAuthManager.getInstance(context).getActiveAccount()
+        val account = authManager.getActiveAccount()
         if (account != null && com.example.tsuki.auth.hasValidAuthCookie(account.cookie)) {
-            return com.example.tsuki.network.TSukiInnerTubeClient.getInstance().setChannelSubscribed(
+            return innerTubeClient.setChannelSubscribed(
                 channelId = channel.channelId,
                 subscribe = subscribe,
                 cookie = account.cookie,

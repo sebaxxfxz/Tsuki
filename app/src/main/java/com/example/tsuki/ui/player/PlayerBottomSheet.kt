@@ -9,7 +9,7 @@
 
 package com.example.tsuki.ui.player
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector1D
@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -45,9 +44,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -63,11 +69,29 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val BottomSheetAnimationSpec: AnimationSpec<Dp> = com.example.tsuki.ui.components.M3MotionTokens.BottomSheetSpring
-private val BottomSheetSoftAnimationSpec: AnimationSpec<Dp> = com.example.tsuki.ui.components.M3MotionTokens.BottomSheetSoftSpring
+private val BottomSheetExpandSpec: AnimationSpec<Dp> = com.example.tsuki.ui.components.M3MotionTokens.BottomSheetExpandSpring
+private val BottomSheetCollapseSpec: AnimationSpec<Dp> = com.example.tsuki.ui.components.M3MotionTokens.BottomSheetCollapseSpring
+
+private class SheetShape(private val cornerPx: Float, private val insetPx: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val corner = CornerRadius(cornerPx)
+        return Outline.Rounded(
+            RoundRect(
+                left = insetPx,
+                top = 0f,
+                right = size.width - insetPx,
+                bottom = size.height,
+                topLeftCornerRadius = corner,
+                topRightCornerRadius = corner
+            )
+        )
+    }
+}
 
 internal fun resolveSheetOffsetYPx(
     containerHeightPx: Int,
@@ -90,81 +114,110 @@ fun PlayerBottomSheet(
         LocalPlayerArtworkHandoff provides artworkHandoff
     ) {
         BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val density = LocalDensity.current
-        if (state.progress > 0.02f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        drawRect(
-                            color = scrimColor,
-                            alpha = (scrimColor.alpha * state.progress).coerceIn(0f, 1f)
-                        )
-                    }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { state.collapseSoft() }
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .offset {
-                    val containerHeightPx = constraints.maxHeight
-                    val effectiveDp = if (state.isDragging || state.isAnimating) {
-                        state.value
-                    } else {
-                        state.anchorValue(state.targetAnchor)
-                    }
-                    val y = resolveSheetOffsetYPx(containerHeightPx, effectiveDp.roundToPx())
-                    IntOffset(x = 0, y = y)
-                }
-                .then(
-                    if (!state.isCollapsed) {
-                        Modifier.bottomSheetDraggable(state, onDismiss)
-                    } else Modifier
-                )
-                .clip(
-                    RoundedCornerShape(
-                        topStart = if (!state.isExpanded) 16.dp else 0.dp,
-                        topEnd = if (!state.isExpanded) 16.dp else 0.dp
-                    )
-                )
-                .drawBehind {
-                    drawRect(
-                        color = backgroundColor,
-                        alpha = (backgroundColor.alpha * state.progress).coerceIn(0f, 1f)
-                    )
-                },
-        ) {
-            if (state.isExpandedOrExpanding && backHandlerEnabled) {
-                BackHandler(onBack = state::collapseSoft)
+            val reducedMotion = rememberReducedMotion()
+            SideEffect {
+                artworkHandoff.reducedMotion = reducedMotion
+                artworkHandoff.progressProvider = { state.progress }
+                artworkHandoff.collapsedProvider = { state.isCollapsed }
             }
-            if (state.progress > 0.15f && !state.isCollapsed) {
+            val showScrim by remember(state) { derivedStateOf { state.progress > 0.02f } }
+            val showContent by remember(state) {
+                derivedStateOf { (state.progress > 0.02f && !state.isCollapsed) || state.targetAnchor == EXPANDED_ANCHOR }
+            }
+            PredictiveBackHandler(enabled = state.isExpandedOrExpanding && backHandlerEnabled) { events ->
+                try {
+                    events.collect { event -> state.updateInteractiveProgress(1f - event.progress * 0.45f) }
+                    state.isDragging = false
+                    state.collapse()
+                } catch (cancellation: CancellationException) {
+                    state.isDragging = false
+                    state.expand()
+                    throw cancellation
+                }
+            }
+            if (showScrim) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = ((state.progress - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                        .drawBehind {
+                            drawRect(
+                                color = scrimColor.copy(alpha = 1f),
+                                alpha = backgroundRecessSpec(state.progress).scrimAlpha
+                            )
                         }
-                        .background(MaterialTheme.colorScheme.surface),
-                    content = content
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { state.collapseSoft() }
                 )
             }
-            if (!state.isExpanded && (onDismiss == null || !state.isDismissed)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(state.collapsedBound)
-                        .graphicsLayer {
-                            alpha = if (state.progress > 0.35f) 0f else ((0.35f - state.progress) / 0.35f).coerceIn(0f, 1f)
-                        },
-                    content = collapsedContent
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .offset {
+                        val containerHeightPx = constraints.maxHeight
+                        val effectiveDp = if (state.isDragging || state.isAnimating) {
+                            state.value
+                        } else {
+                            state.anchorValue(state.targetAnchor)
+                        }
+                        val y = resolveSheetOffsetYPx(containerHeightPx, effectiveDp.roundToPx())
+                        IntOffset(x = 0, y = y)
+                    }
+                    .then(
+                        if (!state.isCollapsed) {
+                            Modifier.bottomSheetDraggable(state, onDismiss)
+                        } else Modifier
+                    )
+                    .graphicsLayer {
+                        val progress = state.progress
+                        shape = SheetShape(
+                            cornerPx = sheetCornerDp(progress).dp.toPx(),
+                            insetPx = sheetHorizontalInsetDp(progress).dp.toPx()
+                        )
+                        clip = progress > 0.005f && progress < 0.999f
+                    }
+                    .onPlaced { artworkHandoff.sheetCoordinates = it }
+                    .drawBehind {
+                        drawRect(
+                            color = backgroundColor,
+                            alpha = sheetSurfaceAlpha(state.progress)
+                        )
+                    },
+            ) {
+                if (!state.isExpanded && (onDismiss == null || !state.isDismissed)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(state.collapsedBound)
+                            .graphicsLayer {
+                                val chrome = computeTransitionChromeAlphas(state.progress)
+                                alpha = chrome.miniContentAlpha
+                                if (!reducedMotion) translationY = chrome.miniContentOffsetDp.dp.toPx()
+                            }
+                            .onPlaced { artworkHandoff.sourceCoordinates = it },
+                        content = collapsedContent
+                    )
+                }
+                if (showContent) {
+                    val surfaceColor = MaterialTheme.colorScheme.surface
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = if (artworkHandoff.isOverlayActive) 1f else playerFallbackContentAlpha(state.progress)
+                            }
+                            .drawBehind {
+                                drawRect(
+                                    color = surfaceColor,
+                                    alpha = if (artworkHandoff.isOverlayActive) sheetSurfaceAlpha(state.progress) else 1f
+                                )
+                            },
+                        content = content
+                    )
+                }
             }
         }
-    }
     }
 }
 
@@ -174,6 +227,7 @@ class PlayerSheetState(
     private val coroutineScope: CoroutineScope,
     private val animatable: Animatable<Dp, AnimationVector1D>,
     private val onAnchorChanged: (Int) -> Unit,
+    private val density: Density,
     initialCollapsedBound: Dp,
     initialDismissedBound: Dp,
     initialExpandedBound: Dp,
@@ -194,6 +248,7 @@ class PlayerSheetState(
     val isDismissed by derivedStateOf { abs(value.value - dismissedBound.value) < 1f }
     val isCollapsed by derivedStateOf { abs(value.value - collapsedBound.value) < 1f || progress <= 0.03f }
     val isExpanded by derivedStateOf { abs(value.value - expandedBound.value) < 1f || progress >= 0.98f }
+    val isDismissedOrDismissing: Boolean get() = targetAnchor == DISMISSED_ANCHOR
     val isExpandedOrExpanding: Boolean get() = targetAnchor == EXPANDED_ANCHOR
     val progress by derivedStateOf {
         val total = expandedBound - collapsedBound
@@ -226,22 +281,27 @@ class PlayerSheetState(
         targetAnchor = anchor
         onAnchorChanged(anchor)
     }
-    fun collapse(animationSpec: AnimationSpec<Dp> = BottomSheetAnimationSpec) {
+    fun collapse(animationSpec: AnimationSpec<Dp> = BottomSheetCollapseSpec, initialVelocityDpPerSec: Dp = 0.dp) {
         updateAnchor(COLLAPSED_ANCHOR)
         coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            animatable.animateTo(collapsedBound, animationSpec)
+            animatable.animateTo(collapsedBound, animationSpec, initialVelocityDpPerSec)
             animatable.snapTo(collapsedBound)
         }
     }
-    fun expand(animationSpec: AnimationSpec<Dp> = BottomSheetAnimationSpec) {
+    fun expand(animationSpec: AnimationSpec<Dp> = BottomSheetExpandSpec, initialVelocityDpPerSec: Dp = 0.dp) {
         updateAnchor(EXPANDED_ANCHOR)
         coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            animatable.animateTo(expandedBound, animationSpec)
+            animatable.animateTo(expandedBound, animationSpec, initialVelocityDpPerSec)
             animatable.snapTo(expandedBound)
         }
     }
-    fun collapseSoft() { collapse(BottomSheetSoftAnimationSpec) }
-    fun expandSoft() { expand(BottomSheetSoftAnimationSpec) }
+    fun updateInteractiveProgress(fraction: Float) {
+        isDragging = true
+        val value = collapsedBound + (expandedBound - collapsedBound) * fraction.coerceIn(0f, 1f)
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) { animatable.snapTo(value) }
+    }
+    fun collapseSoft() { collapse() }
+    fun expandSoft() { expand() }
     fun collapseImmediate() { collapse(snap()) }
     fun expandImmediate() { expand(snap()) }
     fun dismiss() {
@@ -260,18 +320,19 @@ class PlayerSheetState(
         coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) { animatable.snapTo(value) }
     }
     fun performFling(velocity: Float, onDismiss: (() -> Unit)?) {
-        if (velocity > 250) expand()
+        val initialVelocity = with(density) { velocity.toDp() }
+        if (velocity > 250) expand(initialVelocityDpPerSec = initialVelocity)
         else if (velocity < -250) {
-            if (value < collapsedBound && onDismiss != null) { dismiss(); onDismiss.invoke() } else collapse()
+            if (value < collapsedBound && onDismiss != null) { dismiss(); onDismiss.invoke() } else collapse(initialVelocityDpPerSec = initialVelocity)
         } else {
             val l0 = dismissedBound
             val l1 = dismissedBound + (collapsedBound - dismissedBound) / 2
             val l2 = collapsedBound + (expandedBound - collapsedBound) / 2
             val l3 = expandedBound
             when (value) {
-                in l0..l1 -> { if (onDismiss != null) { dismiss(); onDismiss.invoke() } else collapse() }
-                in l1..l2 -> collapse()
-                in l2..l3 -> expand()
+                in l0..l1 -> { if (onDismiss != null) { dismiss(); onDismiss.invoke() } else collapse(initialVelocityDpPerSec = initialVelocity) }
+                in l1..l2 -> collapse(initialVelocityDpPerSec = initialVelocity)
+                in l2..l3 -> expand(initialVelocityDpPerSec = initialVelocity)
                 else -> Unit
             }
         }
@@ -332,6 +393,7 @@ fun rememberPlayerSheetState(
                 }
             },
             onAnchorChanged = { previousAnchor = it },
+            density = density,
             coroutineScope = coroutineScope,
             animatable = animatable,
             initialCollapsedBound = clampedCollapsed,

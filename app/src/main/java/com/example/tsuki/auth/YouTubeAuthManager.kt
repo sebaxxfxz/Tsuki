@@ -32,7 +32,7 @@ internal val Context.authDataStore by preferencesDataStore(
 fun hasValidAuthCookie(cookie: String?): Boolean =
     !cookie.isNullOrBlank() && (cookie.contains("SAPISID=") || cookie.contains("__Secure-3PAPISID="))
 
-class YouTubeAuthManager private constructor(context: Context) {
+class YouTubeAuthManager(context: Context) {
 
     private val appContext: Context = context.applicationContext
 
@@ -44,16 +44,6 @@ class YouTubeAuthManager private constructor(context: Context) {
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         private const val ACCOUNTS_FILE_NAME = "tsuki_youtube_accounts.json"
         private val fileLock = Mutex()
-
-        @Volatile
-        private var instance: YouTubeAuthManager? = null
-
-        fun getInstance(context: Context): YouTubeAuthManager =
-            instance ?: synchronized(this) {
-                instance ?: YouTubeAuthManager(context.applicationContext).also { instance = it }
-            }
-
-        operator fun invoke(context: Context): YouTubeAuthManager = getInstance(context)
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())

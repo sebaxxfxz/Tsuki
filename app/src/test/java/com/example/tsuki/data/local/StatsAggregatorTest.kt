@@ -254,4 +254,34 @@ class StatsAggregatorTest {
         assertEquals(2, agg.totals.uniqueArtists)
         assertTrue(agg.totals.uniqueSongs <= agg.totals.totalPlays)
     }
+
+    @Test
+    fun `heatmap weeks start on monday end today and survive dst`() {
+        val madrid = TimeZone.getTimeZone("Europe/Madrid")
+        val now = utcMs(2026, Calendar.DECEMBER, 25)
+        val weeks = StatsAggregator.heatmapWeeks(now, madrid)
+
+        assertEquals(53, weeks.size)
+        assertEquals(StatsAggregator.startOfDay(now, madrid), weeks.last().last())
+        assertTrue(weeks.dropLast(1).all { it.size == 7 })
+        assertEquals(weeks.flatten().size, weeks.flatten().distinct().size)
+        weeks.forEach { week ->
+            val cal = Calendar.getInstance(madrid)
+            cal.timeInMillis = week.first()
+            assertEquals(Calendar.MONDAY, cal.get(Calendar.DAY_OF_WEEK))
+            assertEquals(0, cal.get(Calendar.HOUR_OF_DAY))
+        }
+    }
+
+    @Test
+    fun `album missing in some events is filled from the same video`() {
+        val base = utcMs(2026, Calendar.MARCH, 10)
+        val events = listOf(
+            RawPlayEvent("v1", "Song A", "Artist 1", "", null, base, 60_000L, "s1"),
+            RawPlayEvent("v1", "Song A", "Artist 1", "Album X", null, base + 600_000L, 60_000L, "s2")
+        )
+        val album = StatsAggregator.aggregateEvents(events, timeZone = utc).topAlbums.single()
+        assertEquals(120_000L, album.timeListenedMs)
+        assertEquals(2, album.plays)
+    }
 }

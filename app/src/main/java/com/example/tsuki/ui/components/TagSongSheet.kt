@@ -43,7 +43,7 @@ fun TagSongSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val tagsManager = remember { TrackTagsManager.getInstance(context) }
+    val tagsManager = remember { com.example.tsuki.di.koinGet<TrackTagsManager>() }
 
     var currentMood by remember { mutableStateOf<String?>(null) }
     var customMood by remember { mutableStateOf("") }
@@ -249,7 +249,7 @@ fun TagSongSheet(
                             .clickable {
                                 scope.launch {
                                     TSukiNeuroEngine.onTrackInteraction(track, TSukiInteractionType.NOT_INTERESTED)
-                                    MusicTasteRepository.getInstance(context).blockArtist(track.artist)
+                                    com.example.tsuki.di.koinGet<MusicTasteRepository>().blockArtist(track.artist)
                                     Toast.makeText(context, context.getString(R.string.tag_not_again), Toast.LENGTH_SHORT).show()
                                     onDismiss()
                                 }

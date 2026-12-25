@@ -15,10 +15,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.stream.StreamInfo
 
-class TSukiShortsRepository private constructor(private val context: Context) {
+class TSukiShortsRepository(
+    private val context: Context,
+    private val discovery: TSukiShortsDiscoveryEngine
+) {
 
     private val extractor = YouTubeExtractor()
-    private val discovery = TSukiShortsDiscoveryEngine.getInstance(context)
     private val streamCache = LruCache<String, StreamInfo>(50)
     private val shortCache = LruCache<String, MediaTrack>(100)
     private val mutex = Mutex()
@@ -134,12 +136,4 @@ class TSukiShortsRepository private constructor(private val context: Context) {
         } catch (_: Exception) { emptyList<MediaTrack>() to null }
     }
 
-    companion object {
-        @Volatile
-        private var instance: TSukiShortsRepository? = null
-        fun getInstance(context: Context): TSukiShortsRepository =
-            instance ?: synchronized(this) {
-                instance ?: TSukiShortsRepository(context.applicationContext).also { instance = it }
-            }
-    }
 }

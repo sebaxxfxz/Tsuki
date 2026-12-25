@@ -1,10 +1,22 @@
 package com.example.tsuki.ui.player
 
-import android.provider.Settings
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineStart
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
+import androidx.compose.ui.input.pointer.PointerInputScope
+import coil3.DrawableImage
+import coil3.BitmapImage
+import androidx.compose.ui.graphics.asImageBitmap
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -21,18 +33,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -40,7 +53,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
@@ -140,115 +152,150 @@ fun Modifier.playerArtworkGestures(
     onSwipePrevious: () -> Unit,
     onSeekForward: () -> Unit,
     onSeekBackward: () -> Unit
-): Modifier = composed {
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val fallbackWidthPx = with(density) { 360.dp.toPx() }
-    val effectiveWidthPx = swipeState.containerWidthPx.let { if (it > 1f) it else fallbackWidthPx }
-    val swipeThresholdPx = with(density) { 56.dp.toPx() }.coerceAtMost(effectiveWidthPx * 0.35f)
-    val currentOnSwipeNext by rememberUpdatedState(onSwipeNext)
-    val currentOnSwipePrevious by rememberUpdatedState(onSwipePrevious)
-    val currentOnSeekForward by rememberUpdatedState(onSeekForward)
-    val currentOnSeekBackward by rememberUpdatedState(onSeekBackward)
-    val currentNextUrl by rememberUpdatedState(nextArtworkUrl)
-    val currentPreviousUrl by rememberUpdatedState(previousArtworkUrl)
+): Modifier = this then PlayerArtworkGesturesElement(
+    swipeState,
+    nextArtworkUrl,
+    previousArtworkUrl,
+    onSwipeNext,
+    onSwipePrevious,
+    onSeekForward,
+    onSeekBackward
+)
 
-    this
-        .pointerInput(swipeState, effectiveWidthPx, swipeThresholdPx) {
-            val velocityTracker = VelocityTracker()
-            detectHorizontalDragGestures(
-                onDragStart = {
-                    swipeState.releaseJob?.cancel()
-                    swipeState.releaseJob = null
+private data class PlayerArtworkGesturesElement(
+    val swipeState: PlayerArtworkSwipeState,
+    val nextArtworkUrl: String?,
+    val previousArtworkUrl: String?,
+    val onSwipeNext: () -> Unit,
+    val onSwipePrevious: () -> Unit,
+    val onSeekForward: () -> Unit,
+    val onSeekBackward: () -> Unit
+) : ModifierNodeElement<PlayerArtworkGesturesNode>() {
+    override fun create() = PlayerArtworkGesturesNode(this)
+
+    override fun update(node: PlayerArtworkGesturesNode) = node.update(this)
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "playerArtworkGestures"
+    }
+}
+
+private class PlayerArtworkGesturesNode(private var element: PlayerArtworkGesturesElement) : DelegatingNode() {
+    private val pointerInput = delegate(
+        SuspendingPointerInputModifierNode {
+            coroutineScope {
+                launch(start = CoroutineStart.UNDISPATCHED) { detectSwipes() }
+                launch(start = CoroutineStart.UNDISPATCHED) { detectSeekTaps() }
+            }
+        }
+    )
+
+    fun update(newElement: PlayerArtworkGesturesElement) {
+        val stateChanged = newElement.swipeState !== element.swipeState
+        element = newElement
+        if (stateChanged) pointerInput.resetPointerInputHandler()
+    }
+
+    private suspend fun PointerInputScope.detectSeekTaps() {
+        detectTapGestures(
+            onDoubleTap = { offset ->
+                if (offset.x < size.width / 2) element.onSeekBackward() else element.onSeekForward()
+            }
+        )
+    }
+
+    private suspend fun PointerInputScope.detectSwipes() {
+        val swipeState = element.swipeState
+        fun effectiveWidthPx() = swipeState.containerWidthPx.let { if (it > 1f) it else 360.dp.toPx() }
+        val velocityTracker = VelocityTracker()
+        detectHorizontalDragGestures(
+            onDragStart = {
+                swipeState.releaseJob?.cancel()
+                swipeState.releaseJob = null
+                swipeState.activeCommitPreviewUrl = null
+                swipeState.rawDragOffset = swipeState.releaseAnim.value
+                swipeState.isDragging = true
+                velocityTracker.resetTracking()
+            },
+            onDragCancel = {
+                val startX = swipeState.rawDragOffset
+                swipeState.isDragging = false
+                swipeState.releaseJob?.cancel()
+                swipeState.releaseJob = coroutineScope.launch {
+                    swipeState.releaseAnim.snapTo(startX)
+                    swipeState.releaseAnim.animateTo(0f, M3MotionTokens.CoverSwipeSpring)
                     swipeState.activeCommitPreviewUrl = null
-                    swipeState.rawDragOffset = swipeState.releaseAnim.value
-                    swipeState.isDragging = true
-                    velocityTracker.resetTracking()
-                },
-                onDragCancel = {
-                    val startX = swipeState.rawDragOffset
-                    swipeState.isDragging = false
-                    swipeState.releaseJob?.cancel()
-                    swipeState.releaseJob = scope.launch {
-                        swipeState.releaseAnim.snapTo(startX)
-                        swipeState.releaseAnim.animateTo(0f, M3MotionTokens.CoverSwipeSpring)
-                        swipeState.activeCommitPreviewUrl = null
-                    }
-                },
-                onDragEnd = {
-                    val startX = swipeState.rawDragOffset
-                    val velocityX = velocityTracker.calculateVelocity().x
-                    swipeState.isDragging = false
-                    val action = resolveSwipeCommit(startX, velocityX, swipeThresholdPx)
-                    swipeState.releaseJob?.cancel()
-                    when (action) {
-                        SwipeCommitAction.NEXT -> {
-                            swipeState.swipeDirection = 1
-                            val preview = currentNextUrl
-                            swipeState.commitStartProgress = if (!preview.isNullOrBlank()) {
-                                (abs(startX) / effectiveWidthPx).coerceIn(0f, 0.92f)
-                            } else 0f
-                            swipeState.activeCommitPreviewUrl = preview
-                            currentOnSwipeNext()
-                            swipeState.releaseJob = scope.launch {
-                                swipeState.releaseAnim.snapTo(startX)
-                                if (!preview.isNullOrBlank()) {
-                                    swipeState.releaseAnim.animateTo(
-                                        targetValue = -effectiveWidthPx,
-                                        animationSpec = M3MotionTokens.CoverReleaseSpring,
-                                        initialVelocity = velocityX.coerceAtMost(0f)
-                                    )
-                                }
-                                swipeState.commitStartProgress = 0f
-                                swipeState.activeCommitPreviewUrl = null
-                                swipeState.releaseAnim.animateTo(0f, M3MotionTokens.CoverSwipeSpring)
+                }
+            },
+            onDragEnd = {
+                val startX = swipeState.rawDragOffset
+                val velocityX = velocityTracker.calculateVelocity().x
+                swipeState.isDragging = false
+                val effectiveWidthPx = effectiveWidthPx()
+                val action = resolveSwipeCommit(startX, velocityX, 56.dp.toPx().coerceAtMost(effectiveWidthPx * 0.35f))
+                swipeState.releaseJob?.cancel()
+                when (action) {
+                    SwipeCommitAction.NEXT -> {
+                        swipeState.swipeDirection = 1
+                        val preview = element.nextArtworkUrl
+                        swipeState.commitStartProgress = if (!preview.isNullOrBlank()) {
+                            (abs(startX) / effectiveWidthPx).coerceIn(0f, 0.92f)
+                        } else 0f
+                        swipeState.activeCommitPreviewUrl = preview
+                        element.onSwipeNext()
+                        swipeState.releaseJob = coroutineScope.launch {
+                            swipeState.releaseAnim.snapTo(startX)
+                            if (!preview.isNullOrBlank()) {
+                                swipeState.releaseAnim.animateTo(
+                                    targetValue = -effectiveWidthPx,
+                                    animationSpec = M3MotionTokens.CoverReleaseSpring,
+                                    initialVelocity = velocityX.coerceAtMost(0f)
+                                )
                             }
-                        }
-                        SwipeCommitAction.PREVIOUS -> {
-                            swipeState.swipeDirection = -1
-                            val preview = currentPreviousUrl
-                            swipeState.commitStartProgress = if (!preview.isNullOrBlank()) {
-                                (abs(startX) / effectiveWidthPx).coerceIn(0f, 0.92f)
-                            } else 0f
-                            swipeState.activeCommitPreviewUrl = preview
-                            currentOnSwipePrevious()
-                            swipeState.releaseJob = scope.launch {
-                                swipeState.releaseAnim.snapTo(startX)
-                                if (!preview.isNullOrBlank()) {
-                                    swipeState.releaseAnim.animateTo(
-                                        targetValue = effectiveWidthPx,
-                                        animationSpec = M3MotionTokens.CoverReleaseSpring,
-                                        initialVelocity = velocityX.coerceAtLeast(0f)
-                                    )
-                                }
-                                swipeState.commitStartProgress = 0f
-                                swipeState.activeCommitPreviewUrl = null
-                                swipeState.releaseAnim.animateTo(0f, M3MotionTokens.CoverSwipeSpring)
-                            }
-                        }
-                        SwipeCommitAction.NONE -> {
-                            swipeState.releaseJob = scope.launch {
-                                swipeState.releaseAnim.snapTo(startX)
-                                swipeState.releaseAnim.animateTo(0f, M3MotionTokens.CoverSwipeSpring)
-                                swipeState.activeCommitPreviewUrl = null
-                            }
+                            swipeState.commitStartProgress = 0f
+                            swipeState.activeCommitPreviewUrl = null
+                            swipeState.releaseAnim.animateTo(0f, M3MotionTokens.CoverSwipeSpring)
                         }
                     }
-                },
-                onHorizontalDrag = { change, dragAmount ->
-                    change.consume()
-                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                    swipeState.rawDragOffset = (swipeState.rawDragOffset + dragAmount * 0.92f).coerceIn(-effectiveWidthPx, effectiveWidthPx)
+                    SwipeCommitAction.PREVIOUS -> {
+                        swipeState.swipeDirection = -1
+                        val preview = element.previousArtworkUrl
+                        swipeState.commitStartProgress = if (!preview.isNullOrBlank()) {
+                            (abs(startX) / effectiveWidthPx).coerceIn(0f, 0.92f)
+                        } else 0f
+                        swipeState.activeCommitPreviewUrl = preview
+                        element.onSwipePrevious()
+                        swipeState.releaseJob = coroutineScope.launch {
+                            swipeState.releaseAnim.snapTo(startX)
+                            if (!preview.isNullOrBlank()) {
+                                swipeState.releaseAnim.animateTo(
+                                    targetValue = effectiveWidthPx,
+                                    animationSpec = M3MotionTokens.CoverReleaseSpring,
+                                    initialVelocity = velocityX.coerceAtLeast(0f)
+                                )
+                            }
+                            swipeState.commitStartProgress = 0f
+                            swipeState.activeCommitPreviewUrl = null
+                            swipeState.releaseAnim.animateTo(0f, M3MotionTokens.CoverSwipeSpring)
+                        }
+                    }
+                    SwipeCommitAction.NONE -> {
+                        swipeState.releaseJob = coroutineScope.launch {
+                            swipeState.releaseAnim.snapTo(startX)
+                            swipeState.releaseAnim.animateTo(0f, M3MotionTokens.CoverSwipeSpring)
+                            swipeState.activeCommitPreviewUrl = null
+                        }
+                    }
                 }
-            )
-        }
-        .pointerInput(Unit) {
-            detectTapGestures(
-                onDoubleTap = { offset ->
-                    if (offset.x < size.width / 2) currentOnSeekBackward() else currentOnSeekForward()
-                }
-            )
-        }
+            },
+            onHorizontalDrag = { change, dragAmount ->
+                change.consume()
+                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                val effectiveWidthPx = effectiveWidthPx()
+                swipeState.rawDragOffset = (swipeState.rawDragOffset + dragAmount * 0.92f).coerceIn(-effectiveWidthPx, effectiveWidthPx)
+            }
+        )
+    }
 }
 
 @Composable
@@ -262,6 +309,7 @@ fun UnifiedPlayerArtworkHost(
     trackTitle: String? = null,
     trackArtist: String? = null,
     trackAlbum: String? = null,
+    trackDurationMs: Long? = null,
     cornerDp: Float = PlayerCustomizationConfig.DEFAULT_ARTWORK_CORNER_DP,
     immersiveHeroFraction: Float = 0.62f,
     animatedArtworkEnabled: Boolean = true,
@@ -279,15 +327,7 @@ fun UnifiedPlayerArtworkHost(
     val dataSaverActive by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
     val effectiveAnimated = animatedArtworkEnabled && !dataSaverActive
     val context = LocalContext.current
-    val reducedMotion = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) <= 0f
-        }.getOrDefault(false)
-    }
+    val reducedMotion = rememberReducedMotion()
     var previousQueueIndex by remember { mutableIntStateOf(queueIndex) }
     val resolvedDirection = resolveArtworkDirection(
         explicitDirection = swipeState.swipeDirection.takeIf { it != 0 },
@@ -322,40 +362,40 @@ fun UnifiedPlayerArtworkHost(
         animationSpec = M3MotionTokens.ArtworkCornerSpring,
         label = "unifiedArtworkCorner"
     )
+    val tabSpec: FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else spring(dampingRatio = 0.86f, stiffness = 460f)
     val tabAlpha by animateFloatAsState(
         targetValue = resolveArtworkHostTabAlpha(presentation, selectedTab),
-        animationSpec = M3MotionTokens.effectsDefault(),
+        animationSpec = tabSpec,
         label = "unifiedArtworkTabAlpha"
+    )
+    val stageProgress by animateFloatAsState(
+        targetValue = if (selectedTab == 0) 0f else 1f,
+        animationSpec = tabSpec,
+        label = "unifiedArtworkStageProgress"
     )
 
     val handoff = LocalPlayerArtworkHandoff.current
-    val handoffAnim = remember { Animatable(1f) }
-    var handoffSourceBounds by remember { mutableStateOf<Rect?>(null) }
-    var targetBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
-    var handoffConsumed by remember { mutableStateOf(false) }
-
+    var hostBounds by remember { mutableStateOf<Rect?>(null) }
     val awaitingSquareRect = isSquare && squareSlotRect == null && modifier == Modifier
-
-    LaunchedEffect(targetBoundsInWindow, isSquare) {
-        val target = targetBoundsInWindow
-        val source = handoff?.sourceBoundsInWindow
-        if (isSquare && !handoffConsumed && !reducedMotion && target != null && source != null && handoff.matches(artworkUrl)) {
-            handoffConsumed = true
-            handoffSourceBounds = source
-            try {
-                handoffAnim.snapTo(0f)
-                handoffAnim.animateTo(1f, M3MotionTokens.CoverReleaseSpring)
-            } finally {
-                handoffSourceBounds = null
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    handoffAnim.snapTo(1f)
-                }
-            }
-        } else if (target != null) {
-            handoffConsumed = true
-            handoffSourceBounds = null
-        }
+    SideEffect {
+        val bounds = hostBounds ?: return@SideEffect
+        if (awaitingSquareRect) return@SideEffect
+        val pausedInset = if (isSquare && !isPlaying) bounds.width * 0.02f else 0f
+        handoff?.publishTarget(
+            bounds = bounds.deflate(pausedInset),
+            cornerDp = if (!isSquare) 0f else if (isPlaying) baseCorner else (baseCorner + 4f).coerceAtMost(40f),
+            presentation = presentation
+        )
     }
+    DisposableEffect(handoff) {
+        onDispose { handoff?.clearTarget() }
+    }
+    val hideForMorph by remember(handoff) {
+        derivedStateOf { handoff != null && handoff.isOverlayActive && handoff.progressProvider() <= 0.85f }
+    }
+    fun morphVideoAlpha(): Float =
+        if (handoff?.isOverlayActive == true) ((handoff.progressProvider() - 0.85f) / 0.15f).coerceIn(0f, 1f) else 1f
 
     val density = LocalDensity.current
     val fallbackWidthPx = with(density) { (if (isSquare) 320.dp else 360.dp).toPx() }
@@ -390,11 +430,29 @@ fun UnifiedPlayerArtworkHost(
             title = trackTitle,
             artist = trackArtist,
             album = trackAlbum,
-            preferVertical = !isSquare
+            preferVertical = !isSquare,
+            durationMs = trackDurationMs
         )
     } else null
     val hasCanvasUrl = canvasUrls != null && (canvasUrls.first != null || canvasUrls.second != null)
-    val shouldComposeCanvas = shouldComposeCanvasArtwork(
+    var canvasReleasedGeneration by remember { mutableStateOf(-1L) }
+    LaunchedEffect(crossfadeMixing?.generation) {
+        val active = crossfadeMixing ?: return@LaunchedEffect
+        val (leadMs, _) = resolveCrossfadeRevealWindow(active.durationMs)
+        kotlinx.coroutines.delay(
+            (active.mixStartedElapsedMs + leadMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        )
+        canvasReleasedGeneration = active.generation
+    }
+    val mixFadesCanvas = artworkTransitionEnabled && isCrossfadeMixing
+    val canvasFadingForMix = mixFadesCanvas && !reducedMotion && effectiveAnimated && hasCanvasUrl &&
+        canvasVideoReady && !useUnifiedWipe && canvasReleasedGeneration != crossfadeMixing?.generation
+    val mixCanvasAlpha by animateFloatAsState(
+        targetValue = if (mixFadesCanvas) 0f else 1f,
+        animationSpec = if (mixFadesCanvas) tween(480) else snap(),
+        label = "mixCanvasAlpha"
+    )
+    val shouldComposeCanvas = canvasFadingForMix || shouldComposeCanvasArtwork(
         effectiveAnimated = effectiveAnimated,
         hasCanvasUrl = hasCanvasUrl,
         silkTransitionActive = silkTransitionPending,
@@ -442,8 +500,6 @@ fun UnifiedPlayerArtworkHost(
             .aspectRatio(1f, matchHeightConstraintsFirst = true)
     }
 
-    val containerAlpha = if (awaitingSquareRect) 0f else tabAlpha
-
     Box(
         modifier = placementModifier
             .onSizeChanged { size ->
@@ -451,37 +507,20 @@ fun UnifiedPlayerArtworkHost(
                 if (w > 1f) swipeState.containerWidthPx = w
             }
             .onGloballyPositioned { coords ->
-                if (isSquare && !awaitingSquareRect && targetBoundsInWindow == null) {
-                    val b = coords.boundsInWindow()
-                    if (b.width > 1f && b.height > 1f) {
-                        targetBoundsInWindow = b
-                    }
-                }
+                handoff?.boundsInSheet(coords)?.let { hostBounds = it }
             }
             .graphicsLayer {
+                val containerAlpha = if (awaitingSquareRect) 0f else tabAlpha.coerceIn(0f, 1f)
                 if (isSquare) {
                     val currentX = if (swipeState.isDragging) swipeState.rawDragOffset else swipeState.releaseAnim.value
                     val progress = (currentX / effectiveWidthPx).coerceIn(-1f, 1f)
                     val absProgress = abs(progress)
-                    val src = handoffSourceBounds
-                    val dst = targetBoundsInWindow
-                    val handoffTx = if (src != null && dst != null && handoffAnim.value < 0.999f) {
-                        computeHandoffTransform(
-                            sourceCenterX = src.center.x,
-                            sourceCenterY = src.center.y,
-                            sourceWidth = src.width,
-                            targetCenterX = dst.center.x,
-                            targetCenterY = dst.center.y,
-                            targetWidth = dst.width,
-                            progress = handoffAnim.value
-                        )
-                    } else null
                     val cardOffsetFactor = if (useUnifiedWipe) 0.14f else 0.30f
                     val cardTiltFactor = if (useUnifiedWipe) 3.2f else 5.5f
-                    translationX = currentX * cardOffsetFactor + (handoffTx?.translationX ?: 0f)
-                    translationY = handoffTx?.translationY ?: 0f
+                    translationX = currentX * cardOffsetFactor
                     rotationZ = if (reducedMotion) 0f else progress * cardTiltFactor
-                    val dynamicScale = scale * (1f - absProgress * (if (useUnifiedWipe) 0.04f else 0.07f)).coerceIn(0.88f, 1f) * (handoffTx?.scale ?: 1f)
+                    translationY = -18.dp.toPx() * stageProgress
+                    val dynamicScale = scale * (1f - 0.10f * stageProgress) * (1f - absProgress * (if (useUnifiedWipe) 0.04f else 0.07f)).coerceIn(0.88f, 1f)
                     scaleX = dynamicScale
                     scaleY = dynamicScale
                     val dynamicCornerDp = (corner.value + absProgress * (if (useUnifiedWipe) 6f else 10f)).coerceAtMost(48f).dp
@@ -491,6 +530,15 @@ fun UnifiedPlayerArtworkHost(
                     alpha = containerAlpha * (if (useUnifiedWipe) 1f else (1f - absProgress * 0.22f).coerceIn(0.75f, 1f))
                 } else {
                     alpha = containerAlpha
+                }
+                if (isImmersive && !reducedMotion && handoff != null) {
+                    val settle = 1.06f - 0.06f * handoff.progressProvider()
+                    scaleX = settle
+                    scaleY = settle
+                }
+                if (!isCanvasFull && handoff?.isOverlayActive == true) alpha = 0f
+                if (!isCanvasFull && handoff?.isCoverFlying == true) {
+                    alpha = resolveArtworkHostTabAlpha(presentation, 1) * handoff.coverFlight.value.coerceIn(0f, 1f)
                 }
             }
             .then(
@@ -522,7 +570,7 @@ fun UnifiedPlayerArtworkHost(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = staticArtworkAlpha
+                    alpha = if (isCanvasFull && handoff?.isOverlayActive == true) 0f else staticArtworkAlpha
                 }
         }
 
@@ -543,6 +591,14 @@ fun UnifiedPlayerArtworkHost(
                     crossfadeMixing = crossfadeMixing,
                     state = silkState,
                     onTransitionFinished = { transitionFinishedForUrl = artworkUrl },
+                    onSuccess = { resultState ->
+                        val bmp = when (val img = resultState.result.image) {
+                            is BitmapImage -> img.bitmap.asImageBitmap()
+                            is DrawableImage -> (img.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+                            else -> null
+                        }
+                        handoff?.publish(artworkUrl, bmp)
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -562,10 +618,12 @@ fun UnifiedPlayerArtworkHost(
                 isPlaying = isPlaying && selectedTab == 0,
                 contentMode = if (isSquare) CanvasContentMode.CROP else CanvasContentMode.FIT_PORTRAIT,
                 alignPortraitTop = !isSquare,
-                bottomFadeFraction = if (isSquare) 0f else 0.24f,
-                visible = canRevealCanvas,
+                bottomFadeFraction = if (isSquare) 0f else 0.5f,
+                visible = (canRevealCanvas || canvasFadingForMix) && !hideForMorph,
                 onVideoReadyChanged = { canvasVideoReady = it },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = morphVideoAlpha() * mixCanvasAlpha }
             )
         }
 
@@ -582,7 +640,11 @@ fun UnifiedPlayerArtworkHost(
                     )
             )
         } else if (isCanvasFull) {
-            CanvasVideoScrim(modifier = Modifier.fillMaxSize())
+            CanvasVideoScrim(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = morphVideoAlpha() }
+            )
         }
     }
 }

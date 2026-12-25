@@ -1,44 +1,54 @@
 package com.example.tsuki.ui.stats
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.DateRange
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,18 +58,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.data.local.DiscoveredArtist
@@ -73,11 +95,12 @@ import com.example.tsuki.data.local.StreakInfo
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.data.local.WrappedPeriodReport
 import com.example.tsuki.ui.components.m3FadeThrough
+import com.example.tsuki.ui.components.rememberHiResImageModel
+import com.example.tsuki.ui.components.rememberListImageModel
 import com.example.tsuki.ui.player.formatStatsTime
-import com.example.tsuki.ui.theme.LocalPureBlack
+import com.example.tsuki.ui.theme.tabularNums
 import java.text.DateFormat
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -126,6 +149,54 @@ fun traitLabelRes(trait: PersonalityTrait): Int = when (trait) {
 }
 
 @Composable
+private fun statsPeriodShortLabel(period: StatsPeriod): String = when (period) {
+    StatsPeriod.DAYS_7 -> stringResource(R.string.stats_short_7)
+    StatsPeriod.DAYS_30 -> stringResource(R.string.stats_short_30)
+    StatsPeriod.DAYS_90 -> stringResource(R.string.stats_short_90)
+    StatsPeriod.THIS_YEAR -> stringResource(R.string.stats_short_year)
+    StatsPeriod.ALL_TIME -> stringResource(R.string.common_all)
+}
+
+@Composable
+private fun <T> ConnectedSelector(
+    options: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    label: @Composable (T) -> String,
+    modifier: Modifier = Modifier,
+    description: @Composable (T) -> String = label
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+    ) {
+        options.forEachIndexed { index, option ->
+            val a11y = description(option)
+            ToggleButton(
+                checked = option == selected,
+                onCheckedChange = { onSelect(option) },
+                shapes = when (index) {
+                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                },
+                colors = ToggleButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentPadding = PaddingValues(horizontal = 4.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .semantics {
+                        role = Role.RadioButton
+                        contentDescription = a11y
+                    }
+            ) {
+                Text(text = label(option), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
 fun StatsPeriodSelector(
     selected: StatsPeriod,
     onSelect: (StatsPeriod) -> Unit,
@@ -135,87 +206,59 @@ fun StatsPeriodSelector(
         color = MaterialTheme.colorScheme.background,
         modifier = modifier.fillMaxWidth()
     ) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(StatsPeriod.entries, key = { it.name }) { period ->
-                FilterChip(
-                    selected = selected == period,
-                    onClick = { onSelect(period) },
-                    label = { Text(statsPeriodLabel(period)) }
-                )
-            }
-        }
+        ConnectedSelector(
+            options = StatsPeriod.entries,
+            selected = selected,
+            onSelect = onSelect,
+            label = { statsPeriodShortLabel(it) },
+            description = { statsPeriodLabel(it) },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
     }
 }
 
 @Composable
-private fun statsCardColor() = MaterialTheme.colorScheme.surfaceContainer
-
-@Composable
-private fun statsCardBorder(): BorderStroke? = if (LocalPureBlack.current) {
-    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
-} else {
-    null
+private fun StatsSectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleLargeEmphasized,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = modifier.semantics { heading() }
+    )
 }
 
 @Composable
-fun StatsSkeleton(modifier: Modifier = Modifier) {
-    val blockColor = MaterialTheme.colorScheme.surfaceContainerHigh
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+internal fun StatsArtwork(url: String?, size: Dp, shape: Shape, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(172.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(blockColor)
-        )
-        repeat(2) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(132.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(blockColor)
+        if (url.isNullOrBlank()) {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(size / 2.5f)
+            )
+        } else {
+            AsyncImage(
+                model = if (size > 96.dp) rememberHiResImageModel(url) else rememberListImageModel(url),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
         }
-        repeat(3) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(blockColor)
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.65f)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(blockColor)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.4f)
-                            .height(12.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(blockColor)
-                    )
-                }
-            }
-        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun StatsSkeleton(modifier: Modifier = Modifier) {
+    Box(modifier = modifier.fillMaxWidth().height(320.dp), contentAlignment = Alignment.Center) {
+        LoadingIndicator(modifier = Modifier.size(64.dp))
     }
 }
 
@@ -225,26 +268,22 @@ fun StatsErrorCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = stringResource(R.string.stats_load_error),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f)
             )
-            FilledTonalButton(onClick = onRetry) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
+            FilledTonalButton(onClick = onRetry, shapes = ButtonDefaults.shapes()) {
                 Text(stringResource(R.string.common_retry))
             }
         }
@@ -257,36 +296,25 @@ fun StatsEmptyCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = statsCardColor(),
-        border = statsCardBorder(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(36.dp)
-            )
+            Icon(imageVector = Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(32.dp))
             Text(
-                text = stringResource(
-                    if (isGlobalEmpty) R.string.stats_empty else R.string.stats_empty_period
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
+                text = stringResource(if (isGlobalEmpty) R.string.stats_empty else R.string.stats_empty_period),
+                style = MaterialTheme.typography.bodyLarge
             )
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun StatsHeroCard(
     snapshot: StatsSnapshot,
@@ -298,99 +326,90 @@ fun StatsHeroCard(
         (((currentMs - prevMs).toDouble() / prevMs.toDouble()) * 100.0).roundToInt()
     } else null
 
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.weight(1.6f).fillMaxHeight().heightIn(min = 208.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.stats_total_time),
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.2.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                )
-                if (deltaPercent != null) {
-                    val deltaText = when {
-                        deltaPercent > 0 -> stringResource(R.string.stats_delta_up, deltaPercent)
-                        deltaPercent < 0 -> stringResource(R.string.stats_delta_down, -deltaPercent)
-                        else -> stringResource(R.string.stats_delta_same)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                    ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    StatsArtwork(
+                        url = snapshot.topSongs.firstOrNull()?.artworkUrl,
+                        size = 72.dp,
+                        shape = MaterialShapes.Cookie9Sided.toShape()
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 16.dp)) {
+                        val heroStyle = MaterialTheme.typography.displaySmallEmphasized.tabularNums()
                         Text(
-                            text = deltaText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            text = formatStatsTime(currentMs),
+                            style = heroStyle,
+                            maxLines = 1,
+                            autoSize = TextAutoSize.StepBased(
+                                minFontSize = MaterialTheme.typography.titleMedium.fontSize,
+                                maxFontSize = heroStyle.fontSize
+                            )
                         )
+                        if (snapshot.dailyAverageMs > 0L) {
+                            Text(
+                                text = stringResource(R.string.stats_daily_avg, formatStatsTime(snapshot.dailyAverageMs)),
+                                style = MaterialTheme.typography.bodyMedium.tabularNums()
+                            )
+                        }
+                        if (deltaPercent != null) {
+                            Text(
+                                text = when {
+                                    deltaPercent > 0 -> stringResource(R.string.stats_delta_up, deltaPercent)
+                                    deltaPercent < 0 -> stringResource(R.string.stats_delta_down, -deltaPercent)
+                                    else -> stringResource(R.string.stats_delta_same)
+                                },
+                                style = MaterialTheme.typography.labelLargeEmphasized.tabularNums()
+                            )
+                        }
                     }
                 }
             }
-
-            Text(
-                text = formatStatsTime(currentMs),
-                style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Black),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            if (snapshot.dailyAverageMs > 0L) {
-                Text(
-                    text = stringResource(R.string.stats_daily_avg, formatStatsTime(snapshot.dailyAverageMs)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
-                )
-            }
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Column(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 HeroStatCounter(
                     value = snapshot.totals.totalPlays.toString(),
                     label = stringResource(R.string.stats_plays),
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                     modifier = Modifier.weight(1f)
                 )
                 HeroStatCounter(
                     value = snapshot.totals.uniqueSongs.toString(),
                     label = stringResource(R.string.stats_songs),
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.weight(1f)
                 )
                 HeroStatCounter(
                     value = snapshot.totals.uniqueArtists.toString(),
                     label = stringResource(R.string.stats_artists),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
             }
-
-            if (snapshot.approximate && snapshot.latestLegacyMs != null) {
-                val dateFmt = remember { DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()) }
-                Text(
-                    text = stringResource(R.string.stats_approximate_note, dateFmt.format(Date(snapshot.latestLegacyMs))),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                )
-            }
+        }
+        if (snapshot.approximate && snapshot.latestLegacyMs != null) {
+            val dateFmt = remember { DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()) }
+            Text(
+                text = stringResource(R.string.stats_approximate_note, dateFmt.format(Date(snapshot.latestLegacyMs))),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -399,30 +418,30 @@ fun StatsHeroCard(
 private fun HeroStatCounter(
     value: String,
     label: String,
+    containerColor: Color,
+    contentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(text = value, style = MaterialTheme.typography.titleLargeEmphasized.tabularNums(), maxLines = 1)
+            Text(text = label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
 @Composable
 fun StatsWrappedCard(
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
     weeklyReport: WrappedPeriodReport?,
     monthlyReport: WrappedPeriodReport?,
     onOpenWeekly: () -> Unit,
@@ -431,148 +450,100 @@ fun StatsWrappedCard(
     weeklyIsNew: Boolean = false,
     monthlyIsNew: Boolean = false
 ) {
-    if (weeklyReport == null && monthlyReport == null) return
     val monthFmtPattern = stringResource(R.string.stats_month_fmt)
     val monthFormatter = remember(monthFmtPattern) { SimpleDateFormat(monthFmtPattern, Locale.getDefault()) }
     val dayFormatter = remember { SimpleDateFormat("d MMM", Locale.getDefault()) }
+    val inProgress = stringResource(R.string.stats_in_progress)
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (monthlyReport != null) {
-            val monthLabel = monthFormatter.format(Date(monthlyReport.periodStartMs))
-                .replaceFirstChar { it.uppercase() }
-            val sub = if (monthlyReport.isInProgress) {
-                "$monthLabel · ${stringResource(R.string.stats_in_progress)}"
-            } else {
-                stringResource(R.string.stats_month_sub, monthLabel)
-            }
-            WrappedPromoRow(
-                title = stringResource(R.string.stats_month_wrap),
-                subtitle = sub,
-                icon = Icons.Rounded.AutoAwesome,
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                badgeContainerColor = MaterialTheme.colorScheme.secondary,
-                badgeContentColor = MaterialTheme.colorScheme.onSecondary,
-                border = null,
-                isNew = monthlyIsNew,
-                onClick = onOpenMonthly
-            )
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SegmentedListItem(
+            checked = enabled,
+            onCheckedChange = onEnabledChange,
+            shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+            colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            supportingContent = { Text(stringResource(R.string.wrap_toggle_sub)) },
+            trailingContent = { Switch(checked = enabled, onCheckedChange = null) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = stringResource(R.string.wrap_toggle_title), style = MaterialTheme.typography.titleLargeEmphasized)
         }
-        if (weeklyReport != null) {
-            val endInclusive = (weeklyReport.periodEndMs - 1L).coerceAtLeast(weeklyReport.periodStartMs)
-            val range = stringResource(
-                R.string.wrap_week_range,
-                dayFormatter.format(Date(weeklyReport.periodStartMs)),
-                dayFormatter.format(Date(endInclusive))
-            )
-            val sub = if (weeklyReport.isInProgress) {
-                "$range · ${stringResource(R.string.stats_in_progress)}"
-            } else range
-            WrappedPromoRow(
-                title = stringResource(R.string.stats_week_wrap),
-                subtitle = sub,
-                icon = Icons.Rounded.DateRange,
-                containerColor = statsCardColor(),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                border = statsCardBorder(),
-                isNew = weeklyIsNew,
-                onClick = onOpenWeekly
-            )
+        if (enabled && (weeklyReport != null || monthlyReport != null)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (monthlyReport != null) {
+                    val month = monthFormatter.format(Date(monthlyReport.periodStartMs)).replaceFirstChar { it.uppercase() }
+                    WrappedCover(
+                        title = stringResource(R.string.wrap_month_short),
+                        subtitle = if (monthlyReport.isInProgress) "$month · $inProgress" else month,
+                        artworkUrl = monthlyReport.topSongs.firstOrNull()?.artworkUrl,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        isNew = monthlyIsNew,
+                        onClick = onOpenMonthly,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+                if (weeklyReport != null) {
+                    val end = (weeklyReport.periodEndMs - 1L).coerceAtLeast(weeklyReport.periodStartMs)
+                    val range = "${dayFormatter.format(Date(weeklyReport.periodStartMs))} – ${dayFormatter.format(Date(end))}"
+                    WrappedCover(
+                        title = stringResource(R.string.wrap_week_short),
+                        subtitle = if (weeklyReport.isInProgress) "$range · $inProgress" else range,
+                        artworkUrl = weeklyReport.topArtists.firstOrNull()?.let { rememberArtistPhoto(it.title, it.artworkUrl) },
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        isNew = weeklyIsNew,
+                        onClick = onOpenWeekly,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun WrappedCover(
+    title: String,
+    subtitle: String,
+    artworkUrl: String?,
+    containerColor: Color,
+    contentColor: Color,
+    isNew: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                StatsArtwork(url = artworkUrl, size = 88.dp, shape = MaterialShapes.Cookie9Sided.toShape())
+                if (isNew) {
+                    Badge(containerColor = contentColor, contentColor = containerColor) {
+                        Text(stringResource(R.string.wrap_new_badge))
+                    }
+                }
+            }
+            Column {
+                Text(text = title, style = MaterialTheme.typography.titleLargeEmphasized)
+                Text(text = subtitle, style = MaterialTheme.typography.bodyMedium)
+            }
         }
     }
 }
 
 @Composable
-private fun WrappedPromoRow(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    containerColor: Color,
-    contentColor: Color,
-    badgeContainerColor: Color,
-    badgeContentColor: Color,
-    border: BorderStroke?,
-    isNew: Boolean,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = containerColor,
-        border = border,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .background(badgeContainerColor, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = badgeContentColor,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = contentColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isNew) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primary
-                        ) {
-                            Text(
-                                text = stringResource(R.string.wrap_new_badge),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = contentColor.copy(alpha = 0.8f)
-            )
-        }
-    }
+private fun heatmapLevels(): List<Color> {
+    val empty = MaterialTheme.colorScheme.surfaceContainerHighest
+    val full = MaterialTheme.colorScheme.primary
+    return remember(empty, full) { listOf(empty, lerp(empty, full, 0.3f), lerp(empty, full, 0.55f), lerp(empty, full, 0.78f), full) }
 }
 
 @Composable
@@ -581,156 +552,165 @@ fun StatsActivitySection(
     streaks: StreakInfo,
     modifier: Modifier = Modifier
 ) {
-    val activeDaysCount = remember(dailyActivity) { dailyActivity.count { it.plays > 0 } }
-    val byDay = remember(dailyActivity) {
-        dailyActivity.associateBy { StatsAggregator.startOfDay(it.dayStartMs) }
-    }
-    val maxDayMs = remember(dailyActivity) {
-        dailyActivity.maxOfOrNull { it.timeListenedMs }?.coerceAtLeast(1L) ?: 1L
-    }
-    var selectedDayMs by remember { mutableStateOf<Long?>(null) }
+    val activeDaysCount = remember(dailyActivity) { dailyActivity.count { it.timeListenedMs > 0L } }
+    val byDay = remember(dailyActivity) { dailyActivity.associateBy { StatsAggregator.startOfDay(it.dayStartMs) } }
+    val maxDayMs = remember(dailyActivity) { dailyActivity.maxOfOrNull { it.timeListenedMs }?.coerceAtLeast(1L) ?: 1L }
+    val today = remember(dailyActivity) { StatsAggregator.startOfDay(System.currentTimeMillis()) }
+    val weeks = remember(today) { StatsAggregator.heatmapWeeks(today) }
+    var selectedDayMs by remember(today) { mutableStateOf(today) }
     val dateFmt = remember { DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()) }
 
-    val weekColumns = remember {
-        val today = StatsAggregator.startOfDay(System.currentTimeMillis())
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = today
-        val totalDays = 52 * 7
-        cal.add(Calendar.DAY_OF_YEAR, -(totalDays - 1))
-        val days = ArrayList<Long>(totalDays)
-        repeat(totalDays) {
-            days.add(StatsAggregator.startOfDay(cal.timeInMillis))
-            cal.add(Calendar.DAY_OF_YEAR, 1)
-        }
-        days.chunked(7)
-    }
-
-    val heatmapA11y = stringResource(R.string.stats_heatmap_a11y, activeDaysCount)
-
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = statsCardColor(),
-        border = statsCardBorder(),
-        modifier = modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = heatmapA11y }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.stats_year),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StreakBadge(
-                    text = stringResource(R.string.stats_streak_current, streaks.currentStreakDays),
-                    highlighted = streaks.currentStreakDays > 0,
-                    modifier = Modifier.weight(1f)
-                )
-                StreakBadge(
-                    text = stringResource(R.string.stats_streak_longest, streaks.longestStreakDays),
-                    highlighted = false,
-                    modifier = Modifier.weight(1f)
-                )
+    val levels = heatmapLevels()
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val selectionColor = MaterialTheme.colorScheme.onSurface
+    val labelStyle = MaterialTheme.typography.labelSmall
+    val measurer = rememberTextMeasurer()
+    val monthLabels = remember(weeks) {
+        val fmt = SimpleDateFormat("MMM", Locale.getDefault())
+        val labels = ArrayList<Pair<Int, String>>()
+        var previous = ""
+        weeks.forEachIndexed { index, week ->
+            val month = fmt.format(Date(week.first()))
+            if (month != previous) {
+                if (labels.isNotEmpty() && index - labels.last().first < 3) labels.removeAt(labels.lastIndex)
+                labels.add(index to month)
+                previous = month
             }
+        }
+        labels
+    }
+    val weekdayLabels = listOf(
+        stringResource(R.string.stats_dow_0),
+        "",
+        stringResource(R.string.stats_dow_2),
+        "",
+        stringResource(R.string.stats_dow_4),
+        "",
+        stringResource(R.string.stats_dow_6)
+    )
+    val heatmapA11y = stringResource(R.string.stats_heatmap_a11y, activeDaysCount)
+    val cell = 18.dp
+    val pitch = 22.dp
+    val header = 24.dp
 
-            val scrollState = rememberScrollState(Int.MAX_VALUE)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(scrollState),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                weekColumns.forEach { week ->
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        week.forEach { dayMs ->
-                            val listen = byDay[dayMs]
-                            val ratio = ((listen?.timeListenedMs ?: 0L).toFloat() / maxDayMs.toFloat()).coerceIn(0f, 1f)
-                            val cellColor = when {
-                                listen == null || listen.timeListenedMs <= 0L -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                ratio < 0.25f -> MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-                                ratio < 0.55f -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                ratio < 0.80f -> MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
-                                else -> MaterialTheme.colorScheme.primary
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        StatsSectionTitle(stringResource(R.string.stats_year))
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(top = header).clearAndSetSemantics {}) {
+                        weekdayLabels.forEach { label ->
+                            Box(modifier = Modifier.height(pitch), contentAlignment = Alignment.CenterStart) {
+                                Text(text = label, style = labelStyle, color = labelColor)
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(11.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(cellColor)
-                                    .clearAndSetSemantics {}
-                                    .clickable { selectedDayMs = dayMs }
-                            )
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState(Int.MAX_VALUE))) {
+                        Canvas(
+                            modifier = Modifier
+                                .size(width = pitch * weeks.size, height = header + pitch * 7)
+                                .semantics { contentDescription = heatmapA11y }
+                                .pointerInput(weeks) {
+                                    detectTapGestures { offset ->
+                                        val row = ((offset.y - header.toPx()) / pitch.toPx()).toInt()
+                                        val column = (offset.x / pitch.toPx()).toInt()
+                                        if (offset.y >= header.toPx()) {
+                                            weeks.getOrNull(column)?.getOrNull(row)?.let { selectedDayMs = it }
+                                        }
+                                    }
+                                }
+                        ) {
+                            val cellPx = cell.toPx()
+                            val pitchPx = pitch.toPx()
+                            val radius = CornerRadius(5.dp.toPx())
+                            monthLabels.forEach { (column, label) ->
+                                val layout = measurer.measure(label, labelStyle, softWrap = false, maxLines = 1)
+                                val x = (column * pitchPx).coerceAtMost(size.width - layout.size.width).coerceAtLeast(0f)
+                                drawText(layout, color = labelColor, topLeft = Offset(x, 0f))
+                            }
+                            weeks.forEachIndexed { column, week ->
+                                week.forEachIndexed { row, day ->
+                                    val listened = byDay[day]?.timeListenedMs ?: 0L
+                                    val ratio = listened.toFloat() / maxDayMs
+                                    val level = when {
+                                        listened <= 0L -> 0
+                                        ratio < 0.25f -> 1
+                                        ratio < 0.5f -> 2
+                                        ratio < 0.75f -> 3
+                                        else -> 4
+                                    }
+                                    val topLeft = Offset(column * pitchPx, header.toPx() + row * pitchPx)
+                                    drawRoundRect(levels[level], topLeft, Size(cellPx, cellPx), radius)
+                                    if (day == selectedDayMs) {
+                                        val stroke = 2.dp.toPx()
+                                        drawRoundRect(
+                                            color = selectionColor,
+                                            topLeft = topLeft + Offset(stroke / 2, stroke / 2),
+                                            size = Size(cellPx - stroke, cellPx - stroke),
+                                            cornerRadius = radius,
+                                            style = Stroke(stroke)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val detailText = selectedDayMs?.let { day ->
-                    val item = byDay[day]
-                    val dateLabel = dateFmt.format(Date(day))
-                    if (item == null || item.timeListenedMs <= 0L) {
-                        "$dateLabel · ${stringResource(R.string.stats_no_day)}"
-                    } else {
-                        "$dateLabel · ${formatStatsTime(item.timeListenedMs)} · ${stringResource(R.string.wrap_plays_short, item.plays)}"
-                    }
-                } ?: stringResource(R.string.stats_tap_day)
-
-                Text(
-                    text = detailText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val selected = byDay[selectedDayMs]
+                    Column(modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
+                        Text(
+                            text = dateFmt.format(Date(selectedDayMs)),
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (selected == null || selected.timeListenedMs <= 0L) {
+                                stringResource(R.string.stats_no_day)
+                            } else {
+                                "${formatStatsTime(selected.timeListenedMs)} · ${stringResource(R.string.wrap_plays_short, selected.plays)}"
+                            },
+                            style = MaterialTheme.typography.bodyMedium.tabularNums(),
+                            color = labelColor
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.clearAndSetSemantics {}
                     ) {
-                        Text(
-                            text = stringResource(R.string.stats_less),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        listOf(
-                            MaterialTheme.colorScheme.surfaceContainerHighest,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                            MaterialTheme.colorScheme.primary
-                        ).forEach { color ->
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(color)
-                            )
+                        Text(text = stringResource(R.string.stats_less), style = labelStyle, color = labelColor)
+                        levels.forEach { color ->
+                            Box(modifier = Modifier.size(12.dp).clip(MaterialTheme.shapes.extraSmall).background(color))
                         }
-                        Text(
-                            text = stringResource(R.string.stats_more),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(text = stringResource(R.string.stats_more), style = labelStyle, color = labelColor)
                     }
                 }
             }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            StreakBadge(
+                text = stringResource(R.string.stats_streak_current, streaks.currentStreakDays),
+                highlighted = streaks.currentStreakDays > 0,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            StreakBadge(
+                text = stringResource(R.string.stats_streak_longest, streaks.longestStreakDays),
+                highlighted = false,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
         }
     }
 }
@@ -742,203 +722,18 @@ private fun StreakBadge(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.large,
         color = if (highlighted) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = if (highlighted) null else statsCardBorder(),
+        contentColor = if (highlighted) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.LocalFireDepartment,
-                contentDescription = null,
-                tint = if (highlighted) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (highlighted) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-fun StatsPatternsSection(
-    hourDistribution: List<Long>,
-    weekdayDistribution: List<Long>,
-    modifier: Modifier = Modifier
-) {
-    val peakHour = remember(hourDistribution) {
-        hourDistribution.indices.maxByOrNull { hourDistribution[it] } ?: 0
-    }
-    val peakWeekdayRaw = remember(weekdayDistribution) {
-        weekdayDistribution.indices.maxByOrNull { weekdayDistribution[it] } ?: 0
-    }
-    val weekdayName = when (peakWeekdayRaw) {
-        0 -> stringResource(R.string.stats_weekday_0)
-        1 -> stringResource(R.string.stats_weekday_1)
-        2 -> stringResource(R.string.stats_weekday_2)
-        3 -> stringResource(R.string.stats_weekday_3)
-        4 -> stringResource(R.string.stats_weekday_4)
-        5 -> stringResource(R.string.stats_weekday_5)
-        else -> stringResource(R.string.stats_weekday_6)
-    }
-    val peakHourText = String.format(Locale.US, "%02d:00", peakHour)
-    val summaryText = stringResource(R.string.stats_patterns_summary, peakHourText, weekdayName)
-
-    val mondayFirstWeekdays = remember(weekdayDistribution) {
-        if (weekdayDistribution.size == 7) {
-            listOf(
-                weekdayDistribution[1],
-                weekdayDistribution[2],
-                weekdayDistribution[3],
-                weekdayDistribution[4],
-                weekdayDistribution[5],
-                weekdayDistribution[6],
-                weekdayDistribution[0]
-            )
-        } else List(7) { 0L }
-    }
-
-    val weekdayLabels = listOf(
-        stringResource(R.string.stats_dow_0),
-        stringResource(R.string.stats_dow_1),
-        stringResource(R.string.stats_dow_2),
-        stringResource(R.string.stats_dow_3),
-        stringResource(R.string.stats_dow_4),
-        stringResource(R.string.stats_dow_5),
-        stringResource(R.string.stats_dow_6)
-    )
-
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = statsCardColor(),
-        border = statsCardBorder(),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = stringResource(R.string.stats_patterns_title),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (hourDistribution.any { it > 0L }) {
-                    Text(
-                        text = summaryText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            CompactBarChart(
-                title = stringResource(R.string.stats_hours),
-                buckets = hourDistribution,
-                labels = (0 until 24 step 3).map { String.format(Locale.US, "%02d", it) }
-            )
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)
-            )
-
-            CompactBarChart(
-                title = stringResource(R.string.stats_weekdays),
-                buckets = mondayFirstWeekdays,
-                labels = weekdayLabels
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompactBarChart(
-    title: String,
-    buckets: List<Long>,
-    labels: List<String>
-) {
-    val maxVal = remember(buckets) { buckets.maxOrNull()?.coerceAtLeast(1L) ?: 1L }
-    val chartA11y = stringResource(R.string.stats_chart_a11y, title)
-    val barSpacing = if (buckets.size > 12) 2.dp else 8.dp
-    val barRadius = if (buckets.size > 12) 3.dp else 6.dp
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = chartA11y },
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(84.dp),
-            horizontalArrangement = Arrangement.spacedBy(barSpacing),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            buckets.forEach { value ->
-                val fraction = (value.toFloat() / maxVal.toFloat()).coerceIn(0.06f, 1f)
-                val barColor = if (value == maxVal && value > 0L) {
-                    MaterialTheme.colorScheme.primary
-                } else if (value > 0L) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height((84f * fraction).dp)
-                        .clip(RoundedCornerShape(topStart = barRadius, topEnd = barRadius))
-                        .background(barColor)
-                )
-            }
-        }
-        if (labels.size == buckets.size) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(barSpacing)
-            ) {
-                labels.forEach { label ->
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                labels.forEach { label ->
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            Icon(imageVector = Icons.Rounded.LocalFireDepartment, contentDescription = null, modifier = Modifier.size(20.dp))
+            Text(text = text, style = MaterialTheme.typography.labelLarge.tabularNums())
         }
     }
 }
@@ -952,99 +747,52 @@ fun StatsRankingsSection(
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf(
-        stringResource(R.string.stats_top_songs),
-        stringResource(R.string.stats_top_artists),
-        stringResource(R.string.stats_top_albums)
-    )
     val dateFmt = remember { DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()) }
 
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = statsCardColor(),
-        border = statsCardBorder(),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                tabs.forEachIndexed { index, label ->
-                    FilterChip(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        label = { Text(label, maxLines = 1) }
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.stats_ranking_criterion),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        StatsSectionTitle(stringResource(R.string.stats_ranking_title))
+        ConnectedSelector(
+            options = listOf(0, 1, 2),
+            selected = selectedTab,
+            onSelect = { selectedTab = it },
+            label = {
+                stringResource(
+                    when (it) {
+                        0 -> R.string.stats_tab_songs
+                        1 -> R.string.stats_tab_artists
+                        else -> R.string.stats_tab_albums
+                    }
                 )
-                if (selectedTab == 2 && firstAlbumEventMs != null) {
+            }
+        )
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = { m3FadeThrough() },
+            label = "StatsRankingsTab"
+        ) { tab ->
+            val list = when (tab) {
+                0 -> topSongs
+                1 -> topArtists
+                else -> topAlbums
+            }
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                if (tab == 2 && firstAlbumEventMs != null) {
                     Text(
                         text = stringResource(R.string.stats_albums_since, dateFmt.format(Date(firstAlbumEventMs))),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp)
                     )
-                }
-            }
-
-            AnimatedContent(
-                targetState = selectedTab,
-                transitionSpec = { m3FadeThrough() },
-                label = "StatsRankingsTab"
-            ) { tab ->
-                val list = when (tab) {
-                    0 -> topSongs
-                    1 -> topArtists
-                    else -> topAlbums
                 }
                 if (list.isEmpty()) {
                     Text(
-                        text = stringResource(
-                            if (tab == 2) R.string.stats_albums_empty else R.string.stats_card_empty
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp)
+                        text = stringResource(if (tab == 2) R.string.stats_albums_empty else R.string.stats_card_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        list.forEachIndexed { idx, entry ->
-                            RankingEntryRow(
-                                rank = idx + 1,
-                                entry = entry,
-                                circularArtwork = tab == 1,
-                                showSubtitleAsSongCount = tab == 1
-                            )
-                            if (idx < list.lastIndex) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f)
-                                )
-                            }
-                        }
-                    }
+                }
+                list.forEachIndexed { index, entry ->
+                    RankingEntryRow(index = index, count = list.size, entry = entry, isArtist = tab == 1)
                 }
             }
         }
@@ -1053,94 +801,53 @@ fun StatsRankingsSection(
 
 @Composable
 private fun RankingEntryRow(
-    rank: Int,
+    index: Int,
+    count: Int,
     entry: WatchHistoryManager.TopEntry,
-    circularArtwork: Boolean,
-    showSubtitleAsSongCount: Boolean
+    isArtist: Boolean
 ) {
+    val first = index == 0
     val songCount = entry.subtitle.toIntOrNull()
-    val subtitleText = if (showSubtitleAsSongCount && songCount != null) {
-        "${songCount} ${stringResource(R.string.stats_songs)}"
-    } else {
-        entry.subtitle
-    }
+    val subtitle = if (isArtist && songCount != null) "$songCount ${stringResource(R.string.stats_songs)}" else entry.subtitle
+    val content = if (first) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+    val supporting = if (first) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = rank.toString(),
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
-            color = if (rank <= 3) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(24.dp),
-            textAlign = TextAlign.Center
-        )
-
-        val artShape = if (circularArtwork) CircleShape else RoundedCornerShape(10.dp)
-        if (!entry.artworkUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = com.example.tsuki.ui.components.rememberListImageModel(entry.artworkUrl),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(artShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(artShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = entry.title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (subtitleText.isNotBlank()) {
+    SegmentedListItem(
+        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
+        colors = ListItemDefaults.segmentedColors(
+            containerColor = if (first) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = content,
+            leadingContentColor = supporting,
+            supportingContentColor = supporting,
+            trailingContentColor = content
+        ),
+        leadingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = subtitleText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = "${index + 1}",
+                    style = MaterialTheme.typography.titleMediumEmphasized.tabularNums(),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(min = 24.dp)
+                )
+                StatsArtwork(
+                    url = if (isArtist) rememberArtistPhoto(entry.title, entry.artworkUrl) else entry.artworkUrl,
+                    size = if (first) 64.dp else 48.dp,
+                    shape = if (isArtist) CircleShape else MaterialTheme.shapes.medium
                 )
             }
-        }
-
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = formatStatsTime(entry.timeListenedMs),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false
-            )
-            Text(
-                text = stringResource(R.string.wrap_plays_short, entry.plays),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
+        },
+        supportingContent = if (subtitle.isBlank()) null else {
+            { Text(text = subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        },
+        trailingContent = {
+            Column(horizontalAlignment = Alignment.End) {
+                Text(text = formatStatsTime(entry.timeListenedMs), style = MaterialTheme.typography.labelLargeEmphasized.tabularNums(), maxLines = 1)
+                Text(text = stringResource(R.string.wrap_plays_short, entry.plays), style = MaterialTheme.typography.bodySmall.tabularNums(), maxLines = 1)
+            }
+        },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(text = entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1150,140 +857,95 @@ fun StatsDiscoveriesCard(
     modifier: Modifier = Modifier
 ) {
     if (discoveries.isEmpty()) return
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = statsCardColor(),
-        border = statsCardBorder(),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Explore,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Column {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column {
+            StatsSectionTitle(stringResource(R.string.stats_discoveries_title))
+            Text(
+                text = stringResource(R.string.stats_discoveries_sub),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(discoveries.take(8), key = { it.artist }) { artist ->
+                Column(
+                    modifier = Modifier.width(96.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StatsArtwork(url = rememberArtistPhoto(artist.artist, artist.artworkUrl), size = 96.dp, shape = CircleShape)
                     Text(
-                        text = stringResource(R.string.stats_discoveries_title),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = artist.artist,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                     Text(
-                        text = stringResource(R.string.stats_discoveries_sub),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = formatStatsTime(artist.timeListenedMs),
+                        style = MaterialTheme.typography.bodySmall.tabularNums(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
-                }
-            }
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(discoveries.take(8), key = { it.artist }) { artist ->
-                    Column(
-                        modifier = Modifier.width(88.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (!artist.artworkUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = com.example.tsuki.ui.components.rememberAvatarImageModel(artist.artworkUrl),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Text(
-                            text = artist.artist,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = formatStatsTime(artist.timeListenedMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StatsPersonalityCard(
     personality: ListeningPersonality,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        StatsSectionTitle(stringResource(R.string.stats_personality_title))
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = stringResource(R.string.stats_personality_title).uppercase(),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                ),
-                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.78f)
-            )
-            Text(
-                text = stringResource(archetypeTitleRes(personality.archetype)),
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Black),
-                color = MaterialTheme.colorScheme.onTertiaryContainer
-            )
-            Text(
-                text = stringResource(archetypeDescRes(personality.archetype)),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                personality.traits.forEach { trait ->
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(stringResource(traitLabelRes(trait))) }
-                    )
-                }
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(archetypeTitleRes(personality.archetype)),
+                    style = MaterialTheme.typography.headlineMediumEmphasized
+                )
+                Text(
+                    text = stringResource(archetypeDescRes(personality.archetype)),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                TraitTags(
+                    traits = personality.traits,
+                    containerColor = MaterialTheme.colorScheme.tertiary,
+                    contentColor = MaterialTheme.colorScheme.onTertiary,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TraitTags(
+    traits: List<PersonalityTrait>,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        traits.forEach { trait ->
+            Surface(shape = CircleShape, color = containerColor, contentColor = contentColor) {
+                Text(
+                    text = stringResource(traitLabelRes(trait)),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
             }
         }
     }

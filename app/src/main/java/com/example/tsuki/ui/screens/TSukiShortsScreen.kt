@@ -73,9 +73,9 @@ fun TSukiShortsScreen(
     initialTracks: List<MediaTrack> = emptyList()
 ) {
     val context = LocalContext.current
-    val repo = remember { TSukiShortsRepository.getInstance(context) }
+    val repo = remember { com.example.tsuki.di.koinGet<TSukiShortsRepository>() }
     val extractor = remember { YouTubeExtractor() }
-    val progressStore = remember { VideoWatchProgressStore.getInstance(context) }
+    val progressStore = remember { com.example.tsuki.di.koinGet<VideoWatchProgressStore>() }
     val playerPool = remember { ShortsPlayerPool(context) }
     var shorts by remember { mutableStateOf(initialTracks) }
     var isLoading by remember { mutableStateOf(initialTracks.isEmpty()) }
@@ -100,7 +100,7 @@ fun TSukiShortsScreen(
     }
 
     LaunchedEffect(Unit) {
-        val pc = com.example.tsuki.playback.PlayerController.getInstance(context)
+        val pc = com.example.tsuki.di.koinGet<com.example.tsuki.playback.PlayerController>()
         pc.abortCrossfadeForExternalPlayback()
         pc.mediaController?.pause()
         if (shorts.isEmpty()) {

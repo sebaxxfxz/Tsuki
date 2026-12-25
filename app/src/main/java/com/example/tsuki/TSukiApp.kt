@@ -12,7 +12,11 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.example.tsuki.di.appModules
 import com.example.tsuki.network.NewPipeDownloader
+import org.koin.android.ext.android.inject
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.context.startKoin
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.localization.ContentCountry
@@ -29,19 +33,30 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class TSukiApp : Application(), SingletonImageLoader.Factory {
 
+    private val playerPrefs: com.example.tsuki.data.local.PlayerPreferences by inject()
+    private val homePrefs: com.example.tsuki.data.local.HomePreferences by inject()
+    private val authManager: com.example.tsuki.auth.YouTubeAuthManager by inject()
+    private val newPipeDownloader: NewPipeDownloader by inject()
+    private val subRepo: com.example.tsuki.data.local.TSukiSubscriptionRepository by inject()
+    private val neuroEngine: com.example.tsuki.data.recommendation.TSukiNeuroEngine by inject()
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(com.example.tsuki.util.AppLocale.wrap(base, com.example.tsuki.util.AppLocale.readStored(base)))
     }
 
     override fun onCreate() {
         super.onCreate()
+        startKoin {
+            androidContext(this@TSukiApp)
+            modules(appModules)
+        }
         com.example.tsuki.util.AppForegroundState.register(this)
         com.example.tsuki.crash.CrashRecorder.install(this)
         createNotificationChannels()
+        com.example.tsuki.util.UpdateCheckWorker.schedule(this)
         com.example.tsuki.ui.player.canvas.CanvasDiskCache.init(this)
         MainScope().launch(Dispatchers.IO) {
             runCatching {
-                val playerPrefs = com.example.tsuki.data.local.PlayerPreferences(this@TSukiApp)
                 val saver = playerPrefs.dataSaver.first()
                 val quality = playerPrefs.audioQuality.first()
                 com.example.tsuki.network.AudioQualityPolicy.setDataSaverActive(saver)
@@ -53,7 +68,6 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
                 )
             }
         }
-        val homePrefs = com.example.tsuki.data.local.HomePreferences(this)
         applyContentLocale("es", "ES")
         MainScope().launch(Dispatchers.IO) {
             combine(homePrefs.contentLanguageTag, homePrefs.contentCountry) { lang, country -> lang to country }
@@ -62,9 +76,8 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
         initTSukiBrain()
         MainScope().launch(Dispatchers.IO) {
             try {
-                val authManager = com.example.tsuki.auth.YouTubeAuthManager.getInstance(this@TSukiApp)
                 authManager.cookie.collect { cookie ->
-                    NewPipeDownloader.getInstance(this@TSukiApp).sessionCookie = cookie
+                    newPipeDownloader.sessionCookie = cookie
                     Log.d("TSukiApp", "NewPipe session cookie ${if (cookie.isNullOrBlank()) "cleared" else "applied (${cookie.length} chars)"}")
                 }
             } catch (e: Exception) {
@@ -73,16 +86,14 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
         }
         MainScope().launch(Dispatchers.IO) {
             try {
-                val prefs = com.example.tsuki.data.local.HomePreferences(this@TSukiApp)
-                val fav = prefs.favoriteChannels.first()
-                val subRepo = com.example.tsuki.data.local.TSukiSubscriptionRepository.getInstance(this@TSukiApp)
+                val fav = homePrefs.favoriteChannels.first()
                 if (subRepo.getAllIds().isEmpty() && fav.isNotEmpty()) {
                     val toImport = fav.mapNotNull { entry: String ->
                         val p = entry.split("|")
                         if (p[0].isBlank()) null else com.example.tsuki.data.local.TSukiChannelSubscription(p[0], p.getOrNull(1) ?: p[0], p.getOrNull(2) ?: "")
                     }
                     toImport.forEach { subRepo.subscribe(it) }
-                    try { com.example.tsuki.data.recommendation.TSukiNeuroEngine.bootstrapFromSubscriptions(this@TSukiApp, toImport.map { it.channelName }) } catch (_: Exception) {}
+                    try { neuroEngine.bootstrapFromSubscriptions(toImport.map { it.channelName }) } catch (_: Exception) {}
                 }
             } catch (_: Exception) {}
         }
@@ -92,7 +103,7 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
         MainScope().launch {
             delay(900)
             withContext(Dispatchers.IO) {
-                com.example.tsuki.data.recommendation.TSukiNeuroEngine.initialize(this@TSukiApp)
+                neuroEngine.initialize()
             }
         }
     }
@@ -113,7 +124,7 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
             val languagePart = languageTag.substringBefore('-')
             val regionPart = languageTag.substringAfter('-', "").takeIf { it.isNotEmpty() }
             val localization = if (regionPart != null) Localization(languagePart, regionPart) else Localization(languagePart)
-            NewPipe.init(NewPipeDownloader.getInstance(this), localization, ContentCountry(country))
+            NewPipe.init(newPipeDownloader, localization, ContentCountry(country))
             Log.d("TSukiApp", "Content locale applied: hl=$languageTag gl=$country")
         } catch (e: Exception) {
             Log.e("TSukiApp", "Failed to apply content locale", e)
@@ -127,7 +138,7 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
             val localization = Localization.fromLocale(locale)
             val countryCode = locale.country.takeIf { it.isNotBlank() } ?: "ES"
             val country = ContentCountry(countryCode)
-            NewPipe.init(NewPipeDownloader.getInstance(this), localization, country)
+            NewPipe.init(newPipeDownloader, localization, country)
             Log.d("TSukiApp", "NewPipe initialized: ${localization.localizationCode} ${country.countryCode}")
         } catch (e: Exception) {
             Log.e("TSukiApp", "Failed to init NewPipe", e)

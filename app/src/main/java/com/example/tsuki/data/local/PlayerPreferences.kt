@@ -32,6 +32,11 @@ class PlayerPreferences(private val context: Context) {
         private val KEY_CROSSFADE_ENABLED = booleanPreferencesKey("crossfade_enabled")
         private val KEY_CROSSFADE_DURATION = floatPreferencesKey("crossfade_duration")
         private val KEY_CROSSFADE_GAPLESS = booleanPreferencesKey("crossfade_gapless")
+        private val KEY_AUTOMIX_ENABLED = booleanPreferencesKey("automix_enabled")
+        private val KEY_AUTOMIX_THREADS = intPreferencesKey("automix_threads")
+        const val AUTOMIX_THREADS_EFFICIENT = 1
+        const val AUTOMIX_THREADS_BALANCED = 2
+        const val AUTOMIX_THREADS_PERFORMANCE = 4
         private val KEY_PREFERRED_LYRICS_PROVIDER = stringPreferencesKey("preferred_lyrics_provider")
         private val KEY_AUTO_QUEUE_ENABLED = booleanPreferencesKey("auto_queue_enabled")
         private val KEY_BATTERY_EXEMPTION_ASKED = booleanPreferencesKey("battery_exemption_asked")
@@ -54,11 +59,11 @@ class PlayerPreferences(private val context: Context) {
         private val KEY_LYRICS_SYNC_OFFSET = intPreferencesKey("lyrics_sync_offset_ms")
         private val KEY_SYNC_LIKED = booleanPreferencesKey("sync_liked_enabled")
         private val KEY_SYNC_PLAYLISTS = booleanPreferencesKey("sync_playlists_enabled")
-        private val KEY_RECO_SOURCE = stringPreferencesKey("reco_source")
         private val KEY_SYNC_HISTORY = booleanPreferencesKey("sync_history_enabled")
         private val KEY_PRIVATE_MODE = booleanPreferencesKey("private_mode")
         private val KEY_QUEUE_RESTORE_ENABLED = booleanPreferencesKey("queue_restore_enabled")
         private val KEY_PAUSE_ON_MUTE = booleanPreferencesKey("pauseOnMute")
+        private val KEY_VOLUME_KEY_TRACK_SKIP = booleanPreferencesKey("volume_key_track_skip")
         private val KEY_DEFAULT_VIDEO_QUALITY = stringPreferencesKey("default_video_quality")
         private val KEY_PREFERRED_VIDEO_AUDIO_LANG = stringPreferencesKey("preferred_video_audio_lang")
         private val KEY_PREFERRED_AUDIO_OUTPUT_TYPE = intPreferencesKey("preferred_audio_output_type")
@@ -67,9 +72,6 @@ class PlayerPreferences(private val context: Context) {
 
         const val LYRICS_SYNC_OFFSET_MIN = -2000
         const val LYRICS_SYNC_OFFSET_MAX = 2000
-        const val RECO_SOURCE_YOUTUBE = "youtube"
-        const val RECO_SOURCE_TSUKI = "tsuki"
-        const val RECO_SOURCE_MIXED = "mixed"
         const val LYRICS_SYNC_OFFSET_DEFAULT = 0
 
         const val LYRICS_TEXT_SIZE_MIN = 18
@@ -81,7 +83,6 @@ class PlayerPreferences(private val context: Context) {
         const val CROSSFADE_DEFAULT_DURATION = 5f
 
         const val CACHE_SIZE_DEFAULT_MB = 1024
-        val CACHE_SIZE_OPTIONS_MB = listOf(128, 256, 512, 1024, 2048, -1)
 
         const val AUDIO_QUALITY_AUTO = "AUTO"
         const val AUDIO_QUALITY_HIGH = "HIGH"
@@ -102,6 +103,12 @@ class PlayerPreferences(private val context: Context) {
     }
 
     val crossfadeGapless: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_CROSSFADE_GAPLESS] ?: false }
+
+    val autoMixEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_AUTOMIX_ENABLED] ?: false }
+
+    val autoMixThreads: Flow<Int> = context.playerDataStore.data.map {
+        (it[KEY_AUTOMIX_THREADS] ?: AUTOMIX_THREADS_BALANCED).coerceIn(AUTOMIX_THREADS_EFFICIENT, AUTOMIX_THREADS_PERFORMANCE)
+    }
 
     val preferredLyricsProvider: Flow<String> = context.playerDataStore.data.map {
         it[KEY_PREFERRED_LYRICS_PROVIDER] ?: LYRICS_PROVIDER_AUTO
@@ -176,12 +183,16 @@ class PlayerPreferences(private val context: Context) {
 
     val seekExtraSeconds: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_SEEK_EXTRA] == "true" }
 
+    val volumeKeyTrackSkip: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_VOLUME_KEY_TRACK_SKIP] ?: false }
+
+    suspend fun setVolumeKeyTrackSkip(enabled: Boolean) {
+        context.playerDataStore.edit { it[KEY_VOLUME_KEY_TRACK_SKIP] = enabled }
+    }
+
     val syncLikedEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_SYNC_LIKED] ?: true }
     val syncPlaylistsEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_SYNC_PLAYLISTS] ?: true }
     val syncHistoryEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_SYNC_HISTORY] ?: true }
 
-
-    val recoSource: Flow<String> = context.playerDataStore.data.map { it[KEY_RECO_SOURCE] ?: RECO_SOURCE_MIXED }
     val privateMode: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_PRIVATE_MODE] ?: false }
     val precacheLyrics: Flow<Boolean> = kotlinx.coroutines.flow.flowOf(true)
 
@@ -196,6 +207,16 @@ class PlayerPreferences(private val context: Context) {
     suspend fun setCrossfadeDuration(seconds: Float) {
         val rounded = (kotlin.math.round(seconds * 2f) / 2f).coerceIn(CROSSFADE_MIN_DURATION, CROSSFADE_MAX_DURATION)
         context.playerDataStore.edit { it[KEY_CROSSFADE_DURATION] = rounded }
+    }
+
+    suspend fun setAutoMixThreads(threads: Int) {
+        context.playerDataStore.edit {
+            it[KEY_AUTOMIX_THREADS] = threads.coerceIn(AUTOMIX_THREADS_EFFICIENT, AUTOMIX_THREADS_PERFORMANCE)
+        }
+    }
+
+    suspend fun setAutoMixEnabled(enabled: Boolean) {
+        context.playerDataStore.edit { it[KEY_AUTOMIX_ENABLED] = enabled }
     }
 
     suspend fun setCrossfadeGapless(gapless: Boolean) {
@@ -313,10 +334,6 @@ class PlayerPreferences(private val context: Context) {
 
     suspend fun setSyncHistoryEnabled(enabled: Boolean) {
         context.playerDataStore.edit { it[KEY_SYNC_HISTORY] = enabled }
-    }
-
-    suspend fun setRecoSource(value: String) {
-        context.playerDataStore.edit { it[KEY_RECO_SOURCE] = value }
     }
 
     val queueRestoreEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_QUEUE_RESTORE_ENABLED] ?: true }

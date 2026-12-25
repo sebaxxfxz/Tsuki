@@ -1,5 +1,8 @@
 package com.example.tsuki.playback
 
+import com.example.tsuki.util.isActiveNetworkMetered
+import android.content.Context
+import android.os.PowerManager
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -8,6 +11,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.common.C
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.YouTubeExtractor
+import com.example.tsuki.util.AppForegroundState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -17,13 +21,16 @@ object NextTrackPrecacher {
     private const val MIN_USEFUL_BYTES = 256L * 1024L
 
     suspend fun precache(
-        context: android.content.Context,
+        context: Context,
         track: MediaTrack,
         extractor: YouTubeExtractor,
         qualityPref: String
     ): Unit = withContext(Dispatchers.IO) {
         if (com.example.tsuki.network.AudioQualityPolicy.dataSaverActive) return@withContext
         if (track.isLocal) return@withContext
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (power?.isPowerSaveMode == true) return@withContext
+        if (context.isActiveNetworkMetered() && !AppForegroundState.isInForeground.value) return@withContext
         val videoId = track.videoId ?: track.id
         if (videoId.length != 11) return@withContext
         val cache: Cache = runCatching { PlayerCacheProvider.get(context.applicationContext) }.getOrNull() ?: return@withContext

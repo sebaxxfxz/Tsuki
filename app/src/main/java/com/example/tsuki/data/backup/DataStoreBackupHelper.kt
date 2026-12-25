@@ -79,6 +79,20 @@ object DataStoreBackupHelper {
             lower.contains("session")
     }
 
+    private val CREDENTIAL_SECTIONS = setOf("discord", "youtube", "spotify")
+
+    fun filterSettings(settings: JsonObject, general: Boolean, credentials: Boolean): JsonObject {
+        val sections = LinkedHashMap<String, JsonObject>()
+        settings.forEach { (section, value) ->
+            if (section == "search" || value !is JsonObject) return@forEach
+            val kept = value.filterKeys { key ->
+                if (section in CREDENTIAL_SECTIONS || isSensitiveKey(key)) credentials else general
+            }
+            if (kept.isNotEmpty()) sections[section] = JsonObject(kept)
+        }
+        return JsonObject(sections)
+    }
+
     suspend fun exportSettings(
         context: Context,
         includeSensitive: Boolean = false,

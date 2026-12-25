@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
 
 class RecommendationEngine(private val context: Context) {
 
-    private val engine = TSukiNeuroEngine.getInstance(context)
+    private val engine = com.example.tsuki.di.koinGet<TSukiNeuroEngine>()
 
     suspend fun getPersonalizedRecommendations(
         candidateTracks: List<MediaTrack>

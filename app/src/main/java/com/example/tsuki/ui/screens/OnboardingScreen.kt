@@ -374,7 +374,7 @@ fun OnboardingScreen(
                             } else {
                                 prefs.addFavoriteChannel("${result.channelId}|${result.name}|${result.thumbnailUrl}")
                                 try {
-                                    com.example.tsuki.data.local.TSukiSubscriptionRepository.getInstance(context).subscribe(
+                                    com.example.tsuki.di.koinGet<com.example.tsuki.data.local.TSukiSubscriptionRepository>().subscribe(
                                         com.example.tsuki.data.local.TSukiChannelSubscription(
                                             channelId = result.channelId,
                                             channelName = result.name,
@@ -529,7 +529,7 @@ private fun InterestsStep(isEnglish: Boolean, selectedTopics: Set<String>, onTog
                         modifier = Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(category.icon, fontSize = 18.sp)
+                        Text(category.icon, style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
                         category.name.uppercase(),

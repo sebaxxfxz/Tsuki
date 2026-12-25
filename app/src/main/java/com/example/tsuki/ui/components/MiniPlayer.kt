@@ -7,6 +7,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -50,12 +51,13 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -75,9 +77,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -88,7 +95,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -98,7 +105,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.BitmapImage
@@ -108,6 +114,7 @@ import com.example.tsuki.ui.player.LocalPlayerArtworkHandoff
 import com.example.tsuki.ui.player.MiniPlayerStyle
 import com.example.tsuki.ui.player.SilkArtworkState
 import com.example.tsuki.ui.player.SilkArtworkTransition
+import com.example.tsuki.ui.player.rememberReducedMotion
 import com.example.tsuki.ui.player.rememberSilkArtworkState
 import com.example.tsuki.ui.theme.PlayerColors
 import com.example.tsuki.ui.theme.ensureContrastAgainst
@@ -118,6 +125,8 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal const val MiniPlayerArtworkCornerDp = 21f
+
 private enum class MiniPlayerDragHint {
     NONE,
     NEXT,
@@ -126,7 +135,7 @@ private enum class MiniPlayerDragHint {
     DISMISS
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MiniPlayer(
     state: MiniPlayerUiState,
@@ -134,7 +143,12 @@ fun MiniPlayer(
     progressProvider: () -> Float,
     liveColors: PlayerColors,
     modifier: Modifier = Modifier,
-    silkArtworkState: SilkArtworkState = rememberSilkArtworkState(state.track?.artworkUrl)
+    silkArtworkState: SilkArtworkState = rememberSilkArtworkState(state.track?.artworkUrl),
+    onMinimizeDragProgress: (Float) -> Unit = {},
+    hideArtworkForDockFlight: Boolean = false,
+    onArtworkBounds: (Rect) -> Unit = {},
+    onArtworkReleased: (Rect) -> Unit = {},
+    minimized: Boolean = false
 ) {
     AnimatedVisibility(
         visible = state.track != null,
@@ -169,12 +183,16 @@ fun MiniPlayer(
             val coroutineScope = rememberCoroutineScope()
             val settleJobHolder = remember { arrayOfNulls<Job>(1) }
             val latestActions by rememberUpdatedState(actions)
+            val latestOnDragProgress by rememberUpdatedState(onMinimizeDragProgress)
+            val latestOnArtworkReleased by rememberUpdatedState(onArtworkReleased)
+            val artworkCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
             fun currentOffsetX(): Float = if (isDragging) rawOffsetX else settleOffsetX.value
             fun currentOffsetY(): Float = if (isDragging) rawOffsetY else settleOffsetY.value
             fun currentAlpha(): Float = if (isDragging) rawAlpha else settleAlpha.value
 
-            LaunchedEffect(track.id) {
+            LaunchedEffect(track.id, minimized) {
+                if (minimized) return@LaunchedEffect
                 settleJobHolder[0]?.cancel()
                 isDragging = false
                 rawOffsetX = 0f
@@ -186,6 +204,7 @@ fun MiniPlayer(
             }
             DisposableEffect(Unit) {
                 onDispose {
+                    latestOnDragProgress(0f)
                     settleJobHolder[0]?.cancel()
                     isDragging = false
                     rawOffsetX = 0f
@@ -217,8 +236,8 @@ fun MiniPlayer(
             val targetSurfaceColor = when (state.style) {
                 MiniPlayerStyle.ARTWORK_TINT -> lerp(
                     MaterialTheme.colorScheme.surfaceContainerHigh,
-                    liveColors.dominant,
-                    if (isDark) 0.44f else 0.18f
+                    liveColors.accent,
+                    if (isDark) 0.2f else 0.16f
                 )
                 MiniPlayerStyle.COMPACT_DOCK -> MaterialTheme.colorScheme.surfaceContainerHighest
                 MiniPlayerStyle.FLOATING_PILL -> MaterialTheme.colorScheme.surfaceContainerHigh
@@ -238,6 +257,18 @@ fun MiniPlayer(
                 animationSpec = M3MotionTokens.effectsSlow(),
                 label = "miniAccentColor"
             )
+            val titleColor = ensureContrastAgainst(
+                foreground = MaterialTheme.colorScheme.onSurface,
+                background = targetSurfaceColor,
+                minRatio = 4.5f,
+                saturationFloor = 0f
+            )
+            val supportColor = ensureContrastAgainst(
+                foreground = MaterialTheme.colorScheme.onSurfaceVariant,
+                background = targetSurfaceColor,
+                minRatio = 4.5f,
+                saturationFloor = 0f
+            )
             val isCompactDock = state.style == MiniPlayerStyle.COMPACT_DOCK
             val containerShape = RoundedCornerShape(if (isCompactDock) 18.dp else 26.dp)
             val containerHeight = if (isCompactDock) 64.dp else 68.dp
@@ -247,6 +278,23 @@ fun MiniPlayer(
 
             val density = LocalDensity.current
             val dismissWithMinimizePx = with(density) { 135.dp.toPx() }
+            val morphStartPx = with(density) { 8.dp.toPx() }
+            val morphTargetPx = with(density) { 84.dp.toPx() }
+            fun minimizeProgress(offsetY: Float): Float = if (latestActions.onMinimize == null) {
+                0f
+            } else {
+                computeMinimizeDragProgress(offsetY, morphStartPx, morphTargetPx, dismissWithMinimizePx)
+            }
+            fun currentMorph(): DockMorphSpec = computeMiniPlayerMorphSpec(minimizeProgress(currentOffsetY()))
+            val contentFade = Modifier.graphicsLayer { alpha = currentMorph().contentAlpha }
+            val artworkDock = Modifier
+                .graphicsLayer { alpha = if (hideArtworkForDockFlight) 0f else 1f }
+                .onGloballyPositioned { coords ->
+                    artworkCoords[0] = coords
+                    if (currentOffsetX() == 0f && currentOffsetY() == 0f) {
+                        onArtworkBounds(coords.unclippedBoundsInRoot())
+                    }
+                }
             val dragHint by remember(dismissWithMinimizePx) {
                 derivedStateOf {
                     val ox = currentOffsetX()
@@ -337,8 +385,9 @@ fun MiniPlayer(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
+                            val morph = currentMorph()
+                            scaleX = scale * morph.scaleX
+                            scaleY = scale * morph.scaleY
                             translationX = currentOffsetX()
                             translationY = currentOffsetY()
                             alpha = currentAlpha()
@@ -411,6 +460,9 @@ fun MiniPlayer(
                                         }
                                         MiniPlayerDragOutcome.MINIMIZE -> {
                                             triggerHaptic()
+                                            artworkCoords[0]?.takeIf { it.isAttached }?.let {
+                                                latestOnArtworkReleased(it.unclippedBoundsInRoot())
+                                            }
                                             currentActions.onMinimize?.invoke()
                                         }
                                         MiniPlayerDragOutcome.DISMISS -> {
@@ -419,12 +471,14 @@ fun MiniPlayer(
                                         }
                                         MiniPlayerDragOutcome.NONE -> settleDrag()
                                     }
+                                    latestOnDragProgress(0f)
                                     totalX = 0f
                                     totalY = 0f
                                     isHorizontal = null
                                 },
                                 onDragCancel = {
                                     settleDrag()
+                                    latestOnDragProgress(0f)
                                     totalX = 0f
                                     totalY = 0f
                                     isHorizontal = null
@@ -448,6 +502,7 @@ fun MiniPlayer(
                                         rawOffsetX = 0f
                                         rawOffsetY = if (totalY < 0f) totalY * 0.4f else totalY
                                         rawAlpha = (1f - (totalY / 320.dp.toPx()).coerceIn(0f, 0.85f))
+                                        latestOnDragProgress(minimizeProgress(rawOffsetY))
                                     }
                                 }
                             )
@@ -479,7 +534,7 @@ fun MiniPlayer(
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(start = 8.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(start = if (isCompactDock) 10.dp else 7.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isCompactDock) {
@@ -487,14 +542,15 @@ fun MiniPlayer(
                                     artworkUrl = track.artworkUrl,
                                     enabled = state.artworkTransitionEnabled,
                                     silkArtworkState = silkArtworkState,
-                                    modifier = Modifier
+                                    modifier = artworkDock
                                         .size(44.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    cornerDp = 12f
                                 )
                             } else {
                                 Box(
-                                    modifier = Modifier.size(50.dp),
+                                    modifier = Modifier.size(54.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     WavyCircularProgressIndicator(
@@ -507,9 +563,10 @@ fun MiniPlayer(
                                         artworkUrl = track.artworkUrl,
                                         enabled = state.artworkTransitionEnabled,
                                         silkArtworkState = silkArtworkState,
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
+                                        modifier = artworkDock
+                                            .size(42.dp)
+                                            .clip(CircleShape),
+                                        cornerDp = MiniPlayerArtworkCornerDp
                                     )
                                 }
                             }
@@ -517,27 +574,28 @@ fun MiniPlayer(
                             Spacer(modifier = Modifier.width(12.dp))
 
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).then(contentFade),
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Text(
                                     text = track.title,
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
+                                    style = MaterialTheme.typography.titleSmallEmphasized,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.basicMarquee(iterations = 3)
+                                    color = titleColor,
+                                    modifier = Modifier
+                                        .fadingEnd()
+                                        .basicMarquee(iterations = 3)
                                 )
                                 Text(
                                     text = track.artist,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = supportColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+
+                            Spacer(modifier = Modifier.width(8.dp))
 
                             AnimatedVisibility(
                                 visible = state.showVideoToggle && (state.isVideoMode || track.isVideoItem == true),
@@ -546,13 +604,13 @@ fun MiniPlayer(
                             ) {
                                 IconButton(
                                     onClick = actions.onVideoToggle,
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = contentFade.size(44.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Movie,
                                         contentDescription = stringResource(R.string.player_switch_video),
                                         modifier = Modifier.size(22.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = supportColor
                                     )
                                 }
                             }
@@ -560,21 +618,21 @@ fun MiniPlayer(
                             if (isCompactDock) {
                                 IconButton(
                                     onClick = actions.onPrevious,
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = contentFade.size(44.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.SkipPrevious,
                                         contentDescription = stringResource(R.string.player_previous),
                                         modifier = Modifier.size(22.dp),
-                                        tint = MaterialTheme.colorScheme.onSurface
+                                        tint = titleColor
                                     )
                                 }
                             }
 
-                            val miniPlayPauseRotation by animateFloatAsState(
-                                targetValue = if (state.isPlaying) 90f else 0f,
-                                animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f),
-                                label = "miniPlayPauseRotation"
+                            val playCorner by animateDpAsState(
+                                targetValue = if (state.isPlaying) 15.dp else 23.dp,
+                                animationSpec = M3MotionTokens.spatialDefault(),
+                                label = "miniPlayCorner"
                             )
 
                             val playContainer = if (state.style == MiniPlayerStyle.ARTWORK_TINT) {
@@ -583,50 +641,46 @@ fun MiniPlayer(
                                 MaterialTheme.colorScheme.primaryContainer
                             }
                             val playContent = if (state.style == MiniPlayerStyle.ARTWORK_TINT) {
-                                if (animatedAccent.luminance() > 0.45f) Color.Black else Color.White
+                                ensureContrastAgainst(
+                                    foreground = MaterialTheme.colorScheme.surface,
+                                    background = targetAccent,
+                                    minRatio = 4.5f,
+                                    saturationFloor = 0f
+                                )
                             } else {
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             }
 
                             FilledIconButton(
                                 onClick = actions.onPlayPause,
-                                modifier = Modifier.size(46.dp),
+                                shape = RoundedCornerShape(playCorner),
+                                modifier = contentFade.size(46.dp),
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = playContainer,
                                     contentColor = playContent
                                 )
                             ) {
-                                if (state.isBuffering) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.2.dp,
-                                        color = playContent
-                                    )
-                                } else {
-                                    AnimatedContent(
-                                        targetState = state.isPlaying,
-                                        transitionSpec = {
-                                            (scaleIn(
-                                                animationSpec = spring(dampingRatio = 0.55f, stiffness = 480f),
-                                                initialScale = 0.65f
-                                            ) + fadeIn(tween(M3MotionTokens.DurationShort3)))
-                                                .togetherWith(
-                                                    scaleOut(
-                                                        animationSpec = spring(dampingRatio = 0.75f, stiffness = 650f),
-                                                        targetScale = 0.65f
-                                                    ) + fadeOut(tween(M3MotionTokens.DurationShort2))
-                                                )
-                                        },
-                                        label = "MiniPlayPauseAnim"
-                                    ) { playing ->
+                                val playSpatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+                                val playEffects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                                AnimatedContent(
+                                    targetState = state.isBuffering to state.isPlaying,
+                                    transitionSpec = {
+                                        (scaleIn(playSpatial, initialScale = 0.65f) + fadeIn(playEffects))
+                                            .togetherWith(scaleOut(playSpatial, targetScale = 0.65f) + fadeOut(playEffects))
+                                    },
+                                    contentKey = { (buffering, playing) -> if (buffering) null else playing },
+                                    label = "MiniPlayPauseAnim"
+                                ) { (buffering, playing) ->
+                                    if (buffering) {
+                                        LoadingIndicator(
+                                            modifier = Modifier.size(24.dp),
+                                            color = playContent
+                                        )
+                                    } else {
                                         Icon(
                                             imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                             contentDescription = if (playing) stringResource(R.string.player_pause) else stringResource(R.string.common_play),
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .graphicsLayer {
-                                                    rotationZ = if (playing) (miniPlayPauseRotation - 90f) else miniPlayPauseRotation
-                                                }
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }
@@ -634,13 +688,13 @@ fun MiniPlayer(
 
                             IconButton(
                                 onClick = actions.onNext,
-                                modifier = Modifier.size(if (isCompactDock) 44.dp else 46.dp)
+                                modifier = contentFade.size(44.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.SkipNext,
                                     contentDescription = stringResource(R.string.common_next),
                                     modifier = Modifier.size(24.dp),
-                                    tint = MaterialTheme.colorScheme.onSurface
+                                    tint = titleColor
                                 )
                             }
                         }
@@ -651,18 +705,34 @@ fun MiniPlayer(
     }
 }
 
+private fun Modifier.fadingEnd(): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithCache {
+        val brush = Brush.horizontalGradient(
+            colors = listOf(Color.Black, Color.Transparent),
+            startX = size.width - 16.dp.toPx(),
+            endX = size.width
+        )
+        onDrawWithContent {
+            drawContent()
+            drawRect(brush = brush, blendMode = BlendMode.DstIn)
+        }
+    }
+
 @Composable
 private fun MiniPlayerArtwork(
     artworkUrl: String?,
     enabled: Boolean,
     silkArtworkState: SilkArtworkState,
+    cornerDp: Float,
     modifier: Modifier = Modifier
 ) {
     val handoff = LocalPlayerArtworkHandoff.current
     Box(
-        modifier = modifier.onGloballyPositioned { coords ->
-            handoff?.publishBounds(coords.boundsInWindow())
-        },
+        modifier = Modifier
+            .graphicsLayer { alpha = if (handoff?.isOverlayActive == true) 0f else 1f }
+            .then(modifier)
+            .onGloballyPositioned { coords -> handoff?.publishBounds(coords, cornerDp) },
         contentAlignment = Alignment.Center
     ) {
         SilkArtworkTransition(
@@ -695,7 +765,8 @@ private fun WavyCircularProgressIndicator(
 ) {
     val density = LocalDensity.current
     val staticPhase = remember { mutableFloatStateOf(0f) }
-    val phaseState: State<Float> = if (isPlaying) {
+    val reducedMotion = rememberReducedMotion()
+    val phaseState: State<Float> = if (isPlaying && !reducedMotion) {
         val infiniteTransition = rememberInfiniteTransition(label = "MiniWavePhase")
         infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -716,7 +787,6 @@ private fun WavyCircularProgressIndicator(
         label = "MiniWaveAmplitude"
     )
 
-    val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val wavePath = remember { Path() }
     val strokeWidthPx = remember(density) { with(density) { 2.8.dp.toPx() } }
     val trackStroke = remember(strokeWidthPx) {
@@ -737,7 +807,7 @@ private fun WavyCircularProgressIndicator(
         val waveCount = 22f
 
         drawCircle(
-            color = trackColor.copy(alpha = 0.55f),
+            color = activeColor.copy(alpha = 0.22f),
             radius = ringRadius,
             center = center,
             style = trackStroke

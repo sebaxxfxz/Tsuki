@@ -1,9 +1,9 @@
 package com.example.tsuki.ui.viewmodels
 
-import android.app.Application
+import android.content.Context
 import androidx.compose.runtime.Immutable
-import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.tsuki.artist.ArtistError
 import com.example.tsuki.artist.ArtistLoadResult
@@ -12,6 +12,8 @@ import com.example.tsuki.auth.YouTubeAuthManager
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.ArtistCache
 import com.example.tsuki.network.TSukiInnerTubeClient
+import com.example.tsuki.ui.player.canvas.ArtistEditorialFetcher
+import com.example.tsuki.ui.player.canvas.ArtistEditorialMedia
 import com.example.tsuki.util.ConnectivityObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,17 +31,18 @@ data class ArtistUiState(
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val error: ArtistError? = null,
-    val isOffline: Boolean = false
+    val isOffline: Boolean = false,
+    val editorial: ArtistEditorialMedia? = null,
+    val showMotionVideo: Boolean = true
 )
 
 class ArtistViewModel(
-    application: Application,
-    private val savedStateHandle: SavedStateHandle
-) : AndroidViewModel(application) {
-
-    private val connectivity = ConnectivityObserver.getInstance(application)
-    private val authManager = YouTubeAuthManager.getInstance(application)
-    private val innerTubeClient = TSukiInnerTubeClient.getInstance()
+    private val savedStateHandle: SavedStateHandle,
+    private val connectivity: ConnectivityObserver,
+    private val authManager: YouTubeAuthManager,
+    private val innerTubeClient: TSukiInnerTubeClient,
+    private val appContext: Context
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         ArtistUiState(isOffline = !connectivity.isCurrentlyOnline())
@@ -47,6 +50,7 @@ class ArtistViewModel(
     val uiState: StateFlow<ArtistUiState> = _uiState.asStateFlow()
 
     private var loadJob: Job? = null
+    private var editorialJob: Job? = null
     private var lastAccountKey: String? = null
     private var accountInitialized = false
 
@@ -153,6 +157,7 @@ class ArtistViewModel(
                             isOffline = !connectivity.isCurrentlyOnline()
                         )
                     }
+                    loadEditorial(result.page.name)
                 }
                 is ArtistLoadResult.Failure -> {
                     _uiState.update {
@@ -166,6 +171,18 @@ class ArtistViewModel(
                 }
             }
         }
+    }
+
+    private fun loadEditorial(artistName: String) {
+        editorialJob?.cancel()
+        editorialJob = viewModelScope.launch {
+            val media = ArtistEditorialFetcher.fetch(appContext, artistName) ?: return@launch
+            _uiState.update { if (it.artist?.name == artistName) it.copy(editorial = media) else it }
+        }
+    }
+
+    fun toggleMotionVideo() {
+        _uiState.update { it.copy(showMotionVideo = !it.showMotionVideo) }
     }
 
     fun retry() {

@@ -1,8 +1,11 @@
 package com.example.tsuki.ui.viewmodels
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.tsuki.auth.YouTubeAccount
+import com.example.tsuki.network.YouTubeAccountInfo
+import com.example.tsuki.data.local.HomeLayoutMode
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.data.recommendation.TSukiBrain
 import com.example.tsuki.data.recommendation.TSukiInteractionType
@@ -11,13 +14,24 @@ import com.example.tsuki.data.recommendation.TSukiPersona
 import com.example.tsuki.data.repository.TSukiFeedRepository
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.TSukiFeedSection
+import com.example.tsuki.util.ConnectivityObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+fun nextHomeLayoutMode(current: HomeLayoutMode): HomeLayoutMode = when (current) {
+    HomeLayoutMode.IMMERSIVE -> HomeLayoutMode.GRID
+    HomeLayoutMode.GRID -> HomeLayoutMode.COMPACT
+    HomeLayoutMode.COMPACT -> HomeLayoutMode.IMMERSIVE
+}
+
+@Immutable
 data class TSukiHomeUiState(
     val isLoading              : Boolean               = true,
     val sections               : List<TSukiFeedSection> = emptyList(),
@@ -38,13 +52,62 @@ data class TSukiHomeUiState(
     val isPersonalizedFeed     : Boolean               = false
 )
 
-class TSukiHomeViewModel(application: Application) : AndroidViewModel(application) {
+class TSukiHomeViewModel(
+    private val feedRepository: TSukiFeedRepository,
+    private val historyManager: WatchHistoryManager,
+    private val downloadEngine: com.example.tsuki.playback.DownloadEngine,
+    private val authManager: com.example.tsuki.auth.YouTubeAuthManager,
+    private val homePreferences: com.example.tsuki.data.local.HomePreferences,
+    private val neuroEngine: TSukiNeuroEngine,
+    private val connectivity: ConnectivityObserver
+) : ViewModel() {
 
-    private val feedRepository     = TSukiFeedRepository(application)
-    private val historyManager     = WatchHistoryManager.getInstance(application)
-    private val downloadEngine     = com.example.tsuki.playback.DownloadEngine.getInstance(application)
-    private val authManager        = com.example.tsuki.auth.YouTubeAuthManager.getInstance(application)
-    private val homePreferences    = com.example.tsuki.data.local.HomePreferences(application)
+    val isOnline: StateFlow<Boolean> = connectivity.networkStatus
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), connectivity.isCurrentlyOnline())
+    val layoutMode: StateFlow<HomeLayoutMode> = homePreferences.homeLayoutMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeLayoutMode.IMMERSIVE)
+    val shortsEnabled: StateFlow<Boolean> = homePreferences.shortsRecommendationsEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val homeMusicOnly: StateFlow<Boolean> = homePreferences.contentMode
+        .map { it == com.example.tsuki.data.local.HomePreferences.CONTENT_MODE_MUSIC_ONLY }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val accounts: StateFlow<List<YouTubeAccount>> = authManager.accounts
+    val activeAccount: StateFlow<YouTubeAccount?> = authManager.activeAccount
+    val isLoggedIn: StateFlow<Boolean> = authManager.isLoggedIn
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val accountInfo: StateFlow<YouTubeAccountInfo?> = authManager.accountInfo
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val cookie: StateFlow<String?> = authManager.cookie
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val visitorData: StateFlow<String?> = authManager.visitorData
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val dataSyncId: StateFlow<String?> = authManager.dataSyncId
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun toggleLayoutMode() {
+        val nextMode = nextHomeLayoutMode(layoutMode.value)
+        viewModelScope.launch { homePreferences.setHomeLayoutMode(nextMode) }
+    }
+
+    fun switchAccount(accountId: String, onSwitched: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val switched = authManager.switchAccount(accountId)
+            loadFeed()
+            onSwitched(switched)
+        }
+    }
+
+    fun removeAccount(accountId: String) {
+        viewModelScope.launch { authManager.removeAccount(accountId) }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            authManager.logout()
+            loadFeed()
+        }
+    }
+
     private var initialFeedLoaded  = false
 
     private val _uiState = MutableStateFlow(TSukiHomeUiState())
@@ -125,7 +188,7 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
                     val chipSections = buildList {
                         if (downloaded.isNotEmpty()) add(TSukiFeedSection("Tus Descargas (Offline)", downloaded))
                         if (mainTracks.isNotEmpty()) add(TSukiFeedSection("Para ti", mainTracks))
-                        if (combinedShorts.isNotEmpty()) add(TSukiFeedSection("Shorts y Videos Cortos", combinedShorts))
+                        if (combinedShorts.isNotEmpty()) add(TSukiFeedSection("Shorts y Videos Cortos", combinedShorts, isShorts = true))
                     }
                     _uiState.value = _uiState.value.copy(
                         sections = chipSections,
@@ -377,7 +440,7 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             TSukiNeuroEngine.onTrackInteraction(track, TSukiInteractionType.NOT_INTERESTED)
             val updated = _uiState.value.sections.map { section ->
-                TSukiFeedSection(section.title, section.tracks.filter { it.id != track.id })
+                section.copy(tracks = section.tracks.filter { it.id != track.id })
             }.filter { it.tracks.isNotEmpty() }
             _uiState.value = _uiState.value.copy(sections = updated)
         }
@@ -385,7 +448,7 @@ class TSukiHomeViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun onFeedImpression(videoId: String) {
         viewModelScope.launch {
-            TSukiNeuroEngine.getInstance(getApplication()).recordFeedImpression(videoId)
+            neuroEngine.recordFeedImpression(videoId)
         }
     }
 

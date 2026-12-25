@@ -2,6 +2,7 @@
 
 package com.example.tsuki.ui.player
 
+import com.example.tsuki.util.isActiveNetworkMetered
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -37,6 +38,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -209,6 +211,12 @@ private fun applyCanvasTransformAndFade(
     }
 }
 
+internal fun shouldAllowCanvasPlayback(
+    dataSaver: Boolean,
+    isMetered: Boolean,
+    isPowerSaveMode: Boolean
+): Boolean = !dataSaver && !isMetered && !isPowerSaveMode
+
 @Composable
 fun CanvasArtworkPlayer(
     primaryUrl: String?,
@@ -221,12 +229,25 @@ fun CanvasArtworkPlayer(
     visible: Boolean = true,
     onVideoReadyChanged: ((Boolean) -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val dataSaver by com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow.collectAsStateWithLifecycle()
+    val isMetered = remember(context) {
+        context.isActiveNetworkMetered()
+    }
+    val isPowerSaveMode = remember(context) {
+        (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
+    }
+    if (!shouldAllowCanvasPlayback(dataSaver, isMetered, isPowerSaveMode)) {
+        val currentOnVideoReadyChanged by rememberUpdatedState(onVideoReadyChanged)
+        LaunchedEffect(Unit) { currentOnVideoReadyChanged?.invoke(false) }
+        return
+    }
+
     val normalizedPrimary = primaryUrl?.trim().takeUnless { it.isNullOrEmpty() }
     val normalizedFallback = fallbackUrl?.trim().takeUnless { it.isNullOrEmpty() }
         ?.takeIf { it != normalizedPrimary }
     if (normalizedPrimary == null && normalizedFallback == null) return
 
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var activeUrl by remember(normalizedPrimary, normalizedFallback) {

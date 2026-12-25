@@ -1,25 +1,36 @@
 package com.example.tsuki.ui.player
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,27 +52,35 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.R
+import com.example.tsuki.data.local.PlayerPreferences
 import com.example.tsuki.domain.model.LyricsEntry
+import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.ui.player.lyrics.InstrumentalInterludeRow
 import com.example.tsuki.ui.player.lyrics.KaraokeLyricRow
 import com.example.tsuki.ui.player.lyrics.KaraokeWordByWordView
+import com.example.tsuki.ui.player.lyrics.LyricShareCardSheet
 import com.example.tsuki.ui.player.lyrics.LyricsEditorSheet
 import com.example.tsuki.ui.player.lyrics.findActiveLyricEntryIndex
 import com.example.tsuki.ui.player.lyrics.hasTimedLyrics
 import com.example.tsuki.ui.player.lyrics.hasWordSyncedLine
+import com.example.tsuki.ui.player.lyrics.instrumentalGapAfter
+import com.example.tsuki.ui.player.lyrics.keepCentered
 import com.example.tsuki.ui.player.lyrics.rememberSmoothPositionState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-private const val MANUAL_SCROLL_TIMEOUT_MS = 3000L
+private const val MANUAL_SCROLL_TIMEOUT_MS = 3_200L
 private const val MANUAL_SCROLL_DEBOUNCE_MS = 50L
+private const val MAX_SHARED_VERSES = 5
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SyncedLyricsView(
     lyrics: List<LyricsEntry>,
@@ -76,7 +95,8 @@ fun SyncedLyricsView(
     inlineMode: Boolean = false,
     verticalFade: Boolean = false,
     showEditButton: Boolean = true,
-    onEditRequested: (() -> Unit)? = null
+    onEditRequested: (() -> Unit)? = null,
+    isLoading: Boolean = false
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -84,11 +104,11 @@ fun SyncedLyricsView(
     var currentLyrics by remember(lyrics) { mutableStateOf(lyrics) }
 
     val resolvedVideoId = videoId ?: runCatching {
-        com.example.tsuki.playback.PlayerController.getInstance(context).uiState.value.currentTrack?.id
+        com.example.tsuki.di.koinGet<com.example.tsuki.playback.PlayerController>().uiState.value.currentTrack?.id
     }.getOrNull().orEmpty()
 
     val currentTrack = runCatching {
-        com.example.tsuki.playback.PlayerController.getInstance(context).uiState.value.currentTrack
+        com.example.tsuki.di.koinGet<com.example.tsuki.playback.PlayerController>().uiState.value.currentTrack
     }.getOrNull()
 
     val lyricsPrefs = remember { com.example.tsuki.data.local.PlayerPreferences(context) }
@@ -104,8 +124,8 @@ fun SyncedLyricsView(
                 drawRect(
                     brush = Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.12f to Color.Black,
-                        0.84f to Color.Black,
+                        0.10f to Color.Black,
+                        0.90f to Color.Black,
                         1.0f to Color.Transparent
                     ),
                     blendMode = BlendMode.DstIn
@@ -117,6 +137,35 @@ fun SyncedLyricsView(
 
     var isManualScrolling by remember { mutableStateOf(false) }
     var lastScrollTime by remember { mutableLongStateOf(0L) }
+    var selectionMode by remember(currentLyrics) { mutableStateOf(false) }
+    var selectedIndices by remember(currentLyrics) { mutableStateOf(emptySet<Int>()) }
+    var shareCard by remember { mutableStateOf<Pair<MediaTrack, List<String>>?>(null) }
+    val isTimed = remember(currentLyrics) { currentLyrics.hasTimedLyrics() }
+    val browsing = isManualScrolling || selectionMode
+
+    fun toggleVerse(index: Int) {
+        if (index in selectedIndices) {
+            selectedIndices = selectedIndices - index
+        } else if (selectedIndices.size < MAX_SHARED_VERSES && currentLyrics.getOrNull(index)?.shareText()?.isNotBlank() == true) {
+            selectedIndices = selectedIndices + index
+        }
+    }
+
+    fun startSelection(index: Int) {
+        if (!selectionMode) {
+            selectedIndices = emptySet()
+            selectionMode = true
+        }
+        toggleVerse(index)
+    }
+
+    fun endSelection() {
+        selectionMode = false
+        selectedIndices = emptySet()
+        isManualScrolling = false
+    }
+
+    BackHandler(enabled = selectionMode) { endSelection() }
 
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
@@ -148,29 +197,44 @@ fun SyncedLyricsView(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        if (currentLyrics.isEmpty()) {
+        if (currentLyrics.isEmpty() && isLoading) {
+            LoadingIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        } else if (currentLyrics.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.padding(24.dp)
                 ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = null,
+                            modifier = Modifier.padding(16.dp).size(32.dp)
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.player_no_lyrics),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.headlineSmallEmphasized,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    OutlinedButton(
-                        onClick = { showEditor = true },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
+                    FilledTonalButton(onClick = { showEditor = true }) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = stringResource(R.string.lyrics_add),
-                            modifier = Modifier.padding(start = 6.dp),
-                            style = MaterialTheme.typography.labelMedium
+                            modifier = Modifier.padding(start = 8.dp)
                         )
                     }
                 }
@@ -182,26 +246,38 @@ fun SyncedLyricsView(
                 isPlaying = isPlaying,
                 playbackSpeed = playbackSpeed,
                 onSeekTo = onSeekTo,
+                accentColor = accentColor,
                 modifier = Modifier
                     .fillMaxSize()
+                    .nestedScroll(nestedScrollConnection)
                     .then(fadeModifier),
                 textSizeSp = effectiveTextSizeSp,
                 lineBlur = lyricsLineBlur,
-                syncOffsetMs = lyricsSyncOffset
+                syncOffsetMs = lyricsSyncOffset,
+                browsing = browsing,
+                selectionMode = selectionMode,
+                selectedIndices = selectedIndices,
+                onLongPress = ::startSelection,
+                onToggleSelect = ::toggleVerse
             )
         } else {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val hasTiming = remember(currentLyrics) { currentLyrics.hasTimedLyrics() }
-                val topPad = if (inlineMode) (maxHeight * 0.24f).coerceAtLeast(36.dp) else 56.dp
-                val bottomPad = if (inlineMode) (maxHeight * 0.42f).coerceAtLeast(72.dp) else 160.dp
+                val hasTiming = isTimed
+                val topPad = if (hasTiming) maxHeight / 2 else 24.dp
+                val bottomPad = if (hasTiming) maxHeight / 2 else 160.dp
                 val sidePad = if (inlineMode) 12.dp else 20.dp
-                val density = LocalDensity.current
-                val topPadPx = with(density) { topPad.roundToPx() }
+                val gaps = remember(currentLyrics, hasTiming) {
+                    if (hasTiming) List(currentLyrics.size) { instrumentalGapAfter(currentLyrics, it) } else emptyList()
+                }
+                val introGap = remember(currentLyrics, hasTiming) {
+                    if (hasTiming) instrumentalGapAfter(currentLyrics, -1) else null
+                }
                 val activeIndex = if (hasTiming) {
                     val smoothPosState = rememberSmoothPositionState(
                         basePositionMsProvider = livePositionProvider ?: { currentPositionMs },
                         isPlaying = isPlaying,
-                        playbackSpeed = playbackSpeed
+                        playbackSpeed = playbackSpeed,
+                        tickIntervalMs = 200L
                     )
                     val derivedIndex by remember(currentLyrics, lyricsSyncOffset) {
                         androidx.compose.runtime.derivedStateOf {
@@ -220,39 +296,16 @@ fun SyncedLyricsView(
                         0
                     }
                 }
-                val initialScrollOffsetPx = if (hasTiming && initialIndex > 0) -topPadPx else 0
                 val listState = remember(currentLyrics, hasTiming) {
-                    LazyListState(
-                        firstVisibleItemIndex = initialIndex,
-                        firstVisibleItemScrollOffset = initialScrollOffsetPx
-                    )
+                    LazyListState(firstVisibleItemIndex = initialIndex)
                 }
-                var lastScrolledIndex by remember(currentLyrics, hasTiming) { mutableStateOf(initialIndex) }
-                var wasManualScrolling by remember(currentLyrics, hasTiming) { mutableStateOf(false) }
+                val hasCentered = remember(listState) { booleanArrayOf(false) }
 
-                LaunchedEffect(currentLyrics, hasTiming) {
-                    if (hasTiming && !isManualScrolling && activeIndex >= 0) {
-                        lastScrolledIndex = activeIndex
-                        listState.scrollToItem(activeIndex, -topPadPx)
-                    }
-                }
-
-                LaunchedEffect(activeIndex, isManualScrolling, hasTiming) {
-                    if (!hasTiming) return@LaunchedEffect
-                    if (isManualScrolling) {
-                        wasManualScrolling = true
-                        return@LaunchedEffect
-                    }
-                    if (activeIndex >= 0 && (wasManualScrolling || activeIndex != lastScrolledIndex)) {
-                        wasManualScrolling = false
-                        lastScrolledIndex = activeIndex
-                        val jump = abs(listState.firstVisibleItemIndex - activeIndex)
-                        if (jump > 15) {
-                            listState.scrollToItem(activeIndex, -topPadPx)
-                        } else {
-                            listState.animateScrollToItem(activeIndex, -topPadPx)
-                        }
-                    }
+                LaunchedEffect(listState, activeIndex, browsing) {
+                    if (browsing || activeIndex < 0) return@LaunchedEffect
+                    val animate = hasCentered[0]
+                    hasCentered[0] = true
+                    listState.keepCentered(activeIndex, animate)
                 }
 
                 LazyColumn(
@@ -272,37 +325,103 @@ fun SyncedLyricsView(
                         val entry = currentLyrics[index]
                         val distance = if (!hasTiming) 0 else if (activeIndex >= 0) abs(index - activeIndex) else 1
 
-                        KaraokeLyricRow(
-                            entry = entry,
-                            isActive = hasTiming && activeIndex >= 0 && index == activeIndex,
-                            distance = distance,
-                            isManualScrolling = isManualScrolling,
-                            accentColor = accentColor,
-                            onSeekTo = if (hasTiming) onSeekTo else { _ -> },
-                            textSizeSp = effectiveTextSizeSp,
-                            isPast = hasTiming && activeIndex >= 0 && index < activeIndex,
-                            modifier = Modifier
-                        )
+                        Column {
+                            if (index == 0 && introGap != null) {
+                                LineInterlude(introGap, livePositionProvider ?: { currentPositionMs }, lyricsSyncOffset, isPlaying, playbackSpeed, accentColor)
+                            }
+                            KaraokeLyricRow(
+                                entry = entry,
+                                isActive = hasTiming && activeIndex >= 0 && index == activeIndex,
+                                distance = distance,
+                                isManualScrolling = isManualScrolling,
+                                accentColor = accentColor,
+                                onSeekTo = if (hasTiming) onSeekTo else { _ -> },
+                                textSizeSp = effectiveTextSizeSp,
+                                isPast = hasTiming && activeIndex >= 0 && index < activeIndex,
+                                selectionMode = selectionMode,
+                                isSelected = index in selectedIndices,
+                                onLongPress = { startSelection(index) },
+                                onToggleSelect = { toggleVerse(index) },
+                                enableBlur = lyricsLineBlur
+                            )
+                            gaps.getOrNull(index)?.let { gap ->
+                                LineInterlude(gap, livePositionProvider ?: { currentPositionMs }, lyricsSyncOffset, isPlaying, playbackSpeed, accentColor)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        if (currentLyrics.isNotEmpty() && showEditButton) {
-            IconButton(
-                onClick = { if (onEditRequested != null) onEditRequested() else showEditor = true },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(36.dp)
+        AnimatedVisibility(
+            visible = selectionMode,
+            enter = slideInVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it } +
+                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+            exit = slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it } +
+                fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(12.dp)
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = stringResource(R.string.lyrics_edit),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.size(18.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "${selectedIndices.size}/$MAX_SHARED_VERSES",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (showEditButton) {
+                        IconButton(
+                            onClick = {
+                                endSelection()
+                                if (onEditRequested != null) onEditRequested() else showEditor = true
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.lyrics_edit),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    TextButton(onClick = { endSelection() }) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            currentTrack?.let { track ->
+                                shareCard = track to selectedIndices.sorted().map { currentLyrics[it].shareText() }
+                            }
+                        },
+                        enabled = selectedIndices.isNotEmpty() && currentTrack != null
+                    ) {
+                        Text(stringResource(R.string.lyrics_create_card), maxLines = 1)
+                    }
+                }
             }
+        }
+
+        shareCard?.let { (track, lines) ->
+            LyricShareCardSheet(
+                lines = lines,
+                title = track.title,
+                artist = track.artist,
+                artworkUrl = track.artworkUrl,
+                accentColor = accentColor,
+                onDismiss = {
+                    shareCard = null
+                    endSelection()
+                }
+            )
         }
 
         if (showEditor) {
@@ -318,7 +437,7 @@ fun SyncedLyricsView(
                         val artist = currentTrack?.artist.orEmpty()
                         val id = if (resolvedVideoId.isNotEmpty()) resolvedVideoId else (currentTrack?.id.orEmpty())
                         if (id.isNotEmpty()) {
-                            com.example.tsuki.data.local.LyricsDatabase.getInstance(context)
+                            com.example.tsuki.di.koinGet<com.example.tsuki.data.local.LyricsDatabase>()
                                 .saveLyrics(id, title, artist, lrcString, "USER")
                         }
                     }
@@ -327,4 +446,30 @@ fun SyncedLyricsView(
             )
         }
     }
+}
+
+private fun LyricsEntry.shareText(): String =
+    text.ifBlank { words.orEmpty().joinToString("") { it.text } }.trim()
+
+@Composable
+private fun LineInterlude(
+    gap: LongRange,
+    positionProvider: () -> Long,
+    syncOffsetMs: Int,
+    isPlaying: Boolean,
+    playbackSpeed: Float,
+    accentColor: Color
+) {
+    val smoothPosition = rememberSmoothPositionState(
+        basePositionMsProvider = positionProvider,
+        isPlaying = isPlaying,
+        playbackSpeed = playbackSpeed
+    )
+    val visible by remember(gap, syncOffsetMs) {
+        androidx.compose.runtime.derivedStateOf {
+            val now = smoothPosition.value + syncOffsetMs
+            now >= gap.first && now < gap.last
+        }
+    }
+    InstrumentalInterludeRow(gap.first, gap.last, visible, { smoothPosition.value + syncOffsetMs }, accentColor)
 }

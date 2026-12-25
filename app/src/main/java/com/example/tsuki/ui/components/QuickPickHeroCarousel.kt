@@ -80,7 +80,7 @@ fun QuickPicksHeroSection(
 
     HorizontalCenteredHeroCarousel(
         state = rememberCarouselState { distinctTracks.size },
-        maxItemWidth = heroMaxWidth,
+        preferredItemWidth = heroMaxWidth,
         itemSpacing = 10.dp,
         contentPadding = PaddingValues(horizontal = 16.dp),
         modifier = modifier
@@ -120,13 +120,19 @@ private fun CarouselItemScope.QuickPickHeroCard(
     )
     val playIconColor = if (isActive) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimary
     val playLabel = stringResource(if (isActivelyPlaying) R.string.common_pause else R.string.common_play)
+    val flightSource = rememberFlightSource(track, 28f)
+    val launchFlight = { if (!isActive) flightSource.launch() }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .maskClip(MaterialTheme.shapes.extraLarge)
+            .then(flightSource.modifier)
             .focusable()
-            .clickable(onClick = onClick)
+            .clickable {
+                launchFlight()
+                onClick()
+            }
     ) {
         AsyncImage(
             model = rememberHiResImageModel(track.artworkUrl, maxPx = HERO_ARTWORK_PX),
@@ -193,7 +199,10 @@ private fun CarouselItemScope.QuickPickHeroCard(
                     .clickable(
                         onClickLabel = playLabel,
                         role = Role.Button,
-                        onClick = onPlayButtonClick
+                        onClick = {
+                            launchFlight()
+                            onPlayButtonClick()
+                        }
                     )
             ) {
                 Icon(

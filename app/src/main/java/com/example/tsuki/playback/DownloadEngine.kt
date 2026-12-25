@@ -11,10 +11,23 @@ import com.example.tsuki.data.local.DownloadsDatabase
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.domain.model.MediaType
 import com.example.tsuki.network.YouTubeExtractor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,18 +35,15 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 
-class DownloadEngine(private val context: Context) {
+class DownloadEngine(
+    private val context: Context,
+    private val downloadsDb: DownloadsDatabase,
+    private val lyricsHelper: com.example.tsuki.lyrics.LyricsHelper,
+    private val youtubeExtractor: YouTubeExtractor
+) {
 
     companion object {
         private const val TAG = "DownloadEngine"
-
-        @Volatile
-        private var instance: DownloadEngine? = null
-
-        fun getInstance(context: Context): DownloadEngine =
-            instance ?: synchronized(this) {
-                instance ?: DownloadEngine(context.applicationContext).also { instance = it }
-            }
     }
 
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
@@ -41,9 +51,20 @@ class DownloadEngine(private val context: Context) {
     val offlineTracks: kotlinx.coroutines.flow.StateFlow<List<MediaTrack>> = _offlineTracks
     private val downloadedIds = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val activeDownloads = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-    private val downloadsDb = DownloadsDatabase.getInstance(context)
+
+    private val pendingStore = PendingDownloadsStore(File(context.filesDir, "pending_downloads.json"))
+    private val downloadProgress = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val audioJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val drainMutex = Mutex()
+    val downloadQueue: StateFlow<List<DownloadQueueItem>> =
+        combine(pendingStore.items, downloadProgress, DownloadQueuePolicy::buildQueue)
+            .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val isBusy: Boolean get() = audioJobs.isNotEmpty()
 
     init {
+        if (DownloadQueuePolicy.recoverable(pendingStore.items.value).isNotEmpty()) {
+            DownloadRecoveryWorker.enqueue(context)
+        }
         scope.launch {
             migrateLegacyMetaFiles()
             refreshSync()
@@ -64,7 +85,6 @@ class DownloadEngine(private val context: Context) {
         _offlineTracks.value = tracks
     }
 
-    private val youtubeExtractor = YouTubeExtractor()
     private val httpClient = com.example.tsuki.network.SharedHttpClient.newBuilder()
         .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -75,7 +95,8 @@ class DownloadEngine(private val context: Context) {
     private suspend fun downloadUrlFast(url: String, targetFile: File, onProgress: (Int) -> Unit = {}): Boolean {
         val partFile = File(targetFile.parentFile, "${targetFile.name}.part")
         if (tryParallelSegments(url, partFile, onProgress)) return true
-        return downloadToFile(url, targetFile, onProgress)
+        currentCoroutineContext().ensureActive()
+        return downloadToFile(url, targetFile, currentCoroutineContext()[Job], onProgress)
     }
 
     private suspend fun tryParallelSegments(url: String, partFile: File, onProgress: (Int) -> Unit): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -103,6 +124,7 @@ class DownloadEngine(private val context: Context) {
                                         val buf = ByteArray(128 * 1024)
                                         var n: Int
                                         while (input.read(buf).also { n = it } != -1) {
+                                            ensureActive()
                                             out.write(buf, 0, n)
                                             val read = totalRead.addAndGet(n.toLong())
                                             val pct = ((read * 100) / total).toInt().coerceIn(0, 100)
@@ -336,40 +358,65 @@ class DownloadEngine(private val context: Context) {
     ): MediaTrack? = withContext(Dispatchers.IO) {
         val videoId = track.videoId ?: track.id
         if (videoId.isBlank()) return@withContext null
-        File(downloadDir, "$videoId.m4a").takeIf { it.exists() && it.length() > 0 }?.let {
-            if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
-                writeMeta(track, videoId, it, isVideo = false)
-            }
-            downloadedIds[videoId] = true
-            return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(it).toString(), mediaType = MediaType.LOCAL_AUDIO, isVideoItem = false)
+        reuseDownloadedAudio(track, videoId)?.let {
+            pendingStore.update { list -> DownloadQueuePolicy.remove(list, videoId) }
+            return@withContext it
         }
-        File(downloadDir, "$videoId.webm").takeIf { it.exists() && it.length() > 0 }?.let {
-            if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
-                writeMeta(track, videoId, it, isVideo = false)
-            }
-            downloadedIds[videoId] = true
-            return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(it).toString(), mediaType = MediaType.LOCAL_AUDIO, isVideoItem = false)
-        }
-        val downloadKey = "$videoId:audio"
-        val currentJob = coroutineContext[kotlinx.coroutines.Job]
-        if (currentJob != null) {
-            val busy = activeDownloads.putIfAbsent(downloadKey, currentJob)
-            if (busy != null) {
-                try {
-                    kotlinx.coroutines.withTimeoutOrNull(60_000L) { busy.join() }
-                } catch (_: Exception) {}
-                val doneFile = File(downloadDir, "$videoId.m4a").takeIf { it.exists() && it.length() > 0 }
-                    ?: File(downloadDir, "$videoId.webm").takeIf { it.exists() && it.length() > 0 }
-                if (doneFile != null) {
-                    if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
-                        writeMeta(track, videoId, doneFile, isVideo = false)
-                    }
-                    downloadedIds[videoId] = true
-                    return@withContext track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(doneFile).toString(), mediaType = MediaType.LOCAL_AUDIO, isVideoItem = false)
+        coroutineScope {
+            val work = async(start = CoroutineStart.LAZY) {
+                fetchAudioTrack(track, videoId) { percent ->
+                    downloadProgress.update { it + (videoId to percent) }
+                    onProgress(percent)
                 }
-                return@withContext null
+            }
+            val owner = audioJobs.putIfAbsent(videoId, work)
+            if (owner != null) {
+                work.cancel()
+                owner.join()
+                return@coroutineScope reuseDownloadedAudio(track, videoId)
+            }
+            try {
+                if (!track.isLocal) {
+                    pendingStore.update { DownloadQueuePolicy.enqueue(it, track.toPending(videoId)) }
+                    DownloadRecoveryWorker.enqueue(context)
+                }
+                downloadProgress.update { it + (videoId to 0) }
+                val result = work.await()
+                pendingStore.update {
+                    if (result != null) DownloadQueuePolicy.remove(it, videoId) else DownloadQueuePolicy.recordFailure(it, videoId)
+                }
+                if (result == null) {
+                    if (!track.isLocal) DownloadRecoveryWorker.enqueue(context)
+                } else {
+                    prefetchLyrics(result, videoId)
+                }
+                result
+            } catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                null
+            } finally {
+                audioJobs.remove(videoId, work)
+                downloadProgress.update { it - videoId }
             }
         }
+    }
+
+    private suspend fun reuseDownloadedAudio(track: MediaTrack, videoId: String): MediaTrack? {
+        val file = listOf("m4a", "webm")
+            .map { File(downloadDir, "$videoId.$it") }
+            .firstOrNull { it.exists() && it.length() > 0 } ?: return null
+        if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
+            writeMeta(track, videoId, file, isVideo = false)
+        }
+        downloadedIds[videoId] = true
+        return track.copy(isLocal = true, streamUrl = android.net.Uri.fromFile(file).toString(), mediaType = MediaType.LOCAL_AUDIO, isVideoItem = false)
+    }
+
+    private suspend fun fetchAudioTrack(
+        track: MediaTrack,
+        videoId: String,
+        onProgress: (Int) -> Unit
+    ): MediaTrack? = withContext(Dispatchers.IO) {
         try {
             val detailed = try {
                 kotlinx.coroutines.withTimeoutOrNull(30_000L) { youtubeExtractor.getStreamUrlsDetailed(videoId) }
@@ -421,23 +468,73 @@ class DownloadEngine(private val context: Context) {
                 mediaType = MediaType.LOCAL_AUDIO,
                 isVideoItem = false
             )
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            File(downloadDir, "$videoId.m4a.part").delete()
-            File(downloadDir, "$videoId.webm.part").delete()
-            File(downloadDir, "$videoId.tmp").delete()
-            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
+        } catch (e: CancellationException) {
+            deletePartialAudio(videoId)
             throw e
         } catch (e: Exception) {
-            val fallbackId = track.videoId ?: track.id
-            Log.e(TAG, "downloadTrack failed for $fallbackId", e)
-            File(downloadDir, "$fallbackId.m4a.part").delete()
-            File(downloadDir, "$fallbackId.webm.part").delete()
-            File(downloadDir, "$fallbackId.tmp").delete()
-            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
+            Log.e(TAG, "downloadTrack failed for $videoId", e)
+            deletePartialAudio(videoId)
             return@withContext null
-        } finally {
-            if (currentJob != null) activeDownloads.remove(downloadKey, currentJob)
         }
+    }
+
+    private fun deletePartialAudio(videoId: String) {
+        File(downloadDir, "$videoId.m4a.part").delete()
+        File(downloadDir, "$videoId.webm.part").delete()
+        File(downloadDir, "$videoId.tmp").delete()
+    }
+
+    private fun prefetchLyrics(track: MediaTrack, videoId: String) {
+        if (com.example.tsuki.network.AudioQualityPolicy.isActive()) return
+        scope.launch {
+            runCatching {
+                lyricsHelper.getLyrics(videoId, track.title, track.artist, (track.durationMs / 1000).toInt())
+            }.onFailure { Log.w(TAG, "Lyrics prefetch failed for $videoId", it) }
+        }
+    }
+
+    private fun MediaTrack.toPending(videoId: String) = PendingDownload(videoId, title, artist, artworkUrl)
+
+    fun cancelDownload(videoId: String) = cancelDownloads(setOf(videoId))
+
+    fun cancelDownloads(videoIds: Set<String>) {
+        pendingStore.update { list -> list.filterNot { it.videoId in videoIds } }
+        videoIds.forEach { audioJobs[it]?.cancel() }
+    }
+
+    fun retryDownload(videoId: String) {
+        pendingStore.update { DownloadQueuePolicy.retry(it, videoId) }
+        resumePending()
+    }
+
+    fun pauseAll() {
+        pendingStore.update { DownloadQueuePolicy.setPaused(it, true) }
+        audioJobs.values.forEach { it.cancel() }
+    }
+
+    fun resumeAll() {
+        pendingStore.update { DownloadQueuePolicy.setPaused(it, false) }
+        resumePending()
+    }
+
+    fun clearFailed() {
+        pendingStore.update(DownloadQueuePolicy::removeFailed)
+    }
+
+    private fun resumePending() {
+        DownloadRecoveryWorker.enqueue(context)
+        scope.launch { drainPending() }
+    }
+
+    suspend fun drainPending(): Boolean = drainMutex.withLock {
+        DownloadQueuePolicy.recoverable(pendingStore.items.value).forEach { item ->
+            if (DownloadQueuePolicy.recoverable(pendingStore.items.value).any { it.videoId == item.videoId }) {
+                downloadTrack(
+                    MediaTrack(id = item.videoId, videoId = item.videoId, title = item.title, artist = item.artist, artworkUrl = item.artworkUrl)
+                )
+            }
+        }
+        DownloadQueuePolicy.recoverable(pendingStore.items.value).isEmpty()
     }
 
     private suspend fun finalizeVideoDownload(
@@ -532,7 +629,7 @@ class DownloadEngine(private val context: Context) {
             }
 
             if (directProgressiveUrl != null) {
-                val downloaded = downloadToFile(directProgressiveUrl, targetFile, onProgress)
+                val downloaded = downloadToFile(directProgressiveUrl, targetFile, onProgress = onProgress)
                 if (downloaded) {
                     return@withContext finalizeVideoDownload(track, videoId, targetFile, streams)
                 }
@@ -567,7 +664,7 @@ class DownloadEngine(private val context: Context) {
             }
 
             if (fallbackProgressiveUrl != null) {
-                val downloaded = downloadToFile(fallbackProgressiveUrl, targetFile, onProgress)
+                val downloaded = downloadToFile(fallbackProgressiveUrl, targetFile, onProgress = onProgress)
                 if (downloaded) {
                     return@withContext finalizeVideoDownload(track, videoId, targetFile, streams)
                 }
@@ -598,7 +695,7 @@ class DownloadEngine(private val context: Context) {
         }
     }
 
-    private fun downloadToFile(url: String, file: File, onProgress: (Int) -> Unit = {}): Boolean {
+    private fun downloadToFile(url: String, file: File, job: Job? = null, onProgress: (Int) -> Unit = {}): Boolean {
         try {
             val request = buildYouTubeDownloadRequest(url)
 
@@ -614,6 +711,7 @@ class DownloadEngine(private val context: Context) {
                         var totalRead = 0L
                         var lastPercent = -1
                         while (input.read(buffer).also { bytesRead = it } != -1) {
+                            job?.ensureActive()
                             output.write(buffer, 0, bytesRead)
                             totalRead += bytesRead
                             if (contentLength > 0) {
@@ -642,6 +740,9 @@ class DownloadEngine(private val context: Context) {
                 }
                 return@use true
             }
+        } catch (e: CancellationException) {
+            File(file.parentFile, "${file.name}.part").delete()
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "downloadToFile failed for $url", e)
             File(file.parentFile, "${file.name}.part").delete()
@@ -884,6 +985,14 @@ class DownloadEngine(private val context: Context) {
         val skipped: Int
     )
 
+    fun syncMissingInBackground(tracks: List<MediaTrack>) {
+        scope.launch {
+            val downloaded = tracks.map { it.videoId ?: it.id }.filter { isDownloaded(it) }.toSet()
+            val missing = com.example.tsuki.data.local.computeMissingTracksForSync(tracks, downloaded)
+            if (missing.isNotEmpty()) runCatching { downloadTracksBatch(missing) }
+        }
+    }
+
     suspend fun downloadTracksBatch(
         tracks: List<MediaTrack>,
         onProgress: (current: Int, total: Int, trackTitle: String) -> Unit = { _, _, _ -> }
@@ -892,8 +1001,17 @@ class DownloadEngine(private val context: Context) {
         val skipped = tracks.size - pending.size
         var success = 0
         var failed = 0
+        pendingStore.update { list ->
+            pending.filterNot { it.isLocal }.fold(list) { acc, track ->
+                DownloadQueuePolicy.enqueue(acc, track.toPending(track.videoId ?: track.id))
+            }
+        }
+        DownloadRecoveryWorker.enqueue(context)
         try {
             pending.forEachIndexed { index, track ->
+                val id = track.videoId ?: track.id
+                val isQueued = { pendingStore.items.value.any { it.videoId == id && !it.paused } }
+                if (!track.isLocal && !isQueued()) return@forEachIndexed
                 onProgress(index + 1, pending.size, track.title)
                 val res = try {
                     downloadTrack(track)
@@ -902,7 +1020,7 @@ class DownloadEngine(private val context: Context) {
                 } catch (_: Exception) {
                     null
                 }
-                if (res != null) success++ else failed++
+                if (res != null) success++ else if (track.isLocal || isQueued()) failed++
             }
         } finally {
             refresh()

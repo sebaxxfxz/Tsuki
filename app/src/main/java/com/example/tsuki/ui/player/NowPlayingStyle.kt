@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.tsuki.data.local.PlayerPreferences
 import com.example.tsuki.data.local.ProgressBarStyle
 import com.example.tsuki.data.local.playerDataStore
 import kotlinx.coroutines.flow.Flow
@@ -456,6 +457,8 @@ suspend fun Context.applyPlayerCustomizationPreset(preset: PlayerCustomizationPr
         prefs[PlayerBottomLayout.KEY_PLAYER_BOTTOM_LAYOUT] = cfg.bottomLayout.id
         prefs[PlayerCustomizationConfig.KEY_PLAYER_ARTWORK_TRANSITION] = cfg.artworkTransitionEnabled
         prefs[PlayerCustomizationConfig.KEY_PLAYER_MINI_ARTWORK_TRANSITION] = cfg.artworkTransitionMiniPlayer
+        prefs[MiniPlayerMinimizedMode.KEY_MINI_PLAYER_MINIMIZED_MODE] = cfg.miniPlayerMinimizedMode.id
+        prefs[PlayerCustomizationConfig.KEY_MINI_PLAYER_AUTO_MINIMIZE_ON_SCROLL] = cfg.miniPlayerAutoMinimizeOnScroll
     }
 }
 
@@ -477,6 +480,8 @@ suspend fun Context.resetPlayerCustomization() {
         prefs.remove(PlayerBottomLayout.KEY_PLAYER_BOTTOM_LAYOUT)
         prefs.remove(PlayerCustomizationConfig.KEY_PLAYER_ARTWORK_TRANSITION)
         prefs.remove(PlayerCustomizationConfig.KEY_PLAYER_MINI_ARTWORK_TRANSITION)
+        prefs.remove(MiniPlayerMinimizedMode.KEY_MINI_PLAYER_MINIMIZED_MODE)
+        prefs.remove(PlayerCustomizationConfig.KEY_MINI_PLAYER_AUTO_MINIMIZE_ON_SCROLL)
     }
 }
 
@@ -492,7 +497,7 @@ fun resolveLyricsBackAction(isLyricsActive: Boolean, isLyricsFullscreen: Boolean
 }
 
 fun resolveLyricsTextSizeSp(configuredSp: Int, inlineMode: Boolean): Int {
-    return if (inlineMode) configuredSp.coerceIn(20, 26) else configuredSp.coerceIn(16, 40)
+    return if (inlineMode) configuredSp.coerceIn(20, 26) else configuredSp.coerceIn(PlayerPreferences.LYRICS_TEXT_SIZE_MIN, PlayerPreferences.LYRICS_TEXT_SIZE_MAX)
 }
 
 enum class PlayerStageBackAction {

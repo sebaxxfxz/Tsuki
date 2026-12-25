@@ -19,7 +19,7 @@ import java.io.OutputStreamWriter
 
 class TSukiBackupRepository(private val context: Context) {
 
-    private val subRepo = TSukiSubscriptionRepository.getInstance(context)
+    private val subRepo = com.example.tsuki.di.koinGet<TSukiSubscriptionRepository>()
 
     suspend fun exportSubscriptionsAsNewPipe(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         try {
@@ -156,71 +156,5 @@ class TSukiBackupRepository(private val context: Context) {
             extractor.fetchPage()
             extractor.avatars.maxByOrNull { it.height }?.url ?: ""
         } catch (_: Exception) { "" }
-    }
-
-    suspend fun exportMaster(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val subs = subRepo.getAllSubscriptions().first()
-            val fav = HomePreferences(context).favoriteChannels.first()
-            val history = WatchHistoryManager.getInstance(context).getRecentHistory(200)
-            val root = JSONObject()
-            root.put("subscriptions", JSONArray().apply {
-                (if (subs.isNotEmpty()) subs else fav.mapNotNull { e ->
-                    val p = e.split("|")
-                    if (p[0].isBlank()) null else TSukiChannelSubscription(p[0], p.getOrNull(1) ?: p[0], p.getOrNull(2) ?: "")
-                }).forEach { sub ->
-                    val o = JSONObject()
-                    o.put("channelId", sub.channelId)
-                    o.put("channelName", sub.channelName)
-                    o.put("channelThumbnail", sub.channelThumbnail)
-                    put(o)
-                }
-            })
-            root.put("favoriteChannels", JSONArray(fav))
-            root.put("watchHistory", JSONArray().apply {
-                history.take(200).forEach { h ->
-                    val o = JSONObject()
-                    o.put("videoId", h.videoId)
-                    o.put("title", h.title)
-                    put(o)
-                }
-            })
-            val settingsJson = com.example.tsuki.data.backup.DataStoreBackupHelper.exportSettings(context)
-            root.put("settings", JSONObject(settingsJson.toString()))
-            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                OutputStreamWriter(out, Charsets.UTF_8).use { it.write(root.toString(2)) }
-            } ?: return@withContext Result.failure(Exception("open fail"))
-            Result.success(Unit)
-        } catch (e: Exception) { Result.failure(e) }
-    }
-
-    suspend fun importMaster(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val json = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() } ?: return@withContext Result.failure(Exception("read fail"))
-            val root = JSONObject(json)
-            val arr = root.optJSONArray("subscriptions") ?: JSONArray()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val id = o.optString("channelId")
-                if (id.isBlank()) continue
-                subRepo.subscribe(TSukiChannelSubscription(id, o.optString("channelName", id), o.optString("channelThumbnail", ""), System.currentTimeMillis()))
-            }
-            val favArr = root.optJSONArray("favoriteChannels")
-            if (favArr != null) {
-                val prefs = HomePreferences(context)
-                for (i in 0 until favArr.length()) {
-                    val s = favArr.optString(i)
-                    if (s.isNotBlank()) prefs.addFavoriteChannel(s)
-                }
-            }
-            val settingsObj = root.optJSONObject("settings")
-            if (settingsObj != null) {
-                val kotlinxJson = kotlinx.serialization.json.Json.parseToJsonElement(settingsObj.toString()) as? kotlinx.serialization.json.JsonObject
-                if (kotlinxJson != null) {
-                    com.example.tsuki.data.backup.DataStoreBackupHelper.restoreSettings(context, kotlinxJson)
-                }
-            }
-            Result.success(Unit)
-        } catch (e: Exception) { Result.failure(e) }
     }
 }

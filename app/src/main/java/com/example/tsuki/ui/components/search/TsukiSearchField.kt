@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,7 +37,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.tsuki.R
@@ -59,6 +61,12 @@ fun TsukiSearchField(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     var isFocused by remember { mutableStateOf(false) }
+    var editedValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+    val fieldValue = if (editedValue.text == query) {
+        editedValue
+    } else {
+        TextFieldValue(query, TextRange(query.length))
+    }
 
     LaunchedEffect(autoFocus) {
         if (autoFocus) {
@@ -66,16 +74,6 @@ fun TsukiSearchField(
             runCatching { focusRequester.requestFocus() }
         }
     }
-
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-        },
-        animationSpec = M3MotionTokens.effectsFast(),
-        label = "searchFieldBorder"
-    )
 
     val containerColor by animateColorAsState(
         targetValue = if (isFocused) {
@@ -90,10 +88,10 @@ fun TsukiSearchField(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp),
-        shape = RoundedCornerShape(28.dp),
+            .heightIn(min = 52.dp),
+        shape = CircleShape,
         color = containerColor,
-        border = BorderStroke(width = if (isFocused) 1.5.dp else 1.dp, color = borderColor)
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isFocused) 0.55f else 0.25f))
     ) {
         Row(
             modifier = Modifier
@@ -126,8 +124,11 @@ fun TsukiSearchField(
                     )
                 }
                 BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
+                    value = fieldValue,
+                    onValueChange = {
+                        editedValue = it
+                        if (it.text != query) onQueryChange(it.text)
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface

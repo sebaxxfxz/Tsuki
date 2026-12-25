@@ -17,8 +17,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.text.ParsePosition
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 object UniversalBackupCodec {
+
+    private const val MAX_EVENTS_PER_SPAN = 1000
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -35,6 +41,12 @@ object UniversalBackupCodec {
             header[0] == 0x50.toByte() &&
             header[1] == 0x4B.toByte() &&
             (header[2] == 0x03.toByte() || header[2] == 0x05.toByte())
+
+    fun isGzipMagic(header: ByteArray): Boolean =
+        header.size >= 2 && header[0] == 0x1F.toByte() && header[1] == 0x8B.toByte()
+
+    fun looksLikeJsonObject(header: ByteArray): Boolean =
+        header.firstOrNull { !it.toInt().toChar().isWhitespace() } == '{'.code.toByte()
 
     fun isSqliteMagic(header: ByteArray): Boolean {
         if (header.size < 16) return false
@@ -142,6 +154,10 @@ object UniversalBackupCodec {
 
     fun parseJson(text: String): BackupBundle? {
         val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return null
+
+        if (root.optString("app") == "bitchord") {
+            return parseBitChordJson(root)
+        }
 
         if (root.containsKey("songs") && root["songs"] is JsonArray && root.containsKey("playlists")) {
             return parseSimpMusicJson(root)
@@ -310,6 +326,93 @@ object UniversalBackupCodec {
             sourceFormat = BackupSourceFormat.SIMPMUSIC_JSON,
             playlists = playlists
         )
+    }
+
+    private fun parseBitChordJson(root: JsonObject): BackupBundle {
+        val exportedAt = parseDateMs("yyyy-MM-dd'T'HH:mm:ss", root.optString("exportedAt"), TimeZone.getTimeZone("UTC"))
+            ?: System.currentTimeMillis()
+        val history = LinkedHashMap<String, WatchHistoryEntry>()
+        val playEvents = ArrayList<BackupPlayEvent>()
+
+        root.arr("listening").forEach { bucket ->
+            (bucket as? JsonObject)?.arr("tracks")?.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val id = obj.optString("id")?.takeIf { it.isNotBlank() } ?: return@forEach
+                val ms = (obj.optLong("ms") ?: 0L).coerceAtLeast(0L)
+                val plays = (obj.optInt("plays") ?: 0).coerceAtLeast(0)
+                val last = (obj.optLong("last") ?: 0L).coerceAtLeast(0L)
+                val prev = history[id]
+                val entry = WatchHistoryEntry(
+                    videoId = id,
+                    title = obj.optString("title").orEmpty().ifBlank { prev?.title ?: id },
+                    artist = obj.optString("artist").orEmpty().ifBlank { prev?.artist ?: "Desconocido" },
+                    artworkUrl = obj.optString("art")?.takeIf { it.isNotBlank() } ?: prev?.artworkUrl,
+                    isVideoItem = false,
+                    playCount = (prev?.playCount ?: 0) + plays,
+                    lastPlayedTimestamp = maxOf(prev?.lastPlayedTimestamp ?: 0L, last),
+                    watchDurationMs = (prev?.watchDurationMs ?: 0L) + ms
+                )
+                history[id] = entry
+                if (obj.optBoolean("podcast")) return@forEach
+
+                var pendingMs = ms
+                var pendingPlays = plays
+                (obj["days"] as? JsonObject)?.forEach { (date, value) ->
+                    val day = value as? JsonObject ?: return@forEach
+                    val start = parseDateMs("yyyy-MM-dd", date, TimeZone.getDefault()) ?: return@forEach
+                    val dayMs = (day.optLong("ms") ?: 0L).coerceIn(0L, pendingMs)
+                    val dayPlays = (day.optInt("plays") ?: 0).coerceIn(0, pendingPlays)
+                    playEvents.addAll(spreadPlays(entry, start, dayMs, dayPlays))
+                    pendingMs -= dayMs
+                    pendingPlays -= dayPlays
+                }
+                if (last > 0L) {
+                    playEvents.addAll(spreadPlays(entry, (last - pendingMs).coerceAtLeast(0L), pendingMs, pendingPlays))
+                }
+            }
+        }
+
+        val searches = ((root["settings"] as? JsonObject)?.get("search_history") as? JsonObject)
+            ?.optString("value")
+            ?.let { raw -> runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonArray }
+            .orEmpty()
+            .mapNotNull { (it as? JsonObject)?.optString("title")?.takeIf { title -> title.isNotBlank() } }
+
+        return BackupBundle(
+            sourceFormat = BackupSourceFormat.BITCHORD,
+            exportedAt = exportedAt,
+            watchHistory = history.values.map {
+                it.copy(
+                    playCount = it.playCount.coerceAtLeast(1),
+                    lastPlayedTimestamp = if (it.lastPlayedTimestamp > 0L) it.lastPlayedTimestamp else exportedAt
+                )
+            },
+            playEvents = playEvents,
+            searchHistory = searches.distinct()
+        )
+    }
+
+    private fun spreadPlays(entry: WatchHistoryEntry, startMs: Long, totalMs: Long, plays: Int): List<BackupPlayEvent> {
+        if (totalMs <= 0L) return emptyList()
+        val count = plays.coerceIn(1, MAX_EVENTS_PER_SPAN)
+        val average = totalMs / count
+        if (average <= 0L) return emptyList()
+        return List(count) { index ->
+            BackupPlayEvent(
+                videoId = entry.videoId,
+                title = entry.title,
+                artist = entry.artist,
+                artworkUrl = entry.artworkUrl,
+                timestamp = startMs + index * average,
+                playTimeMs = average
+            )
+        }
+    }
+
+    private fun parseDateMs(pattern: String, text: String?, zone: TimeZone): Long? {
+        if (text == null) return null
+        val format = SimpleDateFormat(pattern, Locale.US).apply { timeZone = zone }
+        return format.parse(text, ParsePosition(0))?.time
     }
 
     private fun trackToJson(track: MediaTrack): JsonObject = buildJsonObject {

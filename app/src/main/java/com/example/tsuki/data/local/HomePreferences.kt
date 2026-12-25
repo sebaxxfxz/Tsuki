@@ -40,8 +40,10 @@ class HomePreferences(private val context: Context) {
         private val KEY_SEEN_SUB_VIDEOS = stringSetPreferencesKey("seen_sub_videos")
         private val KEY_NOTIFIED_SUB_VIDEOS = stringSetPreferencesKey("notified_sub_videos")
         private val KEY_SUB_NOTIFY = booleanPreferencesKey("sub_notify_enabled")
+        private val KEY_WATCH_LATER_PLAYLIST_ID = longPreferencesKey("watch_later_playlist_id")
         private val KEY_LAST_WRAPPED_WEEK = longPreferencesKey("last_wrapped_week_start")
         private val KEY_LAST_WRAPPED_MONTH = longPreferencesKey("last_wrapped_month_start")
+        private val KEY_WRAPPED_ENABLED = booleanPreferencesKey("wrapped_enabled")
         private val KEY_CONTENT_MODE = stringPreferencesKey("content_mode")
         private val KEY_SHORTS_ENABLED = booleanPreferencesKey("shorts_recommendations_enabled")
         const val CONTENT_MODE_ALL = "all"
@@ -123,6 +125,12 @@ class HomePreferences(private val context: Context) {
         context.homeDataStore.edit { it[KEY_FAVORITE_CHANNELS] = (it[KEY_FAVORITE_CHANNELS] ?: emptySet()) - entry }
     }
 
+    val watchLaterPlaylistId: Flow<Long> = context.homeDataStore.data.map { it[KEY_WATCH_LATER_PLAYLIST_ID] ?: -1L }
+
+    suspend fun setWatchLaterPlaylistId(id: Long) {
+        context.homeDataStore.edit { it[KEY_WATCH_LATER_PLAYLIST_ID] = id }
+    }
+
     suspend fun blockVideo(videoId: String) {
         context.homeDataStore.edit { it[KEY_BLOCKED_VIDEOS] = (it[KEY_BLOCKED_VIDEOS] ?: emptySet()) + videoId }
     }
@@ -164,7 +172,15 @@ class HomePreferences(private val context: Context) {
     }
 
     fun pendingWrappedWeek(currentWeekStartMs: Long): Flow<Boolean> =
-        context.homeDataStore.data.map { (it[KEY_LAST_WRAPPED_WEEK] ?: 0L) < currentWeekStartMs }
+        context.homeDataStore.data.map {
+            (it[KEY_WRAPPED_ENABLED] ?: true) && (it[KEY_LAST_WRAPPED_WEEK] ?: 0L) < currentWeekStartMs
+        }
+
+    val wrappedEnabled: Flow<Boolean> = context.homeDataStore.data.map { it[KEY_WRAPPED_ENABLED] ?: true }
+
+    suspend fun setWrappedEnabled(enabled: Boolean) {
+        context.homeDataStore.edit { it[KEY_WRAPPED_ENABLED] = enabled }
+    }
 
     suspend fun markWrappedOpened(weekStartMs: Long) {
         context.homeDataStore.edit { prefs ->

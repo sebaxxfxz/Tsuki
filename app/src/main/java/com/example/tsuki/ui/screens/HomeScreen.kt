@@ -1,5 +1,8 @@
 package com.example.tsuki.ui.screens
 
+import com.example.tsuki.data.local.LocalPlaylistManager
+import com.example.tsuki.data.local.watchLaterTracks
+import com.example.tsuki.ui.components.TsukiSharedHost
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -127,70 +130,6 @@ import kotlinx.coroutines.withContext
 
 private const val REVEAL_BATCH = 6
 
-@Composable
-private fun HomeSectionHeader(
-    title: String,
-    subtitle: String? = null,
-    count: Int? = null,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(18.dp)
-                .clip(RoundedCornerShape(1.5.dp))
-                .background(MaterialTheme.colorScheme.primary)
-        )
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (subtitle != null) {
-                Text(
-                    text = subtitle.uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 0.9.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RevealMoreButton(revealed: Int, total: Int, onReveal: () -> Unit, label: String? = null) {
-    val moreLabel = label ?: stringResource(R.string.home_show_more)
-    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-        FilledTonalButton(onClick = onReveal, shape = RoundedCornerShape(20.dp)) {
-            Text(text = "$moreLabel  •  $revealed / $total", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -208,30 +147,21 @@ fun HomeScreen(
         com.example.tsuki.network.TSukiContentLocale.hl().startsWith("en")
     val haptic = LocalHapticFeedback.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val connectivity = remember { ConnectivityObserver.getInstance(context) }
-    val isOnline by connectivity.networkStatus.collectAsStateWithLifecycle(initialValue = connectivity.isCurrentlyOnline())
-    val scope = rememberCoroutineScope()
-    val extractor = remember { YouTubeExtractor() }
-    val focusManager = LocalFocusManager.current
-
-    val homePreferences = remember { HomePreferences(context) }
-    val layoutMode by homePreferences.homeLayoutMode.collectAsStateWithLifecycle(initialValue = HomeLayoutMode.IMMERSIVE)
-    val shortsEnabled by homePreferences.shortsRecommendationsEnabled.collectAsStateWithLifecycle(initialValue = true)
-    val homeContentMode by homePreferences.contentMode.collectAsStateWithLifecycle(initialValue = HomePreferences.CONTENT_MODE_ALL)
-    val homeMusicOnly = homeContentMode == HomePreferences.CONTENT_MODE_MUSIC_ONLY
-
-    val authManager = remember { YouTubeAuthManager.getInstance(context) }
-    val accounts by authManager.accounts.collectAsStateWithLifecycle()
-    val activeAccount by authManager.activeAccount.collectAsStateWithLifecycle()
-    val isLoggedIn by authManager.isLoggedIn.collectAsStateWithLifecycle(initialValue = false)
-    val accountInfo by authManager.accountInfo.collectAsStateWithLifecycle(initialValue = null)
-    val cookie by authManager.cookie.collectAsStateWithLifecycle(initialValue = null)
-    val visitorData by authManager.visitorData.collectAsStateWithLifecycle(initialValue = null)
-    val dataSyncId by authManager.dataSyncId.collectAsStateWithLifecycle(initialValue = null)
-    val innerTubeClient = remember { com.example.tsuki.network.TSukiInnerTubeClient.getInstance() }
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val layoutMode by viewModel.layoutMode.collectAsStateWithLifecycle()
+    val shortsEnabled by viewModel.shortsEnabled.collectAsStateWithLifecycle()
+    val homeMusicOnly by viewModel.homeMusicOnly.collectAsStateWithLifecycle()
+    val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val activeAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
+    val isLoggedIn by viewModel.isLoggedIn.collectAsStateWithLifecycle()
+    val accountInfo by viewModel.accountInfo.collectAsStateWithLifecycle()
+    val cookie by viewModel.cookie.collectAsStateWithLifecycle()
+    val visitorData by viewModel.visitorData.collectAsStateWithLifecycle()
+    val dataSyncId by viewModel.dataSyncId.collectAsStateWithLifecycle()
+    val innerTubeClient = remember { com.example.tsuki.di.koinGet<com.example.tsuki.network.TSukiInnerTubeClient>() }
     var showAccountDialog by remember { mutableStateOf(false) }
 
-    val videoSearchViewModel: com.example.tsuki.ui.viewmodels.VideoSearchViewModel = viewModel()
+    val videoSearchViewModel: com.example.tsuki.ui.viewmodels.VideoSearchViewModel = org.koin.compose.viewmodel.koinViewModel()
     val searchState by videoSearchViewModel.uiState.collectAsStateWithLifecycle()
     var openChannelResult by remember {
         mutableStateOf<YouTubeExtractor.ChannelResult?>(null)
@@ -260,6 +190,10 @@ fun HomeScreen(
         if (firstSearchVideos.isNotEmpty()) playerController?.prefetchTracks(firstSearchVideos)
     }
 
+    val revealCounts = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+
+    @Composable
+    fun BasePane() {
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = searchState.isActive,
@@ -340,12 +274,7 @@ fun HomeScreen(
                                 layoutMode = layoutMode,
                                 onToggleLayout = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val nextMode = when (layoutMode) {
-                                        HomeLayoutMode.IMMERSIVE -> HomeLayoutMode.GRID
-                                        HomeLayoutMode.GRID -> HomeLayoutMode.COMPACT
-                                        HomeLayoutMode.COMPACT -> HomeLayoutMode.IMMERSIVE
-                                    }
-                                    scope.launch { homePreferences.setHomeLayoutMode(nextMode) }
+                                    viewModel.toggleLayoutMode()
                                 },
                                 isOffline = uiState.isOfflineMode
                             )
@@ -454,6 +383,12 @@ fun HomeScreen(
                 }
                 return@Column
             }
+            val watchLaterContext = LocalContext.current
+            val watchLater by remember {
+                watchLaterTracks(HomePreferences(watchLaterContext), com.example.tsuki.di.koinGet<LocalPlaylistManager>())
+            }.collectAsStateWithLifecycle(initialValue = emptyList())
+            LaunchedEffect(Unit) { com.example.tsuki.di.koinGet<LocalPlaylistManager>().refresh() }
+
             val resumeItems = remember(uiState.resumeWatching) {
                 uiState.resumeWatching.filter { it.isVideoItem }.map { entry ->
                     entry to MediaTrack(
@@ -468,7 +403,6 @@ fun HomeScreen(
             val gridChunksByTitle = remember(displayedSections) {
                 displayedSections.associate { section -> section.title to section.tracks.chunked(2) }
             }
-            val revealCounts = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
             fun revealedCount(sectionTitle: String, total: Int): Int = minOf(revealCounts[sectionTitle] ?: REVEAL_BATCH, total)
             fun revealMore(sectionTitle: String, current: Int, total: Int) { revealCounts[sectionTitle] = minOf(current + REVEAL_BATCH, total) }
 
@@ -518,8 +452,32 @@ fun HomeScreen(
                         }
                     }
 
+                    if (watchLater.isNotEmpty() && !homeMusicOnly) {
+                        item(key = "watch_later_shelf") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HomeSectionHeader(title = stringResource(R.string.vid_watch_later), subtitle = stringResource(R.string.home_sub_watch_later), count = watchLater.size)
+                                Spacer(Modifier.height(6.dp))
+                                LazyRow {
+                                    items(watchLater, key = { it.videoId ?: it.id }, contentType = { "watch_later_card" }) { track ->
+                                        VideoCardCompact(
+                                            video = track,
+                                            modifier = Modifier.width(340.dp),
+                                            onClick = {
+                                                viewModel.onTrackClicked(track)
+                                                playerController?.playWithRadio(track, playAsVideo = true)
+                                                onExpandPlayer()
+                                            },
+                                            onAddToQueue = { t -> playerController?.addToQueue(t) },
+                                            onPlayNext = { t -> playerController?.playNext(t) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     displayedSections.forEachIndexed { sIndex, section ->
-                        val isShortsShelf = section.title.lowercase().contains("shorts")
+                        val isShortsShelf = section.isShorts || section.title.lowercase().contains("shorts")
                         val isMainVerticalShelf = section.title.lowercase().let { t ->
                             t.contains("para ti") || t.contains("for you") || t.contains("descubrimiento") || t.contains("discover") || t.contains("descargas") || t.contains("downloads") || t.contains("tendencias") || t.contains("trending") || t.contains("suscripciones") || t.contains("subscriptions") || t.contains("canales que sigues")
                         }
@@ -752,9 +710,7 @@ fun HomeScreen(
                     val targetLabel = accounts.firstOrNull { it.id == accountId }?.let {
                         it.accountInfo?.name?.takeIf { n -> n.isNotBlank() } ?: it.alias
                     }
-                    scope.launch {
-                        val switched = authManager.switchAccount(accountId)
-                        viewModel.loadFeed()
+                    viewModel.switchAccount(accountId) { switched ->
                         if (switched && !targetLabel.isNullOrBlank()) {
                             android.widget.Toast.makeText(
                                 context,
@@ -764,201 +720,75 @@ fun HomeScreen(
                         }
                     }
                 },
-                onRemoveAccount = { accountId ->
-                    scope.launch { authManager.removeAccount(accountId) }
-                },
+                onRemoveAccount = { accountId -> viewModel.removeAccount(accountId) },
                 onAddAccount = onLoginClick,
-                onSignOut = {
-                    scope.launch {
-                        authManager.logout()
-                        viewModel.loadFeed()
-                    }
-                }
+                onSignOut = { viewModel.signOut() }
             )
         }
                 }
             }
         }
 
-    openChannelResult?.let { channel ->
-        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            ChannelScreen(
-                channelId = channel.channelId,
-                channelName = channel.name,
-                subscriberText = channel.subscriberText,
-                avatarUrl = channel.avatarUrl,
-                playerController = playerController,
-                onPlayVideo = { video, queue ->
-                    if (playerController != null) {
-                        viewModel.onTrackClicked(video)
-                        playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), playAsVideo = true)
-                        onExpandPlayer()
-                    }
-                },
-                onBack = { openChannelResult = null }
-            )
-        }
+    }
     }
 
-    openPlaylist?.let { playlist ->
-        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            PlaylistDetailScreen(
-                playlist = playlist,
-                innerTubeClient = innerTubeClient,
-                cookie = cookie,
-                visitorData = visitorData,
-                dataSyncId = dataSyncId,
-                playerController = playerController,
-                onTrackClick = { track ->
-                    viewModel.onTrackClicked(track)
-                    if (playerController != null) {
-                        playerController.playWithRadio(track, playAsVideo = true)
-                        onExpandPlayer()
-                    }
-                },
-                onExpandPlayer = onExpandPlayer,
-                onBack = { openPlaylist = null }
-            )
-        }
-    }
-    }
-}
-
-@Composable
-private fun ChannelSearchRow(channel: YouTubeExtractor.ChannelResult, onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        com.example.tsuki.ui.components.ChannelAvatar(
-            avatarUrl = channel.avatarUrl,
-            channelName = channel.name,
-            size = 56.dp
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = channel.name,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            val metaInfo = listOfNotNull(channel.subscriberText, channel.videoCountText).joinToString(" • ")
-            if (metaInfo.isNotBlank()) {
-                Text(
-                    text = metaInfo,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+    val playlistTarget = openPlaylist
+    val route: Any? = playlistTarget ?: openChannelResult
+    TsukiSharedHost(
+        target = route,
+        contentKey = {
+            when (it) {
+                is com.example.tsuki.network.TSukiPlaylist -> "pl_${it.id}"
+                is YouTubeExtractor.ChannelResult -> "ch_${it.channelId}"
+                else -> "base"
             }
-            if (!channel.description.isNullOrBlank()) {
-                Text(
-                    text = channel.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ShortsShelf(tracks: List<MediaTrack>, isScrolling: Boolean = false, onTrackClick: (MediaTrack) -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        HomeSectionHeader(title = stringResource(R.string.home_section_shorts_title), subtitle = stringResource(R.string.home_sub_shorts), count = tracks.size)
-        Spacer(Modifier.height(6.dp))
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            itemsIndexed(tracks, key = { idx, track -> "${track.id}_$idx" }, contentType = { _, _ -> "short_card" }) { _, track -> VideoCardShort(track = track, isScrolling = isScrolling, onClick = { onTrackClick(track) }) }
-        }
-    }
-}
-
-@Composable
-private fun HorizontalMediaRow(title: String, tracks: List<MediaTrack>, isScrolling: Boolean = false, onTrackClick: (MediaTrack) -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        HomeSectionHeader(title = title, subtitle = stringResource(R.string.home_sub_collection), count = tracks.size)
-        Spacer(Modifier.height(6.dp))
-        val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
-        val isRowScrolling by remember { androidx.compose.runtime.derivedStateOf { rowState.isScrollInProgress } }
-        val deferImages = isScrolling || isRowScrolling
-        LazyRow(state = rowState, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            itemsIndexed(tracks, key = { idx, track -> "${track.id}_$idx" }, contentType = { _, _ -> "media_square" }) { _, track -> MediaCardSquare(track = track, isScrolling = deferImages, onClick = { onTrackClick(track) }) }
-        }
-    }
-}
-
-@Composable
-fun MediaCardSquare(
-    track: MediaTrack,
-    isScrolling: Boolean = false,
-    onClick: () -> Unit
-) {
-    val isVideo = track.isVideoItem
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = com.example.tsuki.ui.components.M3MotionTokens.CardPressSpring,
-        label = "MediaCardBounce"
-    )
-    Column(
-        modifier = Modifier
-            .width(if (isVideo) 220.dp else 156.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clickable(interactionSource = interactionSource, indication = androidx.compose.material3.ripple(), onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(if (isVideo) 16f / 9f else 1f)
-                .graphicsLayer { shape = RoundedCornerShape(16.dp); clip = true }
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-        ) {
-            AsyncImage(model = com.example.tsuki.ui.components.rememberListImageModel(track.artworkUrl), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            if (track.durationText != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                ) {
-                    Text(text = track.durationText.orEmpty(), color = Color.White, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), fontSize = 11.sp)
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .padding(8.dp)
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .align(Alignment.BottomEnd),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        },
+        depthOf = { if (it == null) 0 else 1 }
+    ) { current ->
+        when (current) {
+            is com.example.tsuki.network.TSukiPlaylist -> {
+                val playlist = current
+                Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    PlaylistDetailScreen(
+                        playlist = playlist,
+                        innerTubeClient = innerTubeClient,
+                        cookie = cookie,
+                        visitorData = visitorData,
+                        dataSyncId = dataSyncId,
+                        playerController = playerController,
+                        onTrackClick = { track ->
+                            viewModel.onTrackClicked(track)
+                            if (playerController != null) {
+                                playerController.playWithRadio(track, playAsVideo = true)
+                                onExpandPlayer()
+                            }
+                        },
+                        onExpandPlayer = onExpandPlayer,
+                        onBack = { openPlaylist = null }
+                    )
                 }
             }
+            is YouTubeExtractor.ChannelResult -> {
+                val channel = current
+                Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    ChannelScreen(
+                        channelId = channel.channelId,
+                        channelName = channel.name,
+                        subscriberText = channel.subscriberText,
+                        avatarUrl = channel.avatarUrl,
+                        playerController = playerController,
+                        onPlayVideo = { video, queue ->
+                            if (playerController != null) {
+                                viewModel.onTrackClicked(video)
+                                playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), playAsVideo = true)
+                                onExpandPlayer()
+                            }
+                        },
+                        onBack = { openChannelResult = null }
+                    )
+                }
+            }
+            else -> BasePane()
         }
-        Spacer(Modifier.height(8.dp))
-        Text(text = track.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 18.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = buildString {
-                append(track.artist)
-                if (!track.viewCountText.isNullOrBlank()) { append(" • "); append(track.viewCountText) }
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

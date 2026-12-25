@@ -1,5 +1,6 @@
 package com.example.tsuki.ui.components.search
 
+import com.example.tsuki.ui.components.tsukiSharedArtwork
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -252,8 +253,7 @@ fun VideoSearchContent(
                     if (channels.isNotEmpty()) {
                         item(key = "video_channels_header") {
                             SearchSectionHeader(
-                                title = stringResource(R.string.search_section_channels),
-                                count = channels.size
+                                title = stringResource(R.string.search_section_channels)
                             )
                         }
                         itemsIndexed(
@@ -282,8 +282,7 @@ fun VideoSearchContent(
                     if (playlists.isNotEmpty()) {
                         item(key = "video_playlists_header") {
                             SearchSectionHeader(
-                                title = stringResource(R.string.search_section_playlists),
-                                count = playlists.size
+                                title = stringResource(R.string.search_section_playlists)
                             )
                         }
                         itemsIndexed(
@@ -312,8 +311,7 @@ fun VideoSearchContent(
                     if (videos.isNotEmpty()) {
                         item(key = "video_videos_header") {
                             SearchSectionHeader(
-                                title = stringResource(R.string.search_section_videos),
-                                count = videos.size
+                                title = stringResource(R.string.search_section_videos)
                             )
                         }
                         itemsIndexed(
@@ -405,7 +403,8 @@ private fun SearchChannelCard(
             com.example.tsuki.ui.components.ChannelAvatar(
                 avatarUrl = channel.avatarUrl,
                 channelName = channel.name,
-                size = 54.dp
+                size = 54.dp,
+                modifier = Modifier.tsukiSharedArtwork(channel.channelId)
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -429,9 +428,10 @@ private fun SearchChannelCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!channel.description.isNullOrBlank()) {
+                val descriptionText = channel.description
+                if (!descriptionText.isNullOrBlank()) {
                     Text(
-                        text = channel.description,
+                        text = descriptionText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                         maxLines = 2,
@@ -469,6 +469,7 @@ private fun SearchPlaylistCard(
                 modifier = Modifier
                     .width(108.dp)
                     .height(64.dp)
+                    .tsukiSharedArtwork(playlist.id)
                     .clip(RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {

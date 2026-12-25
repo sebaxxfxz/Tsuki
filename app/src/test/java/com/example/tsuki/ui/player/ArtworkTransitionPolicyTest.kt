@@ -90,35 +90,6 @@ class ArtworkTransitionPolicyTest {
     }
 
     @Test
-    fun `handoff transform interpolates from mini player bounds to full artwork bounds`() {
-        val start = computeHandoffTransform(
-            sourceCenterX = 80f,
-            sourceCenterY = 900f,
-            sourceWidth = 100f,
-            targetCenterX = 540f,
-            targetCenterY = 400f,
-            targetWidth = 800f,
-            progress = 0f
-        )
-        assertEquals(-460f, start.translationX, 0.01f)
-        assertEquals(500f, start.translationY, 0.01f)
-        assertEquals(0.125f, start.scale, 0.01f)
-
-        val end = computeHandoffTransform(
-            sourceCenterX = 80f,
-            sourceCenterY = 900f,
-            sourceWidth = 100f,
-            targetCenterX = 540f,
-            targetCenterY = 400f,
-            targetWidth = 800f,
-            progress = 1f
-        )
-        assertEquals(0f, end.translationX, 0.001f)
-        assertEquals(0f, end.translationY, 0.001f)
-        assertEquals(1f, end.scale, 0.001f)
-    }
-
-    @Test
     fun `canvas stays hidden until silk transition finishes`() {
         val state = SilkArtworkState("urlA")
         val pendingBeforePrepare = isSilkTransitionActive(state, "urlB", enabled = true)

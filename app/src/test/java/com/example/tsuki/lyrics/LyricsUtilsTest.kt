@@ -211,4 +211,22 @@ class LyricsUtilsTest {
         val timedSpanTtml = "<tt><body><div><p><span begin=\"00:00:10.000\">Timed span</span></p></div></body></tt>"
         assertTrue(LyricsUtils.hasWordSyncedLyrics(timedSpanTtml))
     }
+
+    @Test
+    fun agentAliasesNumberPeopleAndMapGroupsToV1000() {
+        val aliases = LyricsUtils.agentAliases(listOf("v1" to "person", "v2" to "group", "v3" to "person"))
+
+        assertEquals(mapOf("v1" to "v1", "v2" to "v1000", "v3" to "v2"), aliases)
+    }
+
+    @Test
+    fun groupLabelSurvivesLrcAndEditorRoundTrip() {
+        val lrc = "[00:10.00]v1000: <00:10.00>All <00:10.50>together\n[00:20.00]v2: Alone"
+
+        val saved = LrcEditorCore.renderLinesToLrc(LrcEditorCore.parseRawText(lrc))
+        val entries = LyricsUtils.parseLyrics(saved)
+
+        assertEquals(listOf("v1000", "v2"), entries.map { it.agent })
+        assertEquals(listOf("All together", "Alone"), entries.map { it.text })
+    }
 }

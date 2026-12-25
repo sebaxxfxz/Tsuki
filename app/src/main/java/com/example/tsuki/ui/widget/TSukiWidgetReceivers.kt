@@ -47,21 +47,21 @@ class TSukiWidgetActionReceiver : BroadcastReceiver() {
                     ACTION_PREV -> handlePrev(appContext)
                     ACTION_TOGGLE_SHUFFLE -> {
                         withContext(Dispatchers.Main) {
-                            runCatching { PlayerController.getInstance(appContext).toggleShuffle() }
+                            runCatching { com.example.tsuki.di.koinGet<PlayerController>().toggleShuffle() }
                         }
                         TSukiWidgetManager.pushCurrentState(appContext)
                     }
                     ACTION_TOGGLE_REPEAT -> {
                         withContext(Dispatchers.Main) {
-                            runCatching { PlayerController.getInstance(appContext).toggleRepeat() }
+                            runCatching { com.example.tsuki.di.koinGet<PlayerController>().toggleRepeat() }
                         }
                         TSukiWidgetManager.pushCurrentState(appContext)
                     }
                     ACTION_TOGGLE_FAVORITE -> {
-                        val track = PlayerController.getInstance(appContext).uiState.value.currentTrack
-                            ?: WatchHistoryManager.getInstance(appContext).getRecentTracks(1).firstOrNull()
+                        val track = com.example.tsuki.di.koinGet<PlayerController>().uiState.value.currentTrack
+                            ?: com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(1).firstOrNull()
                         if (track != null) {
-                            runCatching { FavoritesManager.getInstance(appContext).toggleFavorite(track) }
+                            runCatching { com.example.tsuki.di.koinGet<FavoritesManager>().toggleFavorite(track) }
                             TSukiWidgetManager.pushCurrentState(appContext)
                         }
                     }
@@ -73,10 +73,10 @@ class TSukiWidgetActionReceiver : BroadcastReceiver() {
     }
 
     private suspend fun handlePlayPause(appContext: Context) {
-        val recent = runCatching { WatchHistoryManager.getInstance(appContext).getRecentTracks(1).firstOrNull() }.getOrNull()
+        val recent = runCatching { com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(1).firstOrNull() }.getOrNull()
         withContext(Dispatchers.Main) {
             runCatching {
-                val controller = PlayerController.getInstance(appContext)
+                val controller = com.example.tsuki.di.koinGet<PlayerController>()
                 controller.ensureConnected()
                 val state = controller.uiState.value
                 if (state.currentTrack == null && state.queue.isEmpty() && recent != null) {
@@ -89,10 +89,10 @@ class TSukiWidgetActionReceiver : BroadcastReceiver() {
     }
 
     private suspend fun handleNext(appContext: Context) {
-        val recent = runCatching { WatchHistoryManager.getInstance(appContext).getRecentTracks(10) }.getOrDefault(emptyList())
+        val recent = runCatching { com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(10) }.getOrDefault(emptyList())
         withContext(Dispatchers.Main) {
             runCatching {
-                val controller = PlayerController.getInstance(appContext)
+                val controller = com.example.tsuki.di.koinGet<PlayerController>()
                 controller.ensureConnected()
                 if (controller.uiState.value.queue.isEmpty() && recent.isNotEmpty()) {
                     controller.playQueue(recent, 0)
@@ -104,10 +104,10 @@ class TSukiWidgetActionReceiver : BroadcastReceiver() {
     }
 
     private suspend fun handlePrev(appContext: Context) {
-        val recent = runCatching { WatchHistoryManager.getInstance(appContext).getRecentTracks(10) }.getOrDefault(emptyList())
+        val recent = runCatching { com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(10) }.getOrDefault(emptyList())
         withContext(Dispatchers.Main) {
             runCatching {
-                val controller = PlayerController.getInstance(appContext)
+                val controller = com.example.tsuki.di.koinGet<PlayerController>()
                 controller.ensureConnected()
                 if (controller.uiState.value.queue.isEmpty() && recent.isNotEmpty()) {
                     controller.playQueue(recent, 0)

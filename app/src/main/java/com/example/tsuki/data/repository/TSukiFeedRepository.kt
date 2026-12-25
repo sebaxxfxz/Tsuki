@@ -29,15 +29,17 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "TSukiFeedRepository"
 
-class TSukiFeedRepository(private val context: Context) {
+class TSukiFeedRepository(
+    private val context: Context,
+    private val innerTubeClient: TSukiInnerTubeClient,
+    private val authManager: com.example.tsuki.auth.YouTubeAuthManager,
+    private val subRepo: TSukiSubscriptionRepository,
+    private val historyManager: WatchHistoryManager
+) {
 
-    private val innerTubeClient = TSukiInnerTubeClient.getInstance()
-    private val authManager = com.example.tsuki.auth.YouTubeAuthManager.getInstance(context)
     private val channelRssClient = ChannelRssClient()
     private val ytExtractor = YouTubeExtractor()
     private val prefs = HomePreferences(context)
-    private val subRepo = TSukiSubscriptionRepository.getInstance(context)
-    private val historyManager = WatchHistoryManager.getInstance(context)
     private val seedSelector = TSukiSeedSelector()
     private val tokenizer = TSukiTokenizer()
     private val json = Json { ignoreUnknownKeys = true }
@@ -322,7 +324,7 @@ class TSukiFeedRepository(private val context: Context) {
                             add(TSukiFeedSection("Para ti", mainTracks))
                         }
                         if (combinedShorts.isNotEmpty()) {
-                            add(TSukiFeedSection("Shorts y Videos Cortos", combinedShorts))
+                            add(TSukiFeedSection("Shorts y Videos Cortos", combinedShorts, isShorts = true))
                         }
                     }
                     lastForYouContinuation = forYouPage.continuation
@@ -432,7 +434,7 @@ class TSukiFeedRepository(private val context: Context) {
                 it.isShort || (it.durationSeconds in 1..65) || it.title.contains("#shorts", ignoreCase = true)
             }.take(12)
             if (shorts.isNotEmpty()) {
-                sections.add(TSukiFeedSection("Shorts y Videos Cortos", shorts))
+                sections.add(TSukiFeedSection("Shorts y Videos Cortos", shorts, isShorts = true))
             }
             if (combinedSubs.isNotEmpty()) {
                 val rankedSub = try { TSukiNeuroEngine.rank(combinedSubs, userSubs) } catch (_: Exception) { combinedSubs }

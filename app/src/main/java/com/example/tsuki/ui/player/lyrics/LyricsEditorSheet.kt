@@ -542,7 +542,7 @@ private fun PreviewEditorContent(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            itemsIndexed(lines) { index, line ->
+            itemsIndexed(lines, key = { _, line -> line.id }) { index, line ->
                 val isActive = index == activeIndex
                 val textColor = if (isActive) {
                     MaterialTheme.colorScheme.primary

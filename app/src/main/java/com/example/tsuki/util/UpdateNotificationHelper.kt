@@ -16,15 +16,15 @@ import android.os.Environment
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.core.net.toUri
 import com.example.tsuki.R
 
 object UpdateNotificationHelper {
     private const val CID = "tsuki_updates"
     private const val NID = 2101
-    private const val BRAND_COLOR = 0xFF8E6BFF.toInt()
 
-    fun showUpdateNotification(context: Context, info: UpdateInfo) {
+    fun showUpdateNotification(context: Context, info: UpdateInfo): Boolean {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(CID, "Actualizaciones de TSuki", NotificationManager.IMPORTANCE_DEFAULT).apply {
@@ -35,7 +35,7 @@ object UpdateNotificationHelper {
             }
             nm.createNotificationChannel(ch)
         }
-        val releaseUrl = "https://github.com/sebaxxfxz/TSuki/releases/latest"
+        val releaseUrl = info.releaseUrl
         val apkUrl = info.apkUrl ?: releaseUrl
 
         val downloadIntent = Intent(context, UpdateDownloadReceiver::class.java).apply {
@@ -43,33 +43,36 @@ object UpdateNotificationHelper {
             putExtra(UpdateDownloadReceiver.EXTRA_APK_URL, apkUrl)
             putExtra(UpdateDownloadReceiver.EXTRA_VERSION, info.latestVersion)
         }
-        val downloadPend = PendingIntent.getBroadcast(
-            context, NID + 1, downloadIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val downloadPend = if (info.apkUrl != null) {
+            PendingIntent.getBroadcast(
+                context, NID + 1, downloadIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getActivity(
+                context, NID + 1, Intent(Intent.ACTION_VIEW, releaseUrl.toUri()),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
         val changesIntent = Intent(Intent.ACTION_VIEW, releaseUrl.toUri())
         val changesPend = PendingIntent.getActivity(
             context, NID + 2, changesIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val openIntent = Intent(Intent.ACTION_VIEW, apkUrl.toUri())
+        val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: Intent(Intent.ACTION_VIEW, releaseUrl.toUri())
         val openPend = PendingIntent.getActivity(
             context, NID, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val subtext = buildString {
-            append("v${info.latestVersion}")
-            if (info.apkSizeMb.isNotBlank()) append(" • ${info.apkSizeMb}")
-            if (info.releaseDate.isNotBlank()) append(" • ${info.releaseDate}")
-        }
-        val changelog = summarizeChangelog(info.changelog)
+        val summary = listOf("TSuki ${info.latestVersion}", info.apkSizeMb).filter { it.isNotBlank() }.joinToString(" · ")
+        val notes = releaseHighlights(info.changelog).take(5).joinToString("\n") { "• " + it.substringBefore(":").take(80) }
         val builder = NotificationCompat.Builder(context, CID)
             .setSmallIcon(R.drawable.media3_notification_small_icon)
-            .setContentTitle("TSuki v${info.latestVersion} disponible")
-            .setContentText(if (changelog.isBlank()) "Nueva versión lista para descargar" else changelog)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(changelog.ifBlank { "Nueva versión lista para descargar" }))
-            .setSubText(subtext)
-            .setColor(BRAND_COLOR)
+            .setLargeIcon(context.packageManager.getApplicationIcon(context.packageName).toBitmap())
+            .setContentTitle("Actualización disponible")
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(if (notes.isBlank()) summary else "$summary\n\n$notes"))
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -77,24 +80,40 @@ object UpdateNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(openPend)
             .addAction(0, "Descargar", downloadPend)
-            .addAction(0, "Ver cambios", changesPend)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-            try { NotificationManagerCompat.from(context).notify(NID, builder.build()) } catch (_: Exception) {}
+            .addAction(0, "Novedades", changesPend)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setColor(ContextCompat.getColor(context, android.R.color.system_accent1_600))
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return false
+        return try {
+            manager.notify(NID, builder.build())
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
-    internal fun summarizeChangelog(body: String): String {
-        if (body.isBlank()) return ""
-        val cleaned = body
-            .replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), "")
-            .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
-            .replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
-            .replace(Regex("^[\\*\\-+]\\s*", RegexOption.MULTILINE), "• ")
-            .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
-            .replace(Regex("`([^`]*)`"), "$1")
-            .replace(Regex("\n{3,}"), "\n\n")
-            .trim()
-        return if (cleaned.length > 480) cleaned.take(477) + "…" else cleaned
+    internal fun releaseHighlights(body: String): List<String> {
+        val items = mutableListOf<String>()
+        var open = false
+        body.substringBefore("**English").lines().forEach { raw ->
+            val line = raw.trim()
+            if (line.all { it in "_-=*—─ " } || line.startsWith("#") || (line.startsWith("**") && line.endsWith("**"))) {
+                open = false
+                return@forEach
+            }
+            val bullet = line.startsWith("• ") || line.startsWith("- ") || line.startsWith("* ")
+            val text = (if (bullet) line.drop(2) else line)
+                .replace(Regex("!?\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+                .replace("**", "")
+                .replace("`", "")
+                .trim()
+            if (open && !bullet) items[items.lastIndex] = "${items.last()} $text" else items.add(text)
+            open = true
+        }
+        return items
     }
 }
 

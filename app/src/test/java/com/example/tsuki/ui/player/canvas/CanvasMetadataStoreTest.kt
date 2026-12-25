@@ -79,16 +79,16 @@ class CanvasMetadataStoreTest {
 
         val liveApple = object : AppleCanvasGateway {
             override suspend fun fetchByAlbum(album: String, artist: String, storefront: String): CanvasArtwork? = null
-            override suspend fun fetchBySong(song: String, artist: String, album: String?, storefront: String): CanvasArtwork? {
+            override suspend fun fetchBySong(song: String, artist: String, album: String?, storefront: String, durationMs: Long?): CanvasArtwork? {
                 calls++
                 return sampleArtwork("https://cdn.example.com/loop.mp4", song, artist)
             }
         }
         val emptyProxy = object : ProxyCanvasGateway {
-            override suspend fun fetchBySong(song: String, artist: String, storefront: String): CanvasArtwork? = null
+            override suspend fun fetchBySong(song: String, artist: String, storefront: String, durationMs: Long?): CanvasArtwork? = null
         }
         val emptyTidal = object : TidalCanvasGateway {
-            override suspend fun fetchBySong(song: String, artist: String, album: String?): CanvasArtwork? = null
+            override suspend fun fetchBySong(song: String, artist: String, album: String?, durationMs: Long?): CanvasArtwork? = null
             override suspend fun fetchByAlbum(album: String, artist: String): CanvasArtwork? = null
         }
 
@@ -115,5 +115,17 @@ class CanvasMetadataStoreTest {
         val secondResult = coldEngine.resolveForTrack("t1", "Blinding Lights", "The Weeknd")
         assertEquals(firstResult, secondResult)
         assertEquals(1, calls)
+    }
+
+    @Test
+    fun fileCache_discardsEntriesFromOlderSchema() {
+        val file = tempFolder.newFile("canvas_legacy.json")
+        file.writeText(
+            """[{"key":"track:old","name":"Tu Boda","artist":"Oscar Maydon","albumId":"1814736319","animated":"https://cdn.example.com/old.mp4","expiresAtMs":50000}]"""
+        )
+
+        val cache = FileCanvasMetadataCache(fileProvider = { file }, maxEntries = 10)
+
+        assertNull(cache.get("track:old", nowMs = 1_000L))
     }
 }

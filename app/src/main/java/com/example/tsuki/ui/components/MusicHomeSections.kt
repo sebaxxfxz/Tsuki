@@ -79,10 +79,10 @@ const val LIST_ARTWORK_PX = 320
 const val DATA_SAVER_LIST_ARTWORK_PX = 200
 const val AVATAR_ARTWORK_PX = 160
 val LocalDataSaverActive = staticCompositionLocalOf { false }
-private val playlistCoverExistsCache = ConcurrentHashMap<String, Boolean>()
+private val playlistCoverStampCache = ConcurrentHashMap<String, Long>()
 
 fun invalidatePlaylistCoverCache(playlistId: String) {
-    playlistCoverExistsCache.remove(playlistId)
+    playlistCoverStampCache.remove(playlistId)
 }
 private val ytimgLowResPattern = Regex("/(default|mqdefault)\\.jpg")
 private val ytimgAnyThumbPattern = Regex("/(default|mqdefault|hqdefault|sddefault|maxresdefault)\\.(jpg|webp)(\\?.*)?$")
@@ -243,24 +243,34 @@ fun playlistCoverFile(context: android.content.Context, playlistId: String): jav
     return java.io.File(java.io.File(context.filesDir, "playlist_covers"), "$safe.jpg")
 }
 
+fun playlistCoverOriginalFile(context: android.content.Context, playlistId: String): java.io.File {
+    val cover = playlistCoverFile(context, playlistId)
+    return java.io.File(cover.parentFile, "${cover.nameWithoutExtension}.orig.jpg")
+}
+
+fun deletePlaylistCovers(context: android.content.Context, playlistId: String) {
+    playlistCoverFile(context, playlistId).delete()
+    playlistCoverOriginalFile(context, playlistId).delete()
+    invalidatePlaylistCoverCache(playlistId)
+}
+
+fun playlistCoverRequest(context: android.content.Context, file: java.io.File, stamp: Long): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(file)
+        .memoryCacheKey("${file.path}:$stamp")
+        .build()
+
 @Composable
 fun rememberPlaylistCoverModel(playlistId: String, thumbnailUrl: String?): Any? {
     val context = LocalContext.current
     val file = remember(playlistId) { playlistCoverFile(context, playlistId) }
-    val cachedExists = playlistCoverExistsCache[playlistId]
-    val customFile by produceState<java.io.File?>(
-        initialValue = if (cachedExists == true) file else null,
-        key1 = playlistId,
-        key2 = cachedExists
-    ) {
-        if (cachedExists == null) {
-            val exists = withContext(Dispatchers.IO) { file.exists() }
-            playlistCoverExistsCache[playlistId] = exists
-            value = if (exists) file else null
-        }
+    val cachedStamp = playlistCoverStampCache[playlistId]
+    val stamp by produceState(initialValue = cachedStamp ?: 0L, key1 = playlistId, key2 = cachedStamp) {
+        value = cachedStamp ?: withContext(Dispatchers.IO) { file.lastModified() }.also { playlistCoverStampCache[playlistId] = it }
     }
+    val custom = remember(file, stamp) { if (stamp > 0L) playlistCoverRequest(context, file, stamp) else null }
     val remote = rememberHiResImageModel(thumbnailUrl, compact = true)
-    return customFile ?: remote
+    return custom ?: remote
 }
 
 @Composable
@@ -560,7 +570,6 @@ fun MusicHeroCard(
     Surface(
         shape = CardHeroShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 1.dp,
         modifier = modifier
             .size(width = 260.dp, height = 340.dp)
             .m3PressBounce(targetScale = 0.97f, onClick = onClick)
@@ -634,8 +643,7 @@ fun PlaylistCard(
         Surface(
             shape = RoundedCornerShape(thumbCorner.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).tsukiSharedArtwork(playlist.id)
         ) {
             AsyncImage(
                 model = rememberPlaylistCoverModel(playlist.id, playlist.thumbnailUrl),
@@ -690,8 +698,7 @@ fun AlbumSearchCard(
         Surface(
             shape = RoundedCornerShape(thumbCorner.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).tsukiSharedArtwork(item.browseId)
         ) {
             AsyncImage(
                 model = rememberListImageModel(item.thumbnails.lastOrNull()),
@@ -738,8 +745,7 @@ fun ArtistSearchCard(
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 1.dp,
-            modifier = Modifier.size(140.dp)
+            modifier = Modifier.size(140.dp).tsukiSharedArtwork(item.browseId)
         ) {
             AsyncImage(
                 model = rememberListImageModel(item.thumbnails.lastOrNull()),
@@ -784,8 +790,7 @@ fun PlaylistSearchCard(
         Surface(
             shape = RoundedCornerShape(thumbCorner.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).tsukiSharedArtwork(item.playlistId)
         ) {
             AsyncImage(
                 model = rememberListImageModel(item.thumbnails.lastOrNull()),

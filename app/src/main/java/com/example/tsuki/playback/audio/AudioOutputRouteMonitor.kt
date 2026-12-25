@@ -100,7 +100,14 @@ internal fun deduplicateAndSortAudioOutputs(candidates: List<AudioOutputCandidat
             seen[key] = candidate
         }
     }
-    return seen.values.sortedWith(
+    val mediaNames = seen.values
+        .filter { it.kind == AudioOutputKind.BLUETOOTH && it.deviceType != AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        .map { it.rawProductName.trim().lowercase() }
+        .toSet()
+    val unique = seen.values.filterNot {
+        it.deviceType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && it.rawProductName.trim().lowercase() in mediaNames
+    }
+    return unique.sortedWith(
         compareByDescending<AudioOutputCandidate> { it.priority }
             .thenBy { it.name.lowercase() }
     )
