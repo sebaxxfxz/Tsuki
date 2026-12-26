@@ -12,7 +12,7 @@ import kotlin.math.tanh
 
 @UnstableApi
 class NormalizationAudioProcessor(
-    private val gain: () -> Float = { NormalizationAudioGain.gain }
+    private val gain: () -> Float = { if (DspBypass.active) 1f else NormalizationAudioGain.gain }
 ) : BaseAudioProcessor() {
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {

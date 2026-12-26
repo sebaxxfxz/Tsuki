@@ -216,6 +216,12 @@ fun SettingsScreen(
         if (uri != null) viewModel.inspectBackup(uri)
     }
 
+    val backupFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) viewModel.setAutoBackupFolder(uri)
+    }
+
     val importState by viewModel.importState.collectAsStateWithLifecycle()
     when (val current = importState) {
         null -> Unit
@@ -281,6 +287,7 @@ fun SettingsScreen(
             onClearCache = { showClearCacheConfirm = true },
             onClearHistory = { showClearHistoryConfirm = true },
             onExport = { showExportFormatDialog = true },
+            onBackupFolder = { backupFolderLauncher.launch(null) },
             onImport = {
                 importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "application/json", "*/*"))
             }

@@ -17,6 +17,7 @@ import com.example.tsuki.ui.viewmodels.TSukiHomeViewModel
 import com.example.tsuki.ui.viewmodels.VideoPlayerViewModel
 import com.example.tsuki.ui.viewmodels.VideoSearchViewModel
 import org.koin.android.ext.koin.androidApplication
+import com.example.tsuki.ui.viewmodels.RadioBuilderViewModel
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 
@@ -154,7 +155,18 @@ val viewModelModule = module {
             lyricsHelper = get(),
             scanner = get(),
             watchHistoryManager = get(),
-            discordAuthStore = get()
+            discordAuthStore = get(),
+            automationPrefs = get()
+        )
+    }
+    viewModel {
+        RadioBuilderViewModel(
+            engine = get(),
+            innerTubeClient = get(),
+            authManager = get(),
+            historyManager = get(),
+            favoritesManager = get(),
+            localPlaylistManager = get()
         )
     }
 }

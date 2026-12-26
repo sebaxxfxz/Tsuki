@@ -58,6 +58,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.tsuki.R
@@ -81,7 +82,9 @@ internal data class KaraokeRow(
     val words: List<List<KaraokeSpan>>,
     val backing: List<List<KaraokeSpan>> = emptyList(),
     val align: Alignment.Horizontal = Alignment.Start,
-    val sourceIndex: Int = -1
+    val sourceIndex: Int = -1,
+    val romanized: String? = null,
+    val translated: String? = null
 ) {
     val isInterlude: Boolean get() = words.isEmpty()
 }
@@ -131,7 +134,9 @@ internal fun buildKaraokeRows(lyrics: List<LyricsEntry>): List<KaraokeRow> {
                 words = words,
                 backing = backing.toWords(),
                 align = agentAlignment(entry.agent),
-                sourceIndex = timedIndices[index]
+                sourceIndex = timedIndices[index],
+                romanized = entry.romanizedText,
+                translated = entry.translatedText
             )
         )
         previousEnd = maxOf(previousEnd, end)
@@ -352,6 +357,17 @@ private fun KaraokeLine(
                 }
             }
         }
+        LyricSubLines(
+            romanized = row.romanized,
+            translated = row.translated,
+            textSizeSp = textSizeSp,
+            textAlign = when (row.align) {
+                Alignment.End -> TextAlign.End
+                Alignment.CenterHorizontally -> TextAlign.Center
+                else -> TextAlign.Start
+            },
+            color = if (selected) contentColor else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

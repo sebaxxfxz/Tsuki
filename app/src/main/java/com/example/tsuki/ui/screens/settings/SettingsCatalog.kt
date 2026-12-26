@@ -1,12 +1,21 @@
 package com.example.tsuki.ui.screens
 
 import android.app.Activity
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Abc
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DataSaverOn
@@ -15,10 +24,12 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FolderOff
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.Lyrics
@@ -31,18 +42,35 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.BuildConfig
 import com.example.tsuki.R
+import com.example.tsuki.data.local.AiContentFilter
 import com.example.tsuki.data.local.AppThemeMode
 import com.example.tsuki.data.local.AppearancePreferences
 import com.example.tsuki.data.local.DarkModeSetting
 import com.example.tsuki.data.local.PlayerPreferences
+import com.example.tsuki.lyrics.GeminiKeyStore
 import com.example.tsuki.playback.automix.AutoMixModelsState
 import com.example.tsuki.ui.components.settings.ActionPreference
 import com.example.tsuki.ui.components.settings.ListPreference
@@ -51,7 +79,10 @@ import com.example.tsuki.ui.components.settings.TogglePreference
 import com.example.tsuki.ui.viewmodels.SettingsUiState
 import com.example.tsuki.ui.viewmodels.SettingsViewModel
 import com.example.tsuki.util.AppLocale
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 internal class SettingsItem(
     val title: String,
@@ -78,6 +109,7 @@ internal class SettingsActions(
     val onClearCache: () -> Unit,
     val onClearHistory: () -> Unit,
     val onExport: () -> Unit,
+    val onBackupFolder: () -> Unit,
     val onImport: () -> Unit
 )
 
@@ -128,6 +160,119 @@ private fun action(
 }
 
 @Composable
+private fun smartDownloadItems(viewModel: SettingsViewModel): List<SettingsItem> {
+    val automation by viewModel.automation.collectAsStateWithLifecycle()
+    return listOf(
+        toggle(R.string.smart_dl_title, R.string.smart_dl_sub, Icons.Rounded.Download, automation.smartEnabled, { viewModel.setSmartDownloadsEnabled(it) }),
+        choice(
+            R.string.smart_dl_limit_title, stringResource(R.string.smart_dl_limit_sub), Icons.AutoMirrored.Rounded.QueueMusic,
+            automation.smartMaxTracks.toString(), listOf("25", "50", "100").map { it to it }, enabled = automation.smartEnabled
+        ) { viewModel.setSmartDownloadsMaxTracks(it.toInt()) },
+        choice(
+            R.string.smart_dl_space_title, stringResource(R.string.smart_dl_space_sub), Icons.Rounded.Storage,
+            automation.smartMaxMb.toString(),
+            listOf(stringResource(R.string.smart_dl_space_none) to "0", "250 MB" to "250", "500 MB" to "500", "1 GB" to "1024"),
+            enabled = automation.smartEnabled
+        ) { viewModel.setSmartDownloadsMaxMb(it.toInt()) },
+        toggle(R.string.smart_dl_charging_title, R.string.smart_dl_charging_sub, Icons.Rounded.Speed, automation.smartRequiresCharging, { viewModel.setSmartDownloadsCharging(it) }, enabled = automation.smartEnabled)
+    )
+}
+
+@Composable
+private fun autoBackupItems(viewModel: SettingsViewModel, onPickFolder: () -> Unit): List<SettingsItem> {
+    val automation by viewModel.automation.collectAsStateWithLifecycle()
+    val running by viewModel.backupRunning.collectAsStateWithLifecycle()
+    val folder = automation.backupFolderUri
+    val folderName = remember(folder) {
+        folder?.let { Uri.parse(it).lastPathSegment?.substringAfter(':')?.ifBlank { null } ?: it }
+    }
+    val lastDate = remember(automation.lastBackupAt) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(automation.lastBackupAt))
+    }
+    val nowTitle = stringResource(R.string.auto_backup_now_title)
+    val nowSubtitle = when {
+        running -> stringResource(R.string.auto_backup_running)
+        automation.lastBackupAt == 0L -> stringResource(R.string.auto_backup_never)
+        automation.lastBackupInternal && folder != null -> stringResource(R.string.auto_backup_last_fallback, lastDate)
+        automation.lastBackupInternal -> stringResource(R.string.auto_backup_last_internal, lastDate)
+        else -> stringResource(R.string.auto_backup_last, lastDate)
+    }
+    return listOf(
+        toggle(R.string.auto_backup_title, R.string.auto_backup_sub, Icons.Rounded.Storage, automation.backupEnabled, { viewModel.setAutoBackupEnabled(it) }),
+        choice(
+            R.string.auto_backup_frequency_title, null, Icons.Rounded.Speed, automation.backupIntervalDays.toString(),
+            listOf(stringResource(R.string.auto_backup_daily) to "1", stringResource(R.string.auto_backup_weekly) to "7"),
+            enabled = automation.backupEnabled
+        ) { viewModel.setAutoBackupDays(it.toInt()) },
+        action(
+            stringResource(R.string.auto_backup_folder_title),
+            folderName ?: stringResource(R.string.auto_backup_folder_none),
+            Icons.Rounded.FolderOpen,
+            onPickFolder
+        ),
+        SettingsItem(nowTitle, nowSubtitle) {
+            ActionPreference(title = nowTitle, subtitle = nowSubtitle, icon = Icons.Rounded.Upload, enabled = !running, onClick = viewModel::backupNow)
+        }
+    )
+}
+
+@Composable
+private fun aiFilterItems(viewModel: SettingsViewModel): List<SettingsItem> {
+    val config by viewModel.aiFilter.collectAsStateWithLifecycle()
+    val hidden = config.hiddenArtists.sortedBy { AiContentFilter.artistName(it).lowercase() }
+    val title = stringResource(R.string.ai_filter_artists_title)
+    val subtitle = stringResource(R.string.ai_filter_artists_sub, hidden.size)
+    return listOf(
+        toggle(R.string.ai_filter_title, R.string.ai_filter_sub, Icons.Rounded.VisibilityOff, config.detectAi, { viewModel.setFilterAiMusic(it) }),
+        SettingsItem(title, subtitle) {
+            var showDialog by remember { mutableStateOf(false) }
+            ActionPreference(title = title, subtitle = subtitle, icon = Icons.Rounded.VisibilityOff, onClick = { showDialog = true })
+            if (showDialog) {
+                var name by remember { mutableStateOf("") }
+                AlertDialog(
+                    onDismissRequest = { showDialog = false },
+                    title = { Text(title) },
+                    text = {
+                        LazyColumn {
+                            item {
+                                OutlinedTextField(
+                                    value = name,
+                                    onValueChange = { name = it },
+                                    label = { Text(stringResource(R.string.ai_filter_artist_name)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            items(hidden, key = { it }) { entry ->
+                                val artist = AiContentFilter.artistName(entry)
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text(artist, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { viewModel.unhideAiArtist(entry) }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.ai_filter_unhide, artist))
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                viewModel.hideAiArtist(name)
+                                name = ""
+                            },
+                            enabled = name.any { it.isLetterOrDigit() }
+                        ) { Text(stringResource(R.string.ai_filter_add)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDialog = false }) { Text(stringResource(R.string.common_close)) }
+                    }
+                )
+            }
+        }
+    )
+}
+
+@Composable
 private fun autoMixModels(viewModel: SettingsViewModel): SettingsItem {
     val models by viewModel.autoMixModelsState.collectAsStateWithLifecycle()
     val current = models
@@ -149,6 +294,65 @@ private fun autoMixModels(viewModel: SettingsViewModel): SettingsItem {
             enabled = current !is AutoMixModelsState.Downloading,
             onClick = { if (ready) viewModel.deleteAutoMixModels() else viewModel.downloadAutoMixModels() }
         )
+    }
+}
+
+private val lyricsTargetLanguages = listOf("es", "en", "pt", "fr", "de", "it", "ja", "ko", "zh-CN", "ru")
+
+@Composable
+private fun geminiKeyItem(): SettingsItem {
+    val context = LocalContext.current
+    val store = remember(context) { GeminiKeyStore(context) }
+    val scope = rememberCoroutineScope()
+    var configured by remember { mutableStateOf(false) }
+    LaunchedEffect(store) { configured = store.read() != null }
+    val title = stringResource(R.string.lyrics_translate_key_title)
+    val subtitle = stringResource(if (configured) R.string.lyrics_translate_key_set else R.string.lyrics_translate_key_unset)
+    val save: (String) -> Unit = { value ->
+        scope.launch {
+            if (!store.save(value)) {
+                Toast.makeText(context, R.string.lyrics_translate_key_error, Toast.LENGTH_LONG).show()
+            }
+            configured = store.read() != null
+        }
+    }
+    return SettingsItem(title, subtitle) {
+        var showDialog by remember { mutableStateOf(false) }
+        ActionPreference(title = title, subtitle = subtitle, icon = Icons.Rounded.Key, onClick = { showDialog = true })
+        if (showDialog) {
+            var value by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showDialog = false },
+                title = { Text(title) },
+                text = {
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { value = it },
+                        label = { Text(title) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            save(value)
+                            showDialog = false
+                        },
+                        enabled = value.isNotBlank()
+                    ) { Text(stringResource(R.string.common_save)) }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            if (configured) save("")
+                            showDialog = false
+                        }
+                    ) { Text(stringResource(if (configured) R.string.common_delete else R.string.common_cancel)) }
+                }
+            )
+        }
     }
 }
 
@@ -247,7 +451,7 @@ internal fun settingsSections(
             listOf(
                 toggle(R.string.set_autoqueue_title, R.string.set_autoqueue_sub, Icons.AutoMirrored.Rounded.QueueMusic, state.autoQueueEnabled, { viewModel.setAutoQueueEnabled(it) }),
                 toggle(R.string.set_musiconly_title, R.string.set_musiconly_sub, Icons.Rounded.MusicNote, state.musicOnly, { viewModel.setMusicOnly(it) })
-            )
+            ) + aiFilterItems(viewModel)
         ),
         SettingsSection(
             SettingsCategory.PLAYBACK,
@@ -413,6 +617,28 @@ internal fun settingsSections(
                 ),
                 toggle(R.string.set_blur_title, R.string.set_blur_sub, Icons.Rounded.BlurOn, state.lyricsLineBlur, { viewModel.setLyricsLineBlur(it) })
             )
+        ),
+        SettingsSection(
+            SettingsCategory.LYRICS,
+            stringResource(R.string.lyrics_translate_section),
+            listOf(
+                toggle(R.string.lyrics_romanize_title, R.string.lyrics_romanize_sub, Icons.Rounded.Abc, state.lyricsRomanization, { viewModel.setLyricsRomanization(it) }),
+                toggle(R.string.lyrics_translate_title, R.string.lyrics_translate_sub, Icons.Rounded.Translate, state.lyricsTranslation, { viewModel.setLyricsTranslation(it) }),
+                choice(
+                    R.string.lyrics_translate_target_title, null, Icons.Rounded.Language, state.lyricsTargetLanguage,
+                    listOf(stringResource(R.string.lyrics_translate_target_auto) to PlayerPreferences.LYRICS_TARGET_LANG_AUTO) +
+                        lyricsTargetLanguages.map { tag -> Locale.forLanguageTag(tag).let { it.getDisplayName(it) }.replaceFirstChar { it.uppercase() } to tag }
+                ) { viewModel.setLyricsTargetLanguage(it) },
+                choice(
+                    R.string.lyrics_translate_provider_title, stringResource(R.string.lyrics_translate_provider_sub), Icons.Rounded.Public,
+                    state.lyricsTranslationProvider,
+                    listOf(
+                        stringResource(R.string.lyrics_translate_provider_google) to PlayerPreferences.LYRICS_TRANSLATION_GOOGLE,
+                        "Gemini" to PlayerPreferences.LYRICS_TRANSLATION_GEMINI
+                    )
+                ) { viewModel.setLyricsTranslationProvider(it) },
+                geminiKeyItem()
+            )
         )
     )
 
@@ -461,11 +687,16 @@ internal fun settingsSections(
         ),
         SettingsSection(
             SettingsCategory.STORAGE,
+            stringResource(R.string.smart_dl_group),
+            smartDownloadItems(viewModel)
+        ),
+        SettingsSection(
+            SettingsCategory.STORAGE,
             stringResource(R.string.set_group_backup),
             listOf(
                 action(stringResource(R.string.set_export_title), stringResource(R.string.set_export_sub), Icons.Rounded.Upload, actions.onExport),
                 action(stringResource(R.string.set_import_title), stringResource(R.string.set_import_sub), Icons.Rounded.Download, actions.onImport)
-            )
+            ) + autoBackupItems(viewModel, actions.onBackupFolder)
         )
     )
 

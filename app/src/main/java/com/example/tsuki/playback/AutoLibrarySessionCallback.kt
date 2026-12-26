@@ -126,6 +126,12 @@ class AutoLibrarySessionCallback(
     ): MediaSession.ConnectionResult {
         val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
             .add(SessionCommand(TSukiPlaybackService.COMMAND_SET_AUDIO_OUTPUT, Bundle.EMPTY))
+            .apply {
+                if (controller.packageName == context.packageName) {
+                    add(SessionCommand(TSukiPlaybackService.COMMAND_CAST_SELECT, Bundle.EMPTY))
+                    add(SessionCommand(TSukiPlaybackService.COMMAND_CAST_DISCONNECT, Bundle.EMPTY))
+                }
+            }
             .add(SessionCommand(COMMAND_AUTO_TOGGLE_FAVORITE, Bundle.EMPTY))
             .add(SessionCommand(COMMAND_AUTO_TOGGLE_SHUFFLE, Bundle.EMPTY))
             .add(SessionCommand(COMMAND_AUTO_CYCLE_REPEAT, Bundle.EMPTY))
@@ -200,6 +206,30 @@ class AutoLibrarySessionCallback(
             return future
         }
         when (customCommand.customAction) {
+            TSukiPlaybackService.COMMAND_CAST_SELECT -> {
+                val deviceId = args.getString(TSukiPlaybackService.EXTRA_CAST_DEVICE_ID)
+                    ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                val service = TSukiPlaybackService.instance
+                    ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_UNKNOWN))
+                val future = SettableFuture.create<SessionResult>()
+                scope.launch(Dispatchers.Main) {
+                    var connected = false
+                    try {
+                        connected = service.connectCast(deviceId)
+                    } finally {
+                        future.set(
+                            SessionResult(
+                                if (connected) SessionResult.RESULT_SUCCESS else SessionResult.RESULT_ERROR_UNKNOWN
+                            )
+                        )
+                    }
+                }
+                return future
+            }
+            TSukiPlaybackService.COMMAND_CAST_DISCONNECT -> {
+                TSukiPlaybackService.instance?.disconnectCast()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
             COMMAND_AUTO_TOGGLE_FAVORITE -> {
                 val track = com.example.tsuki.di.koinGet<PlayerController>().uiState.value.currentTrack
                     ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))

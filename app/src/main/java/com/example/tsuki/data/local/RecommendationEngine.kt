@@ -23,7 +23,7 @@ class RecommendationEngine(private val context: Context) {
         val blockedVideos  = try { homePrefs.blockedVideos.first()  } catch (_: Exception) { emptySet() }
         val blockedChannels = try { homePrefs.blockedChannels.first() } catch (_: Exception) { emptySet() }
 
-        val filtered = candidateTracks.filter { track ->
+        val filtered = homePrefs.withoutAi(candidateTracks).filter { track ->
             val vid = track.videoId ?: track.id
             vid.isNotBlank() &&
             vid !in blockedVideos &&

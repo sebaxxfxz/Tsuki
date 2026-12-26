@@ -9,6 +9,23 @@ import com.example.tsuki.network.AudioStreamChoice
 import com.example.tsuki.network.AudioTrackOption
 import com.example.tsuki.network.QualityOption
 import com.example.tsuki.network.RydVoteData
+import com.example.tsuki.playback.audio.BitPerfectState
+
+@Immutable
+data class AudioDiagnosticsState(
+    val sampleRateHz: Int = 0,
+    val channelCount: Int = 0,
+    val pcmEncoding: Int = 0,
+    val containerMimeType: String? = null,
+    val decoderName: String? = null,
+    val itag: String? = null,
+    val audioOffloadActive: Boolean = false,
+    val bufferedDurationMs: Long = 0L,
+    val isCached: Boolean = false,
+    val bluetoothCodecLabel: String? = null,
+    val bluetoothSampleRateHz: Int = 0,
+    val bluetoothBitsPerSample: Int = 0
+)
 
 @Immutable
 data class PlayerUiState(
@@ -47,6 +64,8 @@ data class PlayerUiState(
     val skipSilenceEnabled: Boolean = false,
     val loudnessNormalizerLevel: Int = 0,
     val audioQualityLabel: String? = null,
+    val audioDiagnostics: AudioDiagnosticsState = AudioDiagnosticsState(),
+    val bitPerfect: BitPerfectState = BitPerfectState(),
     val crossfadeEnabled: Boolean = false,
     val crossfadeDurationSeconds: Float = 5f,
     val lyricsProvider: String = "Auto"

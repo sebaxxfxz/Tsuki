@@ -228,6 +228,7 @@ class CrossfadeController(private val context: Context) {
 
     fun maybeStart(host: Host, scope: CoroutineScope, position: Long, duration: Long, isVideo: Boolean) {
         if (isActive || !enabled || isVideo || duration <= 0L) return
+        if (TSukiPlaybackService.instance?.isCasting == true) return
         val primary = host.mediaController ?: return
         if (!primary.isPlaying) return
 
@@ -965,11 +966,13 @@ class CrossfadeController(private val context: Context) {
                 return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioOutputProvider(com.example.tsuki.playback.audio.BitPerfectMode.outputProvider(context))
                     .setAudioProcessorChain(
                         com.example.tsuki.playback.audio.SafeAudioProcessorChain(
                             arrayOf(
                                 djFilter,
                                 mixProcessor,
+                                com.example.tsuki.playback.audio.SpatialDspAudioProcessor(),
                                 com.example.tsuki.playback.audio.SleepFadeAudioProcessor(),
                                 com.example.tsuki.playback.audio.NormalizationAudioProcessor()
                             )
@@ -989,6 +992,7 @@ class CrossfadeController(private val context: Context) {
             .setSeekForwardIncrementMs(5000)
             .build()
         player.trackSinkLatency(mixProcessor)
+        player.addAnalyticsListener(AudioDiagnosticsListener(player))
         TSukiPlaybackService.instance?.currentPreferredAudioDevice?.let { device ->
             runCatching { player.setPreferredAudioDevice(device) }
         }

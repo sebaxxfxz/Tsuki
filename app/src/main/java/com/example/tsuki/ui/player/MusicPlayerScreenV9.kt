@@ -212,9 +212,11 @@ fun MusicPlayerScreenV9(
     }
     var showEqualizerDialog by remember { mutableStateOf(false) }
     var showSoundSheet by remember { mutableStateOf(false) }
+    var showStatsSheet by remember { mutableStateOf(false) }
     var showAudioOutputSheet by remember { mutableStateOf(false) }
     val preferredAudioOutput by viewModel.preferredAudioOutput.collectAsStateWithLifecycle()
     val audioOutputDevice = rememberAudioOutputDevice(preferred = preferredAudioOutput)
+    val castState by playerController.castState.collectAsStateWithLifecycle()
     var showAddToPlaylist by remember { mutableStateOf(false) }
     var showTagSheet by remember { mutableStateOf(false) }
     var showShareCard by remember { mutableStateOf(false) }
@@ -595,19 +597,30 @@ fun MusicPlayerScreenV9(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(modifier = Modifier.playerChromeStagger()) {
+                Column(modifier = Modifier.playerChromeStagger()) {
                 TopBarV9(
                     selectedTab = selectedTab,
                     controlsStyle = playerCustom.controlsStyle,
                     accentColor = accentColor,
                     audioOutputDevice = audioOutputDevice,
+                    bluetoothCodecLabel = controllerState.audioDiagnostics.bluetoothCodecLabel,
+                    bitPerfectLabel = bitPerfectBadgeLabel(controllerState.bitPerfect),
                     onOutputDeviceClick = { showAudioOutputSheet = true },
                     onDismiss = onDismiss,
                     onTrackMenu = { showTrackMenu = true },
                     compact = isCompactHeightLandscape,
                     mixing = mixing,
-                    preparingMix = preparingMix
+                    preparingMix = preparingMix,
+                    castDevice = castState.activeDevice,
+                    showCastButton = castState.activeDevice != null || castState.discoveredDevices.isNotEmpty(),
+                    onCastDisconnect = { scope.launch { playerController.disconnectCast() } }
                 )
+                if (castState.activeDevice != null && selectedTab == 0 && !isCompactHeightLandscape) {
+                    CastVolumeSlider(
+                        volume = castState.volume,
+                        onVolumeChange = playerController::setCastVolume
+                    )
+                }
                 }
 
                 val closeStage: () -> Unit = {
@@ -777,7 +790,8 @@ fun MusicPlayerScreenV9(
                                         selectedBitrate = controllerState.selectedAudioBitrate,
                                         controlsStyle = playerCustom.controlsStyle,
                                         accentColor = accentColor,
-                                        onSelectStream = { playerController.selectAudioStream(it) }
+                                        onSelectStream = { playerController.selectAudioStream(it) },
+                                        onShowStats = { showStatsSheet = true }
                                     )
                                 }
                             )
@@ -985,7 +999,8 @@ fun MusicPlayerScreenV9(
                                                 selectedBitrate = controllerState.selectedAudioBitrate,
                                                 controlsStyle = playerCustom.controlsStyle,
                                                 accentColor = accentColor,
-                                                onSelectStream = { playerController.selectAudioStream(it) }
+                                                onSelectStream = { playerController.selectAudioStream(it) },
+                                                onShowStats = { showStatsSheet = true }
                                             )
                                         }
                                     )
@@ -1047,6 +1062,16 @@ fun MusicPlayerScreenV9(
                 isPlaying = isPlaying,
                 playerController = playerController,
                 accentColor = accentColor,
+                nextTrack = resolveAodNextTrack(
+                    queue = controllerState.queue,
+                    queueIndex = controllerState.queueIndex,
+                    shuffleEnabled = controllerState.shuffleEnabled,
+                    repeatMode = controllerState.repeatMode
+                ),
+                audioOutputDevice = audioOutputDevice,
+                isAudioOutputOpen = showAudioOutputSheet,
+                sleepRemainingMs = controllerState.sleepTimerRemainingMs.takeIf { controllerState.sleepTimerActive },
+                onOpenAudioOutput = { showAudioOutputSheet = true },
                 onPlayPause = { playerController.togglePlayPause() },
                 onPrevious = { playerController.playPrevious() },
                 onNext = { playerController.playNext() },
@@ -1092,6 +1117,10 @@ fun MusicPlayerScreenV9(
                     showTrackMenu = false
                     showSoundSheet = true
                 },
+                onShowStats = {
+                    showTrackMenu = false
+                    showStatsSheet = true
+                },
                 onShowAod = {
                     showTrackMenu = false
                     showAodMode = true
@@ -1099,6 +1128,21 @@ fun MusicPlayerScreenV9(
                 onShowTagSheet = {
                     showTrackMenu = false
                     showTagSheet = true
+                },
+                onHideAiArtist = {
+                    showTrackMenu = false
+                    val entry = com.example.tsuki.data.local.AiContentFilter.hiddenEntry(track)
+                    if (entry != null) {
+                        scope.launch {
+                            com.example.tsuki.di.koinGet<com.example.tsuki.data.local.HomePreferences>().hideAiArtist(entry)
+                            val name = com.example.tsuki.data.local.AiContentFilter.artistName(entry)
+                            android.widget.Toast.makeText(
+                                context,
+                                context.getString(R.string.ai_filter_artist_hidden, name),
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 }
             )
         }
@@ -1127,14 +1171,29 @@ fun MusicPlayerScreenV9(
                 onAodClick = { showAodMode = true }
             )
         }
+        if (showStatsSheet) {
+            StatsForNerdsSheet(
+                playerController = playerController,
+                audioOutputDevice = audioOutputDevice,
+                onDismiss = { showStatsSheet = false }
+            )
+        }
         if (showAudioOutputSheet) {
             AudioOutputSheet(
+                playerController = playerController,
                 preferred = preferredAudioOutput,
                 onSelect = { preference -> playerController.selectAudioOutput(preference) },
                 onError = {
                     android.widget.Toast.makeText(
                         context,
                         context.getString(R.string.audio_output_switch_failed),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onCastError = {
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(R.string.cast_connect_failed),
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                 },

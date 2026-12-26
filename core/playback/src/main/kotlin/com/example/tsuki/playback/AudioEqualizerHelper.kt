@@ -20,6 +20,9 @@ data class EqCapabilities(
 fun computeLoudnessEnabled(eqEnabled: Boolean, outputGainMb: Int): Boolean =
     eqEnabled && outputGainMb > 0
 
+fun isEffectAvailable(attached: Boolean, requestedLevel: Int): Boolean =
+    attached || requestedLevel <= 0
+
 fun clampBandLevel(levelMb: Int, minMb: Int, maxMb: Int): Int {
     val low = minOf(minMb, maxMb)
     val high = maxOf(minMb, maxMb)
@@ -62,6 +65,8 @@ object AudioEqualizerHelper {
     @Volatile private var currentSessionId: Int = 0
     @Volatile private var lastOutputGainMb: Int = 0
     @Volatile private var isEnabled: Boolean = false
+    private var requestedEnabled: Boolean = false
+    private var bypassed: Boolean = false
     @Volatile private var bassBoostStrength: Int = 0
     @Volatile private var virtualizerStrength: Int = 0
     private val bandLevelsMap = java.util.concurrent.ConcurrentHashMap<Int, Int>()
@@ -79,34 +84,31 @@ object AudioEqualizerHelper {
     val capabilities: EqCapabilities
         get() = probeCapabilitiesIfNeeded()
 
-    fun probeCapabilitiesIfNeeded(): EqCapabilities {
-        val activeEq = equalizer
-        if (activeEq != null) {
-            return readCapabilitiesFrom(activeEq, bassBoost != null, virtualizer != null, loudness != null).also {
-                if (it.bandCount > 0) cachedCapabilities = it
+    fun probeCapabilitiesIfNeeded(): EqCapabilities = synchronized(this) {
+        equalizer?.let { eq ->
+            val caps = readCapabilitiesFrom(
+                eq,
+                isEffectAvailable(bassBoost != null, bassBoostStrength),
+                isEffectAvailable(virtualizer != null, virtualizerStrength),
+                isEffectAvailable(loudness != null, lastOutputGainMb)
+            )
+            if (caps.bandCount > 0) {
+                cachedCapabilities = caps
+                return@synchronized caps
             }
         }
-        cachedCapabilities?.let { return it }
+        cachedCapabilities?.let { return@synchronized it }
         val sid = currentSessionId
-        if (sid == 0) return EqCapabilities()
-        return synchronized(this) {
-            cachedCapabilities?.let { return@synchronized it }
-            val eq = equalizer
-            if (eq != null) {
-                return@synchronized readCapabilitiesFrom(eq, bassBoost != null, virtualizer != null, loudness != null).also {
-                    if (it.bandCount > 0) cachedCapabilities = it
-                }
-            }
-            val probeEq = try { Equalizer(0, sid) } catch (_: Exception) { null }
-            if (probeEq == null) return@synchronized EqCapabilities()
-            val hasBb = try { BassBoost(0, sid).also { it.release() }; true } catch (_: Exception) { false }
-            val hasVz = try { Virtualizer(0, sid).also { it.release() }; true } catch (_: Exception) { false }
-            val hasLd = try { LoudnessEnhancer(sid).also { it.release() }; true } catch (_: Exception) { false }
-            val caps = readCapabilitiesFrom(probeEq, hasBb, hasVz, hasLd)
-            try { probeEq.release() } catch (_: Exception) {}
-            if (caps.bandCount > 0) cachedCapabilities = caps
-            caps
-        }
+        if (sid == 0) return@synchronized EqCapabilities()
+        val probeEq = try { Equalizer(0, sid) } catch (_: Exception) { null }
+            ?: return@synchronized EqCapabilities()
+        val hasBb = try { BassBoost(0, sid).also { it.release() }; true } catch (_: Exception) { false }
+        val hasVz = try { Virtualizer(0, sid).also { it.release() }; true } catch (_: Exception) { false }
+        val hasLd = try { LoudnessEnhancer(sid).also { it.release() }; true } catch (_: Exception) { false }
+        val caps = readCapabilitiesFrom(probeEq, hasBb, hasVz, hasLd)
+        try { probeEq.release() } catch (_: Exception) {}
+        if (caps.bandCount > 0) cachedCapabilities = caps
+        caps
     }
 
     private fun readCapabilitiesFrom(
@@ -181,7 +183,12 @@ object AudioEqualizerHelper {
                     try { eq.setBandLevel(band.toShort(), clamped.toShort()) } catch (_: Exception) {}
                 }
                 try { eq.enabled = isEnabled } catch (_: Exception) {}
-                cachedCapabilities = readCapabilitiesFrom(eq, bb != null || bassBoostStrength == 0, vz != null || virtualizerStrength == 0, ld != null || lastOutputGainMb == 0)
+                cachedCapabilities = readCapabilitiesFrom(
+                    eq,
+                    isEffectAvailable(bb != null, bassBoostStrength),
+                    isEffectAvailable(vz != null, virtualizerStrength),
+                    isEffectAvailable(ld != null, lastOutputGainMb)
+                )
             }
             if (bb != null && bassBoostStrength > 0) {
                 try { bb.setStrength(bassBoostStrength.toShort()) } catch (_: Exception) {}
@@ -285,6 +292,20 @@ object AudioEqualizerHelper {
     }
 
     fun setEnabled(enabled: Boolean) {
+        synchronized(this) {
+            requestedEnabled = enabled
+            applyEnabled(enabled && !bypassed)
+        }
+    }
+
+    fun setBypassed(value: Boolean) {
+        synchronized(this) {
+            bypassed = value
+            applyEnabled(requestedEnabled && !value)
+        }
+    }
+
+    private fun applyEnabled(enabled: Boolean) {
         synchronized(this) {
             isEnabled = enabled
             try {
@@ -400,14 +421,7 @@ object AudioEqualizerHelper {
     }
 
     fun disableLegacyLoudness() {
-        synchronized(this) {
-            try {
-                loudness?.enabled = false
-                loudness?.setTargetGain(0)
-                secondaryLoudness?.enabled = false
-                secondaryLoudness?.setTargetGain(0)
-            } catch (_: Exception) {}
-        }
+        setOutputGainMb(lastOutputGainMb)
     }
 
     fun useSystemPreset(presetIndex: Int) {

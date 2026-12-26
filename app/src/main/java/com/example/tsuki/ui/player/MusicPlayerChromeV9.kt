@@ -50,6 +50,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -125,7 +127,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -157,12 +159,17 @@ internal fun TopBarV9(
     controlsStyle: PlayerControlsStyle,
     accentColor: Color,
     audioOutputDevice: AudioOutputDevice,
+    bluetoothCodecLabel: String?,
+    bitPerfectLabel: String?,
     onOutputDeviceClick: () -> Unit,
     onDismiss: () -> Unit,
     onTrackMenu: () -> Unit,
     compact: Boolean = false,
     mixing: com.example.tsuki.playback.CrossfadeVisualState.Mixing? = null,
     preparingMix: Boolean = false,
+    castDevice: com.example.tsuki.playback.cast.CastDevice? = null,
+    showCastButton: Boolean = false,
+    onCastDisconnect: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -238,7 +245,7 @@ internal fun TopBarV9(
                 border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(horizontal = 52.dp)
+                    .padding(start = 52.dp, end = if (showCastButton) btnSize + 56.dp else 52.dp)
             ) {
                 AnimatedContent(
                     targetState = mixTitle,
@@ -256,9 +263,13 @@ internal fun TopBarV9(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = pillVertPad)
                     ) {
                         Icon(
-                            imageVector = if (shownMix != null) Icons.Rounded.AutoAwesome else audioOutputDevice.kind.icon(),
+                            imageVector = when {
+                                shownMix != null -> Icons.Rounded.AutoAwesome
+                                castDevice != null -> Icons.Rounded.CastConnected
+                                else -> audioOutputDevice.kind.icon()
+                            },
                             contentDescription = if (mixing != null) null else stringResource(R.string.audio_output_label),
-                            tint = if (shownMix == null && audioOutputDevice.kind != AudioOutputKind.SPEAKER) {
+                            tint = if (shownMix == null && (castDevice != null || audioOutputDevice.kind != AudioOutputKind.SPEAKER)) {
                                 accentColor
                             } else {
                                 chrome.content
@@ -266,13 +277,26 @@ internal fun TopBarV9(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = shownMix ?: audioOutputDevice.name,
+                            text = shownMix ?: castDevice?.let { stringResource(R.string.cast_playing_on, it.name) } ?: bitPerfectLabel ?: listOfNotNull(
+                                audioOutputDevice.name,
+                                bluetoothCodecLabel?.takeIf { audioOutputDevice.kind == AudioOutputKind.BLUETOOTH }
+                            ).joinToString(" · "),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = chrome.content,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.basicMarquee()
+                            modifier = Modifier.weight(1f, fill = false).basicMarquee()
                         )
+                        if (shownMix == null && castDevice != null) {
+                            IconButton(onClick = onCastDisconnect, modifier = Modifier.size(28.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.cast_disconnect),
+                                    tint = chrome.content,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -289,6 +313,24 @@ internal fun TopBarV9(
                     .padding(horizontal = 64.dp)
                     .basicMarquee()
             )
+        }
+
+        if (showCastButton) {
+            V9TonalIconButton(
+                onClick = onOutputDeviceClick,
+                chrome = chrome,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = btnSize + 4.dp)
+                    .size(btnSize)
+            ) {
+                Icon(
+                    imageVector = if (castDevice != null) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                    contentDescription = stringResource(R.string.cast_section_title),
+                    tint = if (castDevice != null) accentColor else chrome.content,
+                    modifier = Modifier.size(menuIconSize)
+                )
+            }
         }
 
         V9TonalIconButton(
@@ -504,7 +546,8 @@ internal fun AudioQualityCenterBadge(
     selectedBitrate: Int,
     controlsStyle: PlayerControlsStyle,
     accentColor: Color,
-    onSelectStream: (AudioStreamChoice) -> Unit
+    onSelectStream: (AudioStreamChoice) -> Unit,
+    onShowStats: () -> Unit
 ) {
     val codecs = audioStreams.map { it.codec }.distinct()
     val shortBitrate = if (selectedBitrate >= 1000) selectedBitrate / 1000 else selectedBitrate
@@ -526,9 +569,11 @@ internal fun AudioQualityCenterBadge(
         modifier = Modifier
             .height(26.dp)
             .clip(badgeShape)
-            .then(
-                if (canCycle) {
-                    Modifier.clickable {
+            .combinedClickable(
+                onLongClickLabel = stringResource(R.string.nerd_stats_title),
+                onLongClick = onShowStats,
+                onClick = {
+                    if (canCycle) {
                         val nextCodec = if (codecs.size > 1 && selectedCodec != null) {
                             codecs[(codecs.indexOf(selectedCodec) + 1).mod(codecs.size)]
                         } else selectedCodec
@@ -536,7 +581,7 @@ internal fun AudioQualityCenterBadge(
                             .maxByOrNull { it.bitrate } ?: audioStreams.first()
                         onSelectStream(target)
                     }
-                } else Modifier
+                }
             )
     ) {
         Row(

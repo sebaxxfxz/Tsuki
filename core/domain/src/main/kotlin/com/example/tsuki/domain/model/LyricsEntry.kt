@@ -13,7 +13,9 @@ data class LyricsEntry(
     val words: List<WordTimestamp>? = null,
     val agent: String? = null,
     val durationMs: Long = 0L,
-    val isInstrumental: Boolean = false
+    val isInstrumental: Boolean = false,
+    val romanizedText: String? = null,
+    val translatedText: String? = null
 ) : Comparable<LyricsEntry> {
     override fun compareTo(other: LyricsEntry): Int = time.compareTo(other.time)
     val hasWordSync: Boolean get() = !words.isNullOrEmpty()

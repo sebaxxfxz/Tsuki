@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,8 +82,10 @@ fun PlayerTrackMenuV9(
     onCopyLink: () -> Unit,
     onDownload: () -> Unit,
     onOpenSound: () -> Unit,
+    onShowStats: () -> Unit,
     onShowAod: () -> Unit,
     onShowTagSheet: () -> Unit,
+    onHideAiArtist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -191,7 +195,7 @@ fun PlayerTrackMenuV9(
             }
 
             Spacer(Modifier.height(16.dp))
-            val rowCount = if (dnaExpanded) 7 else 6
+            val rowCount = if (dnaExpanded) 9 else 8
             Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                 TrackMenuRow(
                     index = 0,
@@ -224,12 +228,26 @@ fun PlayerTrackMenuV9(
                 TrackMenuRow(
                     index = 4,
                     count = rowCount,
+                    icon = Icons.Rounded.Analytics,
+                    title = stringResource(R.string.nerd_stats_title),
+                    onClick = onShowStats
+                )
+                TrackMenuRow(
+                    index = 5,
+                    count = rowCount,
                     icon = Icons.Rounded.DarkMode,
                     title = stringResource(R.string.player_aod),
                     onClick = onShowAod
                 )
                 TrackMenuRow(
-                    index = 5,
+                    index = 6,
+                    count = rowCount,
+                    icon = Icons.Rounded.VisibilityOff,
+                    title = stringResource(R.string.ai_filter_hide_artist),
+                    onClick = onHideAiArtist
+                )
+                TrackMenuRow(
+                    index = 7,
                     count = rowCount,
                     icon = Icons.Rounded.AutoAwesome,
                     title = stringResource(R.string.tsuki_song_dna_title),
@@ -239,7 +257,7 @@ fun PlayerTrackMenuV9(
                 )
                 M3SheetExpandable(visible = dnaExpanded) {
                     Surface(
-                        shape = ListItemDefaults.segmentedShapes(index = 6, count = 7).shape,
+                        shape = ListItemDefaults.segmentedShapes(index = 8, count = 9).shape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth()
                     ) {

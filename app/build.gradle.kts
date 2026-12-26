@@ -21,8 +21,8 @@ android {
         applicationId = "com.example.tsuki"
         minSdk = 24
         targetSdk = 35
-        versionCode = 10
-        versionName = "4.3.0"
+        versionCode = 11
+        versionName = "4.9.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -185,6 +185,8 @@ dependencies {
     implementation(libs.androidx.paging.runtime)
     implementation(libs.androidx.paging.compose)
     implementation(libs.onnxruntime.android)
+    "fullImplementation"(libs.androidx.media3.cast)
+    "fullImplementation"(libs.play.services.cast.framework)
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)

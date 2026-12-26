@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Equalizer
@@ -38,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -66,10 +68,16 @@ import android.os.Build
 import android.provider.Settings
 import com.example.tsuki.playback.PlayerController
 import com.example.tsuki.playback.audio.AudioOutputKind
+import com.example.tsuki.playback.audio.BluetoothCodecMonitor
+import com.example.tsuki.playback.audio.SpatialDspConfig
 import com.example.tsuki.playback.audio.icon
 import com.example.tsuki.playback.audio.rememberAudioOutputDevice
 import com.example.tsuki.ui.theme.tabularNums
+import com.example.tsuki.playback.audio.activeAudioOutputFlow
+import com.example.tsuki.playback.audio.buildDeviceEqKey
+import com.example.tsuki.playback.audio.resolveDeviceEqProfile
 import com.example.tsuki.util.ConnectivityObserver
+import kotlinx.coroutines.flow.combine
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -97,8 +105,19 @@ internal fun V9SoundSheetV9(
         initialValue = PlayerPreferences.AUDIO_QUALITY_AUTO
     )
     val saverActive by playerController.dataSaverActiveFlow.collectAsStateWithLifecycle()
-    val eqPresetKey by prefs.eqPreset.collectAsStateWithLifecycle(initialValue = "custom")
-    val eqEnabled by prefs.eqEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val activeEqFlow = remember {
+        combine(
+            activeAudioOutputFlow(context, prefs.preferredAudioOutput),
+            prefs.autoEqPerDeviceEnabled,
+            prefs.deviceEqProfiles,
+            prefs.globalEqProfile
+        ) { device, autoEnabled, profiles, global ->
+            resolveDeviceEqProfile(buildDeviceEqKey(device), autoEnabled, profiles, global)
+        }
+    }
+    val activeEq by activeEqFlow.collectAsStateWithLifecycle(initialValue = null)
+    val eqPresetKey = activeEq?.preset ?: "custom"
+    val eqEnabled = activeEq?.eqEnabled == true
     val connectivity = remember { com.example.tsuki.di.koinGet<ConnectivityObserver>() }
     val isOnline by connectivity.networkStatus.collectAsStateWithLifecycle(
         initialValue = connectivity.isCurrentlyOnline()
@@ -122,12 +141,14 @@ internal fun V9SoundSheetV9(
     } else {
         stringResource(R.string.player_pitch_semitones, pitch)
     }
+    val dspConfig by prefs.spatialDsp.collectAsStateWithLifecycle(initialValue = SpatialDspConfig())
     val activeParts = mutableListOf<String>()
     if (abs(playbackSpeed - 1f) >= 0.01f) activeParts.add("${formatSpeed(playbackSpeed)}x")
     if (pitch != 0) activeParts.add(stringResource(R.string.player_pitch_semitones, pitch))
     if (normLevel > 0) activeParts.add(normLabels.getOrElse(normLevel) { normLabels.first() })
     if (crossfadeEnabled) activeParts.add(stringResource(R.string.player_crossfade))
     if (skipSilence) activeParts.add(stringResource(R.string.player_skip_silence))
+    activeParts.addAll(activeDspLabels(dspConfig))
     val summary = if (activeParts.isEmpty()) {
         stringResource(R.string.sound_summary_none)
     } else {
@@ -139,6 +160,7 @@ internal fun V9SoundSheetV9(
         playerController.setLoudnessNormalizerLevel(0)
         playerController.setCrossfadeEnabled(false)
         playerController.setSkipSilenceEnabled(false)
+        playerController.setSpatialDsp(SpatialDspConfig())
     }
 
     val effectiveLabel = when (playerController.currentEffectiveQuality()) {
@@ -225,17 +247,37 @@ internal fun V9SoundSheetV9(
 
             val preferredAudioOutput by prefs.preferredAudioOutput.collectAsStateWithLifecycle(initialValue = null)
             val audioOutputDevice = rememberAudioOutputDevice(preferred = preferredAudioOutput)
+            val castState by playerController.castState.collectAsStateWithLifecycle()
+            val castDevice = castState.activeDevice
+            val isBluetooth = castDevice == null && audioOutputDevice.kind == AudioOutputKind.BLUETOOTH
+            val diagnostics = ui.audioDiagnostics
+            val btCodec = diagnostics.bluetoothCodecLabel.takeIf { isBluetooth }
+            val requestBtCodec = rememberBluetoothCodecRequest(preferredAudioOutput)
             M3SegmentedCardItem(
                 index = 0,
                 count = 1,
-                icon = audioOutputDevice.kind.icon(),
-                title = audioOutputDevice.name,
-                subtitle = if (audioOutputDevice.name == audioOutputDevice.typeLabel) {
-                    stringResource(R.string.audio_output_label)
-                } else {
-                    "${stringResource(R.string.audio_output_label)} • ${audioOutputDevice.typeLabel}"
-                },
-                active = audioOutputDevice.kind != AudioOutputKind.SPEAKER,
+                icon = if (castDevice != null) Icons.Rounded.CastConnected else audioOutputDevice.kind.icon(),
+                title = castDevice?.name ?: listOfNotNull(audioOutputDevice.name, btCodec).joinToString(" · "),
+                subtitle = listOfNotNull(
+                    stringResource(R.string.audio_output_label),
+                    castDevice?.protocol?.label ?: bitPerfectBadgeLabel(ui.bitPerfect)
+                        ?: audioOutputDevice.typeLabel.takeIf { it != audioOutputDevice.name },
+                    if (btCodec != null) formatSampleRate(diagnostics.bluetoothSampleRateHz) else null,
+                    if (btCodec != null && diagnostics.bluetoothBitsPerSample > 0) {
+                        "${diagnostics.bluetoothBitsPerSample}-bit"
+                    } else null
+                ).joinToString(" • "),
+                contentBelow = if (isBluetooth && btCodec == null && BluetoothCodecMonitor.isReadSupported()) {
+                    {
+                        TextButton(
+                            onClick = requestBtCodec,
+                            modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
+                        ) {
+                            Text(stringResource(R.string.bt_codec_show))
+                        }
+                    }
+                } else null,
+                active = castDevice != null || audioOutputDevice.kind != AudioOutputKind.SPEAKER,
                 onClick = {
                     if (onOpenAudioOutput != null) {
                         onOpenAudioOutput()
@@ -252,6 +294,27 @@ internal fun V9SoundSheetV9(
                 },
                 trailing = { M3SheetChevron() }
             )
+
+            if (castDevice == null && ui.bitPerfect.isBypassingDsp) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (ui.bitPerfect.engagedFormat != null) {
+                                R.string.bit_perfect_dsp_bypass
+                            } else {
+                                R.string.bit_perfect_dsp_waiting
+                            }
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
 
             M3SheetSectionHeader(stringResource(R.string.sound_speed_pitch))
             Column(

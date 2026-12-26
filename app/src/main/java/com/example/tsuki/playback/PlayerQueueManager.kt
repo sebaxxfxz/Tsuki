@@ -424,6 +424,7 @@ internal fun PlayerController.maybePreAppendNext(posMs: Long, durMs: Long) {
     if (!next.isLocal && !isOfflineDownloaded && nextVid.length != 11) return
     val key = "${state.queueIndex}_$nextVid"
     if (preAppendedKey == key) return
+    if (TSukiPlaybackService.instance?.isCasting == true) return
     val mc = mediaController ?: return
     if (mc.mediaItemCount != 1) return
     preAppendJob?.cancel()

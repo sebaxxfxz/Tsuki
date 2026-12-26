@@ -12,7 +12,8 @@ object AudioOffloadPolicy {
         sleepFadeActive: Boolean,
         playbackSpeed: Float,
         playbackPitchSemitones: Int,
-        isVideoMode: Boolean
+        isVideoMode: Boolean,
+        customDspActive: Boolean = false
     ): Boolean {
         return !eqEnabled &&
             normalizerLevel <= 0 &&
@@ -21,7 +22,8 @@ object AudioOffloadPolicy {
             !sleepFadeActive &&
             abs(playbackSpeed - 1f) < 0.01f &&
             playbackPitchSemitones == 0 &&
-            !isVideoMode
+            !isVideoMode &&
+            !customDspActive
     }
 
     fun computeProgressPollDelayMs(

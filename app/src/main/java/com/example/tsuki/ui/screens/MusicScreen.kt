@@ -90,6 +90,7 @@ fun MusicScreen(
 
     var showAccountDialog by remember { mutableStateOf(false) }
     val playlistsRowState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    var showRadioBuilder by rememberSaveable { mutableStateOf(false) }
     var selectedArtistId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedArtistChannelId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedArtistChannelName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -446,6 +447,7 @@ fun MusicScreen(
                         isLoggedIn = isLoggedIn,
                         accountInfo = accountInfo,
                         onOpenSearch = { musicSearchViewModel.onOpen() },
+                        onOpenRadioBuilder = { showRadioBuilder = true },
                         onOpenAccount = { showAccountDialog = true },
                         onLoginClick = onLoginClick
                     )
@@ -497,14 +499,18 @@ fun MusicScreen(
         ?: selectedAlbum?.let { MusicRoute.Album(it) }
         ?: selectedArtistChannelId?.let { MusicRoute.Channel(it) }
         ?: selectedArtistId?.let { MusicRoute.Artist(it) }
-        ?: if (searchState.isActive) MusicRoute.Search else MusicRoute.Feed
+        ?: when {
+            showRadioBuilder -> MusicRoute.RadioBuilder
+            searchState.isActive -> MusicRoute.Search
+            else -> MusicRoute.Feed
+        }
     TsukiSharedHost(
         target = route,
         contentKey = { it.key },
         depthOf = {
             when (it) {
                 MusicRoute.Feed -> 0
-                MusicRoute.Search -> 1
+                MusicRoute.Search, MusicRoute.RadioBuilder -> 1
                 is MusicRoute.Artist, is MusicRoute.Channel -> 2
                 is MusicRoute.Album, is MusicRoute.Playlist -> 3
             }
@@ -515,6 +521,14 @@ fun MusicScreen(
             is MusicRoute.Album -> AlbumPane(current.album)
             is MusicRoute.Channel -> ChannelPane(current.id)
             is MusicRoute.Artist -> ArtistPane(current.id)
+            MusicRoute.RadioBuilder -> RadioBuilderScreen(
+                onBack = { showRadioBuilder = false },
+                onPlay = { tracks, title ->
+                    playerController?.playQueue(tracks, 0, playAsVideo = false, isRadio = true, queueTitle = title)
+                    onExpandPlayer()
+                },
+                modifier = modifier
+            )
             MusicRoute.Search -> SearchPane()
             MusicRoute.Feed -> FeedPane()
         }
@@ -528,5 +542,6 @@ private sealed class MusicRoute(val key: String) {
     class Channel(val id: String) : MusicRoute("ch_$id")
     class Artist(val id: String) : MusicRoute("ar_$id")
     data object Search : MusicRoute("search")
+    data object RadioBuilder : MusicRoute("radio_builder")
     data object Feed : MusicRoute("feed")
 }

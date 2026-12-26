@@ -269,6 +269,22 @@ open class DelegatingForwardingPlayer(
         }
     }
 
+    fun notifyDeviceChanged() {
+        val info = currentDelegate.deviceInfo
+        val volume = currentDelegate.deviceVolume
+        val muted = currentDelegate.isDeviceMuted
+        val events = Player.Events(
+            androidx.media3.common.FlagSet.Builder()
+                .addAll(Player.EVENT_DEVICE_INFO_CHANGED, Player.EVENT_DEVICE_VOLUME_CHANGED)
+                .build()
+        )
+        trackedListeners.forEach { listener ->
+            listener.onDeviceInfoChanged(info)
+            listener.onDeviceVolumeChanged(volume, muted)
+            listener.onEvents(this@DelegatingForwardingPlayer, events)
+        }
+    }
+
     override fun isCommandAvailable(command: Int): Boolean {
         if (command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
             command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||

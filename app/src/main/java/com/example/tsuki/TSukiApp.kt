@@ -35,6 +35,7 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
 
     private val playerPrefs: com.example.tsuki.data.local.PlayerPreferences by inject()
     private val homePrefs: com.example.tsuki.data.local.HomePreferences by inject()
+    private val automationPrefs: com.example.tsuki.data.local.AutomationPreferences by inject()
     private val authManager: com.example.tsuki.auth.YouTubeAuthManager by inject()
     private val newPipeDownloader: NewPipeDownloader by inject()
     private val subRepo: com.example.tsuki.data.local.TSukiSubscriptionRepository by inject()
@@ -54,6 +55,13 @@ class TSukiApp : Application(), SingletonImageLoader.Factory {
         com.example.tsuki.crash.CrashRecorder.install(this)
         createNotificationChannels()
         com.example.tsuki.util.UpdateCheckWorker.schedule(this)
+        MainScope().launch(Dispatchers.IO) {
+            runCatching {
+                val automation = automationPrefs.settings.first()
+                com.example.tsuki.playback.SmartDownloadsScheduler.apply(this@TSukiApp, automation)
+                com.example.tsuki.data.backup.ScheduledBackupScheduler.apply(this@TSukiApp, automation)
+            }
+        }
         com.example.tsuki.ui.player.canvas.CanvasDiskCache.init(this)
         MainScope().launch(Dispatchers.IO) {
             runCatching {

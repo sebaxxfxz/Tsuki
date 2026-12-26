@@ -14,7 +14,10 @@ data class AutoQueueBatch(
     val continuation: String? = null
 )
 
-class AutoQueueHelper(private val client: TSukiInnerTubeClient) {
+class AutoQueueHelper(
+    private val client: TSukiInnerTubeClient,
+    private val filterNewTracks: suspend (List<MediaTrack>) -> List<MediaTrack> = { it }
+) {
 
     companion object {
         private const val TAG = "AutoQueueHelper"
@@ -73,7 +76,7 @@ class AutoQueueHelper(private val client: TSukiInnerTubeClient) {
                 return@withContext AutoQueueBatch()
             }
 
-            val selected = (batch.tracks + userLibraryPool)
+            val selected = (filterNewTracks(batch.tracks) + userLibraryPool)
                 .distinctBy { it.videoId ?: it.id }
                 .filter { (it.videoId ?: it.id) !in existingIds }
                 .take(MAX_RADIO_BATCH_ITEMS)

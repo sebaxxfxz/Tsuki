@@ -61,6 +61,7 @@ val dataModule = module {
 
     single { PlayerPreferences(androidContext()) }
     single { HomePreferences(androidContext()) }
+    single { com.example.tsuki.data.local.AutomationPreferences(androidContext()) }
     single { AppearancePreferences(androidContext()) }
     single { SearchHistoryStore(androidContext()) }
     single { LocalAudioScanner(androidContext()) }

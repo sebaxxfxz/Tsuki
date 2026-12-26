@@ -84,11 +84,11 @@ fun List<LyricsEntry>.toSyncedLyrics(): SyncedLyrics {
             lines.add(
                 KaraokeLine.MainKaraokeLine(
                     syllables = mainSyllables,
-                    translation = null,
+                    translation = entry.translatedText,
                     alignment = alignment,
                     start = lineStart,
                     end = lineEnd,
-                    phonetic = null,
+                    phonetic = entry.romanizedText,
                     accompanimentLines = backgroundWords.toAccompanimentLines(alignment),
                 ),
             )
@@ -119,11 +119,11 @@ fun List<LyricsEntry>.toSyncedLyrics(): SyncedLyrics {
             lines.add(
                 KaraokeLine.MainKaraokeLine(
                     syllables = singleSyllable,
-                    translation = null,
+                    translation = entry.translatedText,
                     alignment = alignment,
                     start = startMs.toInt(),
                     end = lineEnd.toInt(),
-                    phonetic = null,
+                    phonetic = entry.romanizedText,
                     accompanimentLines = emptyList(),
                 ),
             )

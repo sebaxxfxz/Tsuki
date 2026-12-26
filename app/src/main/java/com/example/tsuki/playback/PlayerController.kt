@@ -18,8 +18,11 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.example.tsuki.playback.audio.AudioOutputPreference
+import com.example.tsuki.playback.audio.BluetoothCodecMonitor
 import com.example.tsuki.playback.audio.NormalizationAudioGain
 import com.example.tsuki.playback.audio.SleepTimerAudioGain
+import com.example.tsuki.playback.audio.SpatialDspConfig
+import com.example.tsuki.playback.audio.SpatialDspSettings
 import com.example.tsuki.R
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.data.recommendation.MusicTasteEngine
@@ -65,7 +68,8 @@ class PlayerController(
     internal val innerTubeClient: com.example.tsuki.network.TSukiInnerTubeClient,
     internal val musicTasteRepository: MusicTasteRepository,
     internal val authManager: com.example.tsuki.auth.YouTubeAuthManager,
-    internal val lyricsDatabase: com.example.tsuki.data.local.LyricsDatabase
+    internal val lyricsDatabase: com.example.tsuki.data.local.LyricsDatabase,
+    private val castCoordinator: com.example.tsuki.playback.cast.CastCoordinator
 ) {
 
     init {
@@ -304,6 +308,10 @@ class PlayerController(
 
     fun setPreferredLyricsProvider(name: String) = setPreferredLyricsProviderImpl(name)
 
+    private val bitPerfectBypassFlow = com.example.tsuki.playback.audio.BitPerfectMode.state
+        .map { it.isBypassingDsp }
+        .distinctUntilChanged()
+
     init {
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ startSession() }, 1200L)
         scope.launch {
@@ -364,14 +372,17 @@ class PlayerController(
                 playerPreferences.crossfadeEnabled,
                 playerPreferences.crossfadeDurationSeconds,
                 playerPreferences.crossfadeGapless,
-                com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow
-            ) { enabled, duration, gapless, saver ->
-                val effectiveEnabled = enabled && !saver
+                com.example.tsuki.network.AudioQualityPolicy.dataSaverActiveFlow,
+                bitPerfectBypassFlow
+            ) { enabled, duration, gapless, saver, bypass ->
+                val effectiveEnabled = enabled && !saver && !bypass
                 crossfadeController.enabled = effectiveEnabled
                 crossfadeController.durationMs = (duration * 1000).toLong()
                 crossfadeController.gapless = gapless
                 if (saver) {
                     crossfadeController.abortHard("data saver enabled")
+                } else if (bypass) {
+                    crossfadeController.abortHard("bit-perfect enabled")
                 } else if (effectiveEnabled && !gapless) {
                     dropPreAppended()
                 }
@@ -414,11 +425,30 @@ class PlayerController(
         scope.launch {
             kotlinx.coroutines.flow.combine(
                 playerPreferences.playbackSpeed,
-                playerPreferences.playbackPitchSemitones
-            ) { speed, semitones -> Pair(speed, semitones) }.collect { (speed, semitones) ->
+                playerPreferences.playbackPitchSemitones,
+                bitPerfectBypassFlow
+            ) { speed, semitones, bypass -> if (bypass) Pair(1f, 0) else Pair(speed, semitones) }.collect { (speed, semitones) ->
                 _uiState.update { it.copy(playbackSpeed = speed, playbackPitchSemitones = semitones) }
                 val pitchFactor = Math.pow(2.0, semitones / 12.0).toFloat()
                 mediaController?.playbackParameters = androidx.media3.common.PlaybackParameters(speed, pitchFactor)
+            }
+        }
+        scope.launch {
+            com.example.tsuki.playback.audio.BitPerfectMode.state.collect { state ->
+                _uiState.update { it.copy(bitPerfect = state) }
+            }
+        }
+        scope.launch {
+            BluetoothCodecMonitor.info.collect { codec ->
+                _uiState.update {
+                    it.copy(
+                        audioDiagnostics = it.audioDiagnostics.copy(
+                            bluetoothCodecLabel = codec?.codecName,
+                            bluetoothSampleRateHz = codec?.sampleRateHz ?: 0,
+                            bluetoothBitsPerSample = codec?.bitsPerSample ?: 0
+                        )
+                    )
+                }
             }
         }
         scope.launch {
@@ -1191,6 +1221,15 @@ class PlayerController(
         scope.launch { playerPreferences.setSkipSilenceEnabled(enabled) }
     }
 
+    fun setBitPerfectEnabled(enabled: Boolean) {
+        scope.launch { playerPreferences.setBitPerfectEnabled(enabled) }
+    }
+
+    fun setSpatialDsp(config: SpatialDspConfig) {
+        SpatialDspSettings.config = config
+        scope.launch { playerPreferences.setSpatialDsp(config) }
+    }
+
     fun setLoudnessNormalizerLevel(level: Int) {
         val clamped = level.coerceIn(0, 3)
         _uiState.update { it.copy(loudnessNormalizerLevel = clamped) }
@@ -1311,7 +1350,40 @@ class PlayerController(
         crossfadeController.applyPreferredAudioDevice(device)
     }
 
+    private suspend fun ListenableFuture<SessionResult>.awaitSuccess(): Boolean = suspendCancellableCoroutine { cont ->
+        addListener(
+            {
+                val ok = runCatching { get().resultCode == SessionResult.RESULT_SUCCESS }.getOrDefault(false)
+                if (cont.isActive) cont.resumeWith(Result.success(ok))
+            },
+            MoreExecutors.directExecutor()
+        )
+    }
+
+    val castState: StateFlow<com.example.tsuki.playback.cast.CastSessionState>
+        get() = castCoordinator.state
+
+    fun startCastDiscovery() = castCoordinator.startDiscovery()
+
+    fun stopCastDiscovery() = castCoordinator.stopDiscovery()
+
+    fun setCastVolume(fraction: Float) = castCoordinator.setVolume(fraction)
+
+    suspend fun selectCastDevice(device: com.example.tsuki.playback.cast.CastDevice): Boolean {
+        val controller = mediaController?.takeIf { it.isConnected } ?: return false
+        val args = Bundle().apply { putString(TSukiPlaybackService.EXTRA_CAST_DEVICE_ID, device.id) }
+        val command = SessionCommand(TSukiPlaybackService.COMMAND_CAST_SELECT, Bundle.EMPTY)
+        return controller.sendCustomCommand(command, args).awaitSuccess()
+    }
+
+    suspend fun disconnectCast(): Boolean {
+        val controller = mediaController?.takeIf { it.isConnected } ?: return false
+        val command = SessionCommand(TSukiPlaybackService.COMMAND_CAST_DISCONNECT, Bundle.EMPTY)
+        return controller.sendCustomCommand(command, Bundle.EMPTY).awaitSuccess()
+    }
+
     suspend fun selectAudioOutput(preference: AudioOutputPreference?): Boolean {
+        if (castState.value.activeDevice != null) disconnectCast()
         val controller = mediaController
         if (controller != null) {
             val args = Bundle().apply {
@@ -1323,18 +1395,7 @@ class PlayerController(
                 }
             }
             val command = SessionCommand(TSukiPlaybackService.COMMAND_SET_AUDIO_OUTPUT, Bundle.EMPTY)
-            val future = controller.sendCustomCommand(command, args)
-            return suspendCancellableCoroutine { cont ->
-                future.addListener(
-                    {
-                        val ok = runCatching {
-                            future.get().resultCode == SessionResult.RESULT_SUCCESS
-                        }.getOrDefault(false)
-                        if (cont.isActive) cont.resumeWith(Result.success(ok))
-                    },
-                    MoreExecutors.directExecutor()
-                )
-            }
+            return controller.sendCustomCommand(command, args).awaitSuccess()
         }
         val service = TSukiPlaybackService.instance
         if (service != null) {

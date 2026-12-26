@@ -46,6 +46,8 @@ class HomePreferences(private val context: Context) {
         private val KEY_WRAPPED_ENABLED = booleanPreferencesKey("wrapped_enabled")
         private val KEY_CONTENT_MODE = stringPreferencesKey("content_mode")
         private val KEY_SHORTS_ENABLED = booleanPreferencesKey("shorts_recommendations_enabled")
+        private val KEY_FILTER_AI_MUSIC = booleanPreferencesKey("filter_ai_music")
+        private val KEY_AI_BLOCKED_ARTISTS = stringSetPreferencesKey("ai_blocked_artists")
         const val CONTENT_MODE_ALL = "all"
         const val CONTENT_MODE_MUSIC_ONLY = "music_only"
         private const val DEFAULT_CONTENT_LANGUAGE = "es"
@@ -123,6 +125,25 @@ class HomePreferences(private val context: Context) {
 
     suspend fun removeFavoriteChannel(entry: String) {
         context.homeDataStore.edit { it[KEY_FAVORITE_CHANNELS] = (it[KEY_FAVORITE_CHANNELS] ?: emptySet()) - entry }
+    }
+
+    val aiFilterConfig: Flow<AiFilterConfig> = context.homeDataStore.data.map {
+        AiFilterConfig(
+            detectAi = it[KEY_FILTER_AI_MUSIC] ?: true,
+            hiddenArtists = it[KEY_AI_BLOCKED_ARTISTS] ?: emptySet()
+        )
+    }
+
+    suspend fun setFilterAiMusic(enabled: Boolean) {
+        context.homeDataStore.edit { it[KEY_FILTER_AI_MUSIC] = enabled }
+    }
+
+    suspend fun hideAiArtist(entry: String) {
+        context.homeDataStore.edit { it[KEY_AI_BLOCKED_ARTISTS] = (it[KEY_AI_BLOCKED_ARTISTS] ?: emptySet()) + entry }
+    }
+
+    suspend fun unhideAiArtist(entry: String) {
+        context.homeDataStore.edit { it[KEY_AI_BLOCKED_ARTISTS] = (it[KEY_AI_BLOCKED_ARTISTS] ?: emptySet()) - entry }
     }
 
     val watchLaterPlaylistId: Flow<Long> = context.homeDataStore.data.map { it[KEY_WATCH_LATER_PLAYLIST_ID] ?: -1L }

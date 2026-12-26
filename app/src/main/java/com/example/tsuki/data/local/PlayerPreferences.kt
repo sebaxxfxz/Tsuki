@@ -11,10 +11,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.tsuki.playback.audio.AudioOutputPreference
 import com.example.tsuki.playback.audio.DeviceEqProfile
+import com.example.tsuki.playback.audio.SpatialDspConfig
 import com.example.tsuki.playback.audio.decodeDeviceEqProfiles
 import com.example.tsuki.playback.audio.encodeDeviceEqProfiles
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 enum class ProgressBarStyle {
@@ -56,6 +58,11 @@ class PlayerPreferences(private val context: Context) {
         private val KEY_EQ_BASS_BOOST = intPreferencesKey("eq_bass_boost")
         private val KEY_EQ_VIRTUALIZER = intPreferencesKey("eq_virtualizer")
         private val KEY_EQ_OUTPUT_GAIN = intPreferencesKey("eq_output_gain")
+        private val KEY_DSP_CROSSFEED_LEVEL = floatPreferencesKey("dsp_crossfeed_level")
+        private val KEY_DSP_STEREO_WIDTH = floatPreferencesKey("dsp_stereo_width")
+        private val KEY_DSP_REVERB_LEVEL = floatPreferencesKey("dsp_reverb_level")
+        private val KEY_DSP_EIGHT_D_ENABLED = booleanPreferencesKey("dsp_eight_d_enabled")
+        private val KEY_DSP_VOCAL_REDUCE_LEVEL = floatPreferencesKey("dsp_vocal_reduce_level")
         private val KEY_AUTO_EQ_PER_DEVICE = booleanPreferencesKey("auto_eq_per_device_enabled")
         private val KEY_DEVICE_EQ_PROFILES = stringPreferencesKey("device_eq_profiles_json")
         private val KEY_LYRICS_TEXT_SIZE = intPreferencesKey("lyrics_text_size")
@@ -63,6 +70,10 @@ class PlayerPreferences(private val context: Context) {
         private val KEY_PROGRESS_BAR_STYLE = stringPreferencesKey("progress_bar_style")
         private val KEY_SEEK_EXTRA = stringPreferencesKey("seek_extra_seconds")
         private val KEY_LYRICS_SYNC_OFFSET = intPreferencesKey("lyrics_sync_offset_ms")
+        private val KEY_LYRICS_ROMANIZATION_ENABLED = booleanPreferencesKey("lyrics_romanization_enabled")
+        private val KEY_LYRICS_TRANSLATION_ENABLED = booleanPreferencesKey("lyrics_translation_enabled")
+        private val KEY_LYRICS_TARGET_LANG = stringPreferencesKey("lyrics_target_lang")
+        private val KEY_LYRICS_TRANSLATION_PROVIDER = stringPreferencesKey("lyrics_translation_provider")
         private val KEY_SYNC_LIKED = booleanPreferencesKey("sync_liked_enabled")
         private val KEY_SYNC_PLAYLISTS = booleanPreferencesKey("sync_playlists_enabled")
         private val KEY_SYNC_HISTORY = booleanPreferencesKey("sync_history_enabled")
@@ -72,6 +83,7 @@ class PlayerPreferences(private val context: Context) {
         private val KEY_VOLUME_KEY_TRACK_SKIP = booleanPreferencesKey("volume_key_track_skip")
         private val KEY_DEFAULT_VIDEO_QUALITY = stringPreferencesKey("default_video_quality")
         private val KEY_PREFERRED_VIDEO_AUDIO_LANG = stringPreferencesKey("preferred_video_audio_lang")
+        private val KEY_BIT_PERFECT_MODE = booleanPreferencesKey("bit_perfect_mode")
         private val KEY_PREFERRED_AUDIO_OUTPUT_TYPE = intPreferencesKey("preferred_audio_output_type")
         private val KEY_PREFERRED_AUDIO_OUTPUT_NAME = stringPreferencesKey("preferred_audio_output_name")
         private val KEY_PREFERRED_AUDIO_OUTPUT_ADDRESS = stringPreferencesKey("preferred_audio_output_address")
@@ -96,6 +108,9 @@ class PlayerPreferences(private val context: Context) {
         const val AUDIO_QUALITY_LOW = "LOW"
 
         const val LYRICS_PROVIDER_AUTO = "Auto"
+        const val LYRICS_TARGET_LANG_AUTO = "auto"
+        const val LYRICS_TRANSLATION_GOOGLE = "google"
+        const val LYRICS_TRANSLATION_GEMINI = "gemini"
         const val VIDEO_QUALITY_AUTO = "Auto"
         const val VIDEO_AUDIO_LANG_ORIGINAL = "original"
         const val VIDEO_AUDIO_LANG_DEVICE = "device"
@@ -178,6 +193,16 @@ class PlayerPreferences(private val context: Context) {
         DeviceEqProfile("", "", "", enabled, preset, bands, bass, virt, gain)
     }
 
+    val spatialDsp: Flow<SpatialDspConfig> = context.playerDataStore.data.map {
+        SpatialDspConfig(
+            crossfeed = it[KEY_DSP_CROSSFEED_LEVEL] ?: 0f,
+            stereoWidth = it[KEY_DSP_STEREO_WIDTH] ?: SpatialDspConfig.NEUTRAL_WIDTH,
+            reverb = it[KEY_DSP_REVERB_LEVEL] ?: 0f,
+            eightD = it[KEY_DSP_EIGHT_D_ENABLED] ?: false,
+            vocalReduce = it[KEY_DSP_VOCAL_REDUCE_LEVEL] ?: 0f
+        ).sanitized()
+    }.distinctUntilChanged()
+
     val autoEqPerDeviceEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_AUTO_EQ_PER_DEVICE] ?: true }
 
     val deviceEqProfiles: Flow<Map<String, DeviceEqProfile>> = context.playerDataStore.data.map {
@@ -201,6 +226,16 @@ class PlayerPreferences(private val context: Context) {
 
     val lyricsSyncOffsetMs: Flow<Int> = context.playerDataStore.data.map {
         (it[KEY_LYRICS_SYNC_OFFSET] ?: LYRICS_SYNC_OFFSET_DEFAULT).coerceIn(LYRICS_SYNC_OFFSET_MIN, LYRICS_SYNC_OFFSET_MAX)
+    }
+
+    val lyricsRomanizationEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_LYRICS_ROMANIZATION_ENABLED] ?: true }
+
+    val lyricsTranslationEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_LYRICS_TRANSLATION_ENABLED] ?: false }
+
+    val lyricsTargetLanguage: Flow<String> = context.playerDataStore.data.map { it[KEY_LYRICS_TARGET_LANG] ?: LYRICS_TARGET_LANG_AUTO }
+
+    val lyricsTranslationProvider: Flow<String> = context.playerDataStore.data.map {
+        it[KEY_LYRICS_TRANSLATION_PROVIDER] ?: LYRICS_TRANSLATION_GOOGLE
     }
 
     val seekExtraSeconds: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_SEEK_EXTRA] == "true" }
@@ -274,6 +309,12 @@ class PlayerPreferences(private val context: Context) {
         context.playerDataStore.edit { it[KEY_BATTERY_EXEMPTION_ASKED] = true }
     }
 
+    val bitPerfectEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_BIT_PERFECT_MODE] ?: false }.distinctUntilChanged()
+
+    suspend fun setBitPerfectEnabled(enabled: Boolean) {
+        context.playerDataStore.edit { it[KEY_BIT_PERFECT_MODE] = enabled }
+    }
+
     suspend fun setSkipSilenceEnabled(enabled: Boolean) {
         context.playerDataStore.edit { it[KEY_SKIP_SILENCE_ENABLED] = enabled }
     }
@@ -296,6 +337,17 @@ class PlayerPreferences(private val context: Context) {
 
     suspend fun setPreferredVideoAudioLanguage(lang: String) {
         context.playerDataStore.edit { it[KEY_PREFERRED_VIDEO_AUDIO_LANG] = lang }
+    }
+
+    suspend fun setSpatialDsp(config: SpatialDspConfig) {
+        val safe = config.sanitized()
+        context.playerDataStore.edit {
+            it[KEY_DSP_CROSSFEED_LEVEL] = safe.crossfeed
+            it[KEY_DSP_STEREO_WIDTH] = safe.stereoWidth
+            it[KEY_DSP_REVERB_LEVEL] = safe.reverb
+            it[KEY_DSP_EIGHT_D_ENABLED] = safe.eightD
+            it[KEY_DSP_VOCAL_REDUCE_LEVEL] = safe.vocalReduce
+        }
     }
 
     suspend fun setAutoEqPerDeviceEnabled(enabled: Boolean) {
@@ -352,6 +404,22 @@ class PlayerPreferences(private val context: Context) {
 
     suspend fun setProgressBarStyle(style: ProgressBarStyle) {
         context.playerDataStore.edit { it[KEY_PROGRESS_BAR_STYLE] = style.name }
+    }
+
+    suspend fun setLyricsRomanizationEnabled(enabled: Boolean) {
+        context.playerDataStore.edit { it[KEY_LYRICS_ROMANIZATION_ENABLED] = enabled }
+    }
+
+    suspend fun setLyricsTranslationEnabled(enabled: Boolean) {
+        context.playerDataStore.edit { it[KEY_LYRICS_TRANSLATION_ENABLED] = enabled }
+    }
+
+    suspend fun setLyricsTargetLanguage(tag: String) {
+        context.playerDataStore.edit { it[KEY_LYRICS_TARGET_LANG] = tag }
+    }
+
+    suspend fun setLyricsTranslationProvider(provider: String) {
+        context.playerDataStore.edit { it[KEY_LYRICS_TRANSLATION_PROVIDER] = provider }
     }
 
     suspend fun setLyricsSyncOffsetMs(offsetMs: Int) {

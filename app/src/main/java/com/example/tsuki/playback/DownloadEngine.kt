@@ -354,6 +354,7 @@ class DownloadEngine(
 
     suspend fun downloadTrack(
         track: MediaTrack,
+        persistPending: Boolean = true,
         onProgress: (Int) -> Unit = {}
     ): MediaTrack? = withContext(Dispatchers.IO) {
         val videoId = track.videoId ?: track.id
@@ -376,7 +377,7 @@ class DownloadEngine(
                 return@coroutineScope reuseDownloadedAudio(track, videoId)
             }
             try {
-                if (!track.isLocal) {
+                if (!track.isLocal && persistPending) {
                     pendingStore.update { DownloadQueuePolicy.enqueue(it, track.toPending(videoId)) }
                     DownloadRecoveryWorker.enqueue(context)
                 }
@@ -386,7 +387,7 @@ class DownloadEngine(
                     if (result != null) DownloadQueuePolicy.remove(it, videoId) else DownloadQueuePolicy.recordFailure(it, videoId)
                 }
                 if (result == null) {
-                    if (!track.isLocal) DownloadRecoveryWorker.enqueue(context)
+                    if (!track.isLocal && persistPending) DownloadRecoveryWorker.enqueue(context)
                 } else {
                     prefetchLyrics(result, videoId)
                 }
@@ -402,9 +403,7 @@ class DownloadEngine(
     }
 
     private suspend fun reuseDownloadedAudio(track: MediaTrack, videoId: String): MediaTrack? {
-        val file = listOf("m4a", "webm")
-            .map { File(downloadDir, "$videoId.$it") }
-            .firstOrNull { it.exists() && it.length() > 0 } ?: return null
+        val file = downloadedAudioFile(videoId) ?: return null
         if (!isPlaceholderDownloadMetadata(track.title, track.artist, videoId)) {
             writeMeta(track, videoId, file, isVideo = false)
         }
@@ -897,6 +896,11 @@ class DownloadEngine(
         val files = downloadDir.listFiles() ?: return false
         return files.any { it.nameWithoutExtension == videoId && it.length() > 0 }
     }
+
+    fun downloadedAudioFile(videoId: String): File? =
+        listOf("m4a", "webm")
+            .map { File(downloadDir, "$videoId.$it") }
+            .firstOrNull { it.exists() && it.length() > 0 }
 
     fun getDownloadedTracks(): List<MediaTrack> {
         val fromDb = kotlinx.coroutines.runBlocking(Dispatchers.IO) {

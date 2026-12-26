@@ -470,8 +470,10 @@ internal fun PlayerController.applyPlaybackParameters(
 internal fun PlayerController.setPlaybackSpeedImpl(speed: Float) {
     val clamped = speed.coerceIn(0.25f, 3f)
     val currentPitch = _uiState.value.playbackPitchSemitones
-    applyPlaybackParameters(clamped, currentPitch)
-    _uiState.update { it.copy(playbackSpeed = clamped) }
+    if (!_uiState.value.bitPerfect.isBypassingDsp) {
+        applyPlaybackParameters(clamped, currentPitch)
+        _uiState.update { it.copy(playbackSpeed = clamped) }
+    }
     scope.launch { playerPreferences.setPlaybackSpeed(clamped) }
 }
 
@@ -479,8 +481,10 @@ internal fun PlayerController.setPlaybackSpeedImpl(speed: Float) {
 internal fun PlayerController.setPlaybackPitchImpl(semitones: Int) {
     val clamped = semitones.coerceIn(-6, 6)
     val currentSpeed = _uiState.value.playbackSpeed
-    applyPlaybackParameters(currentSpeed, clamped)
-    _uiState.update { it.copy(playbackPitchSemitones = clamped) }
+    if (!_uiState.value.bitPerfect.isBypassingDsp) {
+        applyPlaybackParameters(currentSpeed, clamped)
+        _uiState.update { it.copy(playbackPitchSemitones = clamped) }
+    }
     scope.launch { playerPreferences.setPlaybackPitchSemitones(clamped) }
 }
 
@@ -488,8 +492,10 @@ internal fun PlayerController.setPlaybackPitchImpl(semitones: Int) {
 internal fun PlayerController.setAudioPresetImpl(speed: Float, semitones: Int) {
     val clampedSpeed = speed.coerceIn(0.25f, 3f)
     val clampedPitch = semitones.coerceIn(-6, 6)
-    applyPlaybackParameters(clampedSpeed, clampedPitch)
-    _uiState.update { it.copy(playbackSpeed = clampedSpeed, playbackPitchSemitones = clampedPitch) }
+    if (!_uiState.value.bitPerfect.isBypassingDsp) {
+        applyPlaybackParameters(clampedSpeed, clampedPitch)
+        _uiState.update { it.copy(playbackSpeed = clampedSpeed, playbackPitchSemitones = clampedPitch) }
+    }
     scope.launch {
         playerPreferences.setPlaybackSpeed(clampedSpeed)
         playerPreferences.setPlaybackPitchSemitones(clampedPitch)

@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material.icons.rounded.Leaderboard
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -150,6 +151,7 @@ internal fun MusicFeedHeader(
     isLoggedIn: Boolean,
     accountInfo: YouTubeAccountInfo?,
     onOpenSearch: () -> Unit,
+    onOpenRadioBuilder: () -> Unit,
     onOpenAccount: () -> Unit,
     onLoginClick: () -> Unit
 ) {
@@ -186,6 +188,23 @@ internal fun MusicFeedHeader(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
+        }
+        Surface(
+            onClick = onOpenRadioBuilder,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .size(48.dp)
+                .semantics { role = Role.Button }
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Radio,
+                    contentDescription = stringResource(R.string.radio_builder_title),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
         Surface(

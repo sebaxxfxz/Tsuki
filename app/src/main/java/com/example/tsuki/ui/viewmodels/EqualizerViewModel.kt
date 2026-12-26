@@ -8,6 +8,8 @@ import com.example.tsuki.playback.AudioEqualizerHelper
 import com.example.tsuki.playback.EqCapabilities
 import com.example.tsuki.playback.audio.AudioOutputDevice
 import com.example.tsuki.playback.audio.DeviceEqProfile
+import com.example.tsuki.playback.audio.SpatialDspConfig
+import com.example.tsuki.playback.audio.SpatialDspSettings
 import com.example.tsuki.playback.audio.buildDeviceEqKey
 import com.example.tsuki.playback.audio.resolveDeviceEqProfile
 import com.example.tsuki.playback.clampBandLevel
@@ -64,7 +66,8 @@ data class EqualizerUiState(
     val currentDevice: AudioOutputDevice? = null,
     val hasSavedDeviceProfile: Boolean = false,
     val autoEqPerDeviceEnabled: Boolean = true,
-    val savedProfiles: List<DeviceEqProfile> = emptyList()
+    val savedProfiles: List<DeviceEqProfile> = emptyList(),
+    val dsp: SpatialDspConfig = SpatialDspConfig()
 )
 
 class EqualizerViewModel(
@@ -86,6 +89,9 @@ class EqualizerViewModel(
             ) { device, autoEnabled, profiles, global, _ ->
                 syncState(device, autoEnabled, profiles, global)
             }.collect {}
+        }
+        viewModelScope.launch {
+            prefs.spatialDsp.collect { dsp -> _uiState.update { it.copy(dsp = dsp) } }
         }
     }
 
@@ -232,7 +238,19 @@ class EqualizerViewModel(
         persist { prefs.setEqOutputGainMb(it.outputGain) }
     }
 
+    fun setDsp(config: SpatialDspConfig) {
+        SpatialDspSettings.config = config
+        _uiState.update { it.copy(dsp = config) }
+    }
+
+    fun persistDsp() {
+        val config = _uiState.value.dsp
+        viewModelScope.launch { prefs.setSpatialDsp(config) }
+    }
+
     fun resetAll() {
+        setDsp(SpatialDspConfig())
+        persistDsp()
         val zeroed = List(_uiState.value.bandLevels.size) { 0 }
         zeroed.indices.forEach { AudioEqualizerHelper.setBandLevel(it, 0) }
         AudioEqualizerHelper.setBassBoostStrength(0)

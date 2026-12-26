@@ -392,6 +392,15 @@ internal fun PlayerController.createPlayerListener(): Player.Listener = object :
                     if (mime.startsWith("audio/")) {
                         realMime = mime
                         realCodecs = format.codecs
+                        _uiState.update {
+                            it.copy(
+                                audioDiagnostics = it.audioDiagnostics.copy(
+                                    sampleRateHz = format.sampleRate.coerceAtLeast(0),
+                                    channelCount = format.channelCount.coerceAtLeast(0),
+                                    containerMimeType = format.containerMimeType
+                                )
+                            )
+                        }
                         realBitrate = (if (format.averageBitrate > 0) format.averageBitrate else format.bitrate).takeIf { it > 0 } ?: 0
                         break@outer
                     }

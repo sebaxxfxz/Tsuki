@@ -39,4 +39,11 @@ class AudioEqualizerHelperTest {
         assertEquals(emptyList<Int>(), interpolateEqBands(emptyList(), 5, -1500, 1500))
         assertEquals(emptyList<Int>(), interpolateEqBands(preset, 0, -1500, 1500))
     }
+
+    @Test
+    fun effectStaysAvailableUntilARequestedLevelFailsToAttach() {
+        assertTrue(isEffectAvailable(attached = false, requestedLevel = 0))
+        assertTrue(isEffectAvailable(attached = true, requestedLevel = 500))
+        assertFalse(isEffectAvailable(attached = false, requestedLevel = 500))
+    }
 }

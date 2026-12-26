@@ -135,7 +135,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                     .graphicsLayer {
                         val drawInfo = carouselItemDrawInfo
                         val f = if (drawInfo.maxSize > 0f) drawInfo.size / drawInfo.maxSize else 1f
-                        val expandAlpha = ((f - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                        val expandAlpha = ((f - 0.55f) / 0.35f).coerceIn(0f, 1f)
                         alpha = (1f - expandAlpha).coerceIn(0f, 1f)
                     }
             )
@@ -148,7 +148,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                     .graphicsLayer {
                         val drawInfo = carouselItemDrawInfo
                         val f = if (drawInfo.maxSize > 0f) drawInfo.size / drawInfo.maxSize else 1f
-                        alpha = ((f - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                        alpha = ((f - 0.55f) / 0.35f).coerceIn(0f, 1f)
                     }
             ) {
                 Row(

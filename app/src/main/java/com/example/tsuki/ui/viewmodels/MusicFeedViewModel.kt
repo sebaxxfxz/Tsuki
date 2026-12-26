@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.tsuki.R
 import com.example.tsuki.auth.YouTubeAccount
 import com.example.tsuki.auth.YouTubeAuthManager
+import com.example.tsuki.data.local.AiContentFilter
+import com.example.tsuki.data.local.AiFilterConfig
 import com.example.tsuki.data.local.ArtistNameNormalizer
 import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.HomePreferences
@@ -106,8 +108,11 @@ data class MusicFeedUiState(
     val diskCacheValidForSaver: Boolean = false,
     val headerWeeklyReport: WrappedPeriodReport? = MusicHomeMemory.headerWeeklyReport,
     val sessionRotationSeed: Long = MusicHomeMemory.sessionSeed,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val aiFilter: AiFilterConfig = AiFilterConfig.OFF
 ) {
+    private fun List<MediaTrack>.withoutAi(): List<MediaTrack> = AiContentFilter.filter(this, aiFilter)
+
     val effectiveHistoryTracks: List<MediaTrack>
         get() = (localHistorySnapshot + cloudHistoryTracks).distinctBy { it.videoId ?: it.id }
 
@@ -122,10 +127,13 @@ data class MusicFeedUiState(
             communityPlaylists.isNotEmpty() ||
             trendingMusic.isNotEmpty()
 
-    fun heroTracks(trendingMusic: List<MediaTrack>): List<MediaTrack> = when {
-        quickPicksTracks.isNotEmpty() -> quickPicksTracks
-        effectiveHistoryTracks.isNotEmpty() -> effectiveHistoryTracks.take(20)
-        else -> trendingMusic.take(20)
+    fun heroTracks(trendingMusic: List<MediaTrack>): List<MediaTrack> {
+        val picks = quickPicksTracks.withoutAi()
+        return when {
+            picks.isNotEmpty() -> picks
+            effectiveHistoryTracks.isNotEmpty() -> effectiveHistoryTracks.take(20)
+            else -> trendingMusic.withoutAi().take(20)
+        }
     }
 
     fun recentTracks(heroTracks: List<MediaTrack>): List<MediaTrack> =
@@ -148,10 +156,10 @@ data class MusicFeedUiState(
         val candidates = buildList {
             val forgottenKind = if (forgottenTracks.isNotEmpty()) FeedShelfKind.FORGOTTEN else FeedShelfKind.KEEP_LISTENING
             add(FeedShelf("forgotten", forgottenKind, "", rediscoverTracks(heroTracks), asList = true))
-            adaptiveSections.forEachIndexed { i, s -> add(FeedShelf("adaptive_$i", FeedShelfKind.SECTION, s.title, s.tracks, asList = i % 2 == 1)) }
-            similarSections.firstOrNull()?.let { add(FeedShelf("similar", FeedShelfKind.SECTION, it.title, it.tracks, asList = true)) }
-            personalizedSections.take(4).forEachIndexed { i, s -> add(FeedShelf("personal_$i", FeedShelfKind.SECTION, s.title, s.tracks, asList = i % 2 == 1)) }
-            add(FeedShelf("trending", FeedShelfKind.TRENDING, "", trendingMusic.take(20), asList = false))
+            adaptiveSections.forEachIndexed { i, s -> add(FeedShelf("adaptive_$i", FeedShelfKind.SECTION, s.title, s.tracks.withoutAi(), asList = i % 2 == 1)) }
+            similarSections.firstOrNull()?.let { add(FeedShelf("similar", FeedShelfKind.SECTION, it.title, it.tracks.withoutAi(), asList = true)) }
+            personalizedSections.take(4).forEachIndexed { i, s -> add(FeedShelf("personal_$i", FeedShelfKind.SECTION, s.title, s.tracks.withoutAi(), asList = i % 2 == 1)) }
+            add(FeedShelf("trending", FeedShelfKind.TRENDING, "", trendingMusic.withoutAi().take(20), asList = false))
         }
         return candidates.mapNotNull { shelf ->
             val fresh = shelf.tracks.filter { it.feedKey !in seen }.distinctBy { it.feedKey }
@@ -207,6 +215,10 @@ class MusicFeedViewModel(
                 .distinctUntilChanged()
                 .catch { }
                 .collect { tracks -> _uiState.update { it.copy(liveHistoryTracks = tracks) } }
+        }
+        viewModelScope.launch {
+            homePrefs.aiFilterConfig.distinctUntilChanged()
+                .collect { config -> _uiState.update { it.copy(aiFilter = config) } }
         }
     }
 

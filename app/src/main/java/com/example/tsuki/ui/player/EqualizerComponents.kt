@@ -1,309 +1,581 @@
 package com.example.tsuki.ui.player
 
 import androidx.compose.animation.animateColorAsState
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.SurroundSound
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import com.example.tsuki.R
-import com.example.tsuki.data.local.PlayerPreferences
-import com.example.tsuki.playback.AudioEqualizerHelper
-import com.example.tsuki.playback.clampBandLevel
-import com.example.tsuki.playback.interpolateEqBands
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import com.example.tsuki.ui.components.M3MotionTokens
+import com.example.tsuki.ui.theme.tabularNums
 import java.util.Locale
+import kotlin.math.abs
 
+private val PlotInset = 20.dp
+private val ScaleLabelInset = 12.dp
+private val ScrollingBandWidth = 56.dp
+private const val MaxFittedBands = 6
+
+private fun levelFraction(level: Float, minLevel: Int, maxLevel: Int): Float =
+    ((level - minLevel) / (maxLevel - minLevel).coerceAtLeast(1)).coerceIn(0f, 1f)
+
+private fun Path.setEqCurve(ys: FloatArray, width: Float) {
+    reset()
+    val step = width / ys.size
+    val slopes = FloatArray(ys.size) { i ->
+        if (i == 0 || i == ys.lastIndex) return@FloatArray 0f
+        val before = ys[i] - ys[i - 1]
+        val after = ys[i + 1] - ys[i]
+        if (before * after <= 0f) 0f else {
+            val limit = 3f * minOf(abs(before), abs(after))
+            ((before + after) / 2f).coerceIn(-limit, limit)
+        }
+    }
+    moveTo(0f, ys[0])
+    lineTo(step / 2f, ys[0])
+    for (i in 0 until ys.lastIndex) {
+        val x = step * (i + 0.5f)
+        cubicTo(
+            x + step / 3f, ys[i] + slopes[i] / 3f,
+            x + step * 2f / 3f, ys[i + 1] - slopes[i + 1] / 3f,
+            x + step, ys[i + 1]
+        )
+    }
+    lineTo(width, ys.last())
+}
+
+private fun DrawScope.drawEqCurve(
+    ys: FloatArray,
+    zeroY: Float,
+    stroke: Path,
+    fill: Path,
+    startColor: Color,
+    endColor: Color,
+    strokeWidth: Dp
+) {
+    stroke.setEqCurve(ys, size.width)
+    fill.reset()
+    fill.addPath(stroke)
+    fill.lineTo(size.width, zeroY)
+    fill.lineTo(0f, zeroY)
+    fill.close()
+    drawPath(fill, Brush.horizontalGradient(listOf(startColor.copy(alpha = 0.28f), endColor.copy(alpha = 0.28f))))
+    drawPath(
+        path = stroke,
+        brush = Brush.horizontalGradient(listOf(startColor, endColor)),
+        style = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round)
+    )
+}
 
 @Composable
-internal fun EqCurveBackground(
+internal fun EqBandsPanel(
     bandLevels: List<Int>,
+    centerFreqMiliHz: List<Int>,
     minLevel: Int,
     maxLevel: Int,
     enabled: Boolean,
+    onLevelChange: (Int, Int) -> Unit,
+    onLevelChangeFinished: () -> Unit,
+    onLevelReset: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val curveColor = if (enabled) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-    }
-    val zeroLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-    val animatedFractions = bandLevels.mapIndexed { idx, level ->
-        val total = (maxLevel - minLevel).takeIf { it > 0 } ?: 1
-        val target = ((level - minLevel).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    var draggedBand by remember { mutableIntStateOf(-1) }
+    val animatedLevels = bandLevels.mapIndexed { index, level ->
         animateFloatAsState(
-            targetValue = target,
-            animationSpec = spring(dampingRatio = 0.85f, stiffness = 480f),
-            label = "eqCurvePt$idx"
-        ).value
-    }
-
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val total = (maxLevel - minLevel).takeIf { it > 0 } ?: 1
-        val zeroFraction = ((0 - minLevel).toFloat() / total.toFloat()).coerceIn(0f, 1f)
-        val zeroY = h * (1f - zeroFraction)
-
-        drawLine(
-            color = zeroLineColor,
-            start = Offset(0f, zeroY),
-            end = Offset(w, zeroY),
-            strokeWidth = 1.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+            targetValue = level.toFloat(),
+            animationSpec = if (draggedBand == index) snap() else M3MotionTokens.spatialDefault(),
+            label = "eqBandLevel"
         )
+    }
+    val fitted = bandLevels.size <= MaxFittedBands
 
-        if (animatedFractions.size < 2) return@Canvas
-        val step = w / (animatedFractions.size - 1).coerceAtLeast(1)
-        val points = animatedFractions.mapIndexed { i, frac ->
-            Offset(x = i * step, y = h * (1f - frac))
-        }
-
-        val strokePath = Path().apply {
-            moveTo(points.first().x, points.first().y)
-            for (i in 0 until points.lastIndex) {
-                val p0 = points[i]
-                val p1 = points[i + 1]
-                val midX = (p0.x + p1.x) / 2f
-                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+    Row(modifier = modifier) {
+        EqDbScale(minLevel = minLevel, maxLevel = maxLevel, modifier = Modifier.fillMaxHeight())
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .then(if (fitted) Modifier else Modifier.horizontalScroll(rememberScrollState()))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .then(if (fitted) Modifier.fillMaxWidth() else Modifier.width(ScrollingBandWidth * bandLevels.size))
+            ) {
+                EqPlotColumn(modifier = Modifier.fillMaxSize()) {
+                    EqCurveBackground(
+                        levels = animatedLevels,
+                        minLevel = minLevel,
+                        maxLevel = maxLevel,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxSize().padding(vertical = PlotInset)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxSize()) {
+                    bandLevels.forEachIndexed { index, level ->
+                        EqBandColumn(
+                            level = level,
+                            animatedLevel = animatedLevels[index],
+                            centerFreqMiliHz = centerFreqMiliHz.getOrNull(index) ?: 0,
+                            minLevel = minLevel,
+                            maxLevel = maxLevel,
+                            enabled = enabled,
+                            nodeColor = lerp(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.tertiary,
+                                index / bandLevels.lastIndex.coerceAtLeast(1).toFloat()
+                            ),
+                            dragging = draggedBand == index,
+                            onDraggingChange = { dragging ->
+                                if (dragging) draggedBand = index else if (draggedBand == index) draggedBand = -1
+                            },
+                            onValueChange = { onLevelChange(index, it.toInt()) },
+                            onValueChangeFinished = onLevelChangeFinished,
+                            onDoubleTapReset = { onLevelReset(index) },
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                }
             }
         }
+    }
+}
 
-        val fillPath = Path().apply {
-            addPath(strokePath)
-            lineTo(points.last().x, zeroY)
-            lineTo(points.first().x, zeroY)
-            close()
-        }
-
-        drawPath(
-            path = fillPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    curveColor.copy(alpha = if (enabled) 0.22f else 0.08f),
-                    curveColor.copy(alpha = 0.02f)
-                )
+@Composable
+private fun EqPlotColumn(
+    modifier: Modifier = Modifier,
+    topLabel: String = "",
+    bottomLabel: String = "",
+    highlighted: Boolean = false,
+    topColor: Color = Color.Unspecified,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val labelStyle = MaterialTheme.typography.labelSmall.tabularNums()
+    val pillColor by animateColorAsState(
+        targetValue = MaterialTheme.colorScheme.primary.copy(alpha = if (highlighted) 1f else 0f),
+        animationSpec = M3MotionTokens.effectsFast(),
+        label = "eqBandPill"
+    )
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(shape = CircleShape, color = pillColor) {
+            Text(
+                text = topLabel,
+                style = labelStyle,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlighted) MaterialTheme.colorScheme.onPrimary else topColor,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
             )
-        )
-        drawPath(
-            path = strokePath,
-            color = curveColor.copy(alpha = if (enabled) 0.65f else 0.30f),
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+        }
+        Box(modifier = Modifier.weight(1f), content = content)
+        Text(
+            text = bottomLabel,
+            style = labelStyle,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
 
 @Composable
-internal fun EqBandColumn(
+private fun EqDbScale(minLevel: Int, maxLevel: Int, modifier: Modifier = Modifier) {
+    val zeroBias = 1f - 2f * levelFraction(0f, minLevel, maxLevel)
+    EqPlotColumn(modifier = modifier.clearAndSetSemantics { }) {
+        listOf(maxLevel to -1f, 0 to zeroBias, minLevel to 1f).forEach { (level, bias) ->
+            Text(
+                text = if (level == 0) "0" else String.format(Locale.US, "%+d", level / 100),
+                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(BiasAlignment(1f, bias))
+                    .padding(end = 4.dp, top = ScaleLabelInset, bottom = ScaleLabelInset)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EqCurveBackground(
+    levels: List<State<Float>>,
+    minLevel: Int,
+    maxLevel: Int,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val startColor by animateColorAsState(
+        targetValue = if (enabled) scheme.primary else scheme.outline,
+        animationSpec = M3MotionTokens.effectsDefault(),
+        label = "eqCurveStart"
+    )
+    val endColor by animateColorAsState(
+        targetValue = if (enabled) scheme.tertiary else scheme.outline,
+        animationSpec = M3MotionTokens.effectsDefault(),
+        label = "eqCurveEnd"
+    )
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val strokePath = remember { Path() }
+    val fillPath = remember { Path() }
+
+    Canvas(modifier = modifier) {
+        val zeroY = size.height * (1f - levelFraction(0f, minLevel, maxLevel))
+        val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+        listOf(0f, zeroY, size.height).forEach { y ->
+            drawLine(
+                color = gridColor,
+                start = Offset(0f, y),
+                end = Offset(size.width, y),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = if (y == zeroY) null else dash
+            )
+        }
+        if (levels.isEmpty()) return@Canvas
+
+        val ys = FloatArray(levels.size) { size.height * (1f - levelFraction(levels[it].value, minLevel, maxLevel)) }
+        drawEqCurve(ys, zeroY, strokePath, fillPath, startColor, endColor, 4.dp)
+    }
+}
+
+@Composable
+internal fun EqPresetCard(
+    label: String,
+    levels: List<Int>,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val corner by animateDpAsState(
+        targetValue = if (selected) 32.dp else 16.dp,
+        animationSpec = M3MotionTokens.spatialDefault(),
+        label = "eqPresetCorner"
+    )
+    val container by animateColorAsState(
+        targetValue = if (selected && enabled) scheme.primaryContainer else scheme.surfaceContainerHigh,
+        animationSpec = M3MotionTokens.effectsDefault(),
+        label = "eqPresetContainer"
+    )
+    val strokePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val startColor = if (enabled) scheme.primary else scheme.outline
+    val endColor = if (enabled) scheme.tertiary else scheme.outline
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(corner),
+        color = container,
+        contentColor = if (selected && enabled) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+        modifier = modifier.semantics { role = Role.RadioButton }
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Canvas(modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                val ys = FloatArray(levels.size) { size.height * (1f - levelFraction(levels[it].toFloat(), -800, 800)) }
+                drawEqCurve(ys, size.height / 2f, strokePath, fillPath, startColor, endColor, 3.dp)
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EqBandColumn(
     level: Int,
+    animatedLevel: State<Float>,
     centerFreqMiliHz: Int,
     minLevel: Int,
     maxLevel: Int,
     enabled: Boolean,
+    nodeColor: Color,
+    dragging: Boolean,
+    onDraggingChange: (Boolean) -> Unit,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
     onDoubleTapReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-        modifier = modifier
+    val frequency = formatFreq(centerFreqMiliHz)
+    EqPlotColumn(
+        modifier = modifier,
+        topLabel = String.format(Locale.US, "%+.1f", level / 100f),
+        bottomLabel = frequency,
+        highlighted = dragging,
+        topColor = if (enabled && level != 0) nodeColor else MaterialTheme.colorScheme.onSurfaceVariant
     ) {
-        Text(
-            text = formatDb(level / 100f),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (level != 0 && enabled) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
-        )
-        VerticalEqSlider(
+        EqBandNode(
             value = level.toFloat(),
+            animatedValue = animatedLevel,
+            label = frequency,
+            nodeColor = nodeColor,
+            dragging = dragging,
+            onDraggingChange = onDraggingChange,
             onValueChange = onValueChange,
             onValueChangeFinished = onValueChangeFinished,
             onDoubleTapReset = onDoubleTapReset,
-            valueRange = minLevel.toFloat()..maxLevel.toFloat(),
+            minLevel = minLevel,
+            maxLevel = maxLevel,
             enabled = enabled,
-            modifier = Modifier.weight(1f).padding(vertical = 4.dp)
-        )
-        Text(
-            text = formatFreq(centerFreqMiliHz),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            modifier = Modifier.fillMaxSize()
         )
     }
 }
 
 @Composable
-internal fun EqEffectRow(
+private fun EqBandNode(
+    value: Float,
+    animatedValue: State<Float>,
+    label: String,
+    nodeColor: Color,
+    dragging: Boolean,
+    onDraggingChange: (Boolean) -> Unit,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    onDoubleTapReset: () -> Unit,
+    minLevel: Int,
+    maxLevel: Int,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val activeColor by animateColorAsState(
+        targetValue = if (enabled) nodeColor else MaterialTheme.colorScheme.outline,
+        animationSpec = M3MotionTokens.effectsDefault(),
+        label = "eqNodeColor"
+    )
+    val coreColor = MaterialTheme.colorScheme.surfaceContainer
+    val nodeRadius = animateDpAsState(
+        targetValue = if (dragging) 18.dp else 12.dp,
+        animationSpec = M3MotionTokens.spatialFast(),
+        label = "eqNodeRadius"
+    )
+    val insetPx = with(LocalDensity.current) { PlotInset.toPx() }
+    val haptic = LocalHapticFeedback.current
+
+    var lastSign by remember { mutableIntStateOf(0) }
+    val latestValue by rememberUpdatedState(value)
+    val latestOnDraggingChange by rememberUpdatedState(onDraggingChange)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestOnDoubleTap by rememberUpdatedState(onDoubleTapReset)
+
+    fun signOf(level: Float): Int = if (level > 40f) 1 else if (level < -40f) -1 else 0
+
+    fun emitFromY(y: Float, height: Int) {
+        val trackHeight = (height - insetPx * 2f).coerceAtLeast(1f)
+        val fraction = (1f - (y - insetPx) / trackHeight).coerceIn(0f, 1f)
+        val newValue = minLevel + fraction * (maxLevel - minLevel)
+        val newSign = signOf(newValue)
+        if (newSign != lastSign && lastSign != 0) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        lastSign = newSign
+        latestOnValueChange(newValue)
+    }
+
+    Canvas(
+        modifier = modifier
+            .semantics {
+                contentDescription = label
+                stateDescription = formatDb(value / 100f)
+                progressBarRangeInfo = ProgressBarRangeInfo(value, minLevel.toFloat()..maxLevel.toFloat())
+                if (enabled) {
+                    setProgress { target ->
+                        latestOnValueChange(target.coerceIn(minLevel.toFloat(), maxLevel.toFloat()))
+                        latestOnFinished()
+                        true
+                    }
+                } else {
+                    disabled()
+                }
+            }
+            .then(
+                if (enabled) {
+                    Modifier
+                        .pointerInput(minLevel, maxLevel, insetPx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                                if (start != null) {
+                                    lastSign = signOf(latestValue)
+                                    latestOnDraggingChange(true)
+                                    try {
+                                        emitFromY(start.position.y, size.height)
+                                        verticalDrag(start.id) { change ->
+                                            change.consume()
+                                            emitFromY(change.position.y, size.height)
+                                        }
+                                    } finally {
+                                        latestOnDraggingChange(false)
+                                        latestOnFinished()
+                                    }
+                                }
+                            }
+                        }
+                        .pointerInput(minLevel, maxLevel, insetPx) {
+                            detectTapGestures(
+                                onDoubleTap = { latestOnDoubleTap() },
+                                onTap = { offset ->
+                                    lastSign = signOf(latestValue)
+                                    emitFromY(offset.y, size.height)
+                                    latestOnFinished()
+                                }
+                            )
+                        }
+                } else Modifier
+            )
+            .padding(vertical = PlotInset)
+    ) {
+        val center = Offset(size.width / 2f, size.height * (1f - levelFraction(animatedValue.value, minLevel, maxLevel)))
+        val radius = nodeRadius.value.toPx()
+        drawCircle(color = activeColor.copy(alpha = 0.24f), radius = radius + 6.dp.toPx(), center = center)
+        drawCircle(color = activeColor, radius = radius, center = center)
+        drawCircle(color = coreColor, radius = radius * 0.4f, center = center)
+    }
+}
+
+@Composable
+internal fun EqEffectItem(
+    index: Int,
+    count: Int,
     icon: ImageVector,
     title: String,
-    subtitle: String?,
-    value: String,
-    active: Boolean,
-    enabled: Boolean
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(
-                    if (active) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.secondaryContainer
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = when {
-                    active -> MaterialTheme.colorScheme.onPrimaryContainer
-                    enabled -> MaterialTheme.colorScheme.onSecondaryContainer
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                },
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (subtitle != null) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                )
-            }
-        }
-        Surface(
-            shape = CircleShape,
-            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = when {
-                    active -> MaterialTheme.colorScheme.onPrimaryContainer
-                    enabled -> MaterialTheme.colorScheme.onSurfaceVariant
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                },
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            )
-        }
-    }
-}
-
-@Composable
-internal fun EqEffectSlider(
     value: Int,
+    valueLabel: String,
+    supported: Boolean,
+    eqEnabled: Boolean,
     onValueChange: (Int) -> Unit,
     onFinished: () -> Unit,
-    enabled: Boolean,
-    valueRange: ClosedFloatingPointRange<Float> = 0f..1000f
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1000f,
+    neutralValue: Int = 0
 ) {
-    Slider(
-        value = value.toFloat().coerceIn(valueRange.start, valueRange.endInclusive),
-        onValueChange = { onValueChange(it.toInt()) },
-        onValueChangeFinished = onFinished,
-        valueRange = valueRange,
-        enabled = enabled,
-        modifier = Modifier.padding(horizontal = 16.dp)
+    val enabled = eqEnabled && supported
+    val active = enabled && value != neutralValue
+    val pillColor by animateColorAsState(
+        targetValue = if (active) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        animationSpec = M3MotionTokens.effectsDefault(),
+        label = "eqEffectPill"
+    )
+    val pillContent by animateColorAsState(
+        targetValue = if (active) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = M3MotionTokens.effectsDefault(),
+        label = "eqEffectPillContent"
+    )
+    M3SegmentedCardItem(
+        index = index,
+        count = count,
+        icon = icon,
+        title = title,
+        subtitle = if (supported) null else stringResource(R.string.eq_unavailable),
+        active = active,
+        iconContainerColor = pillColor,
+        iconTint = pillContent,
+        trailing = {
+            Surface(shape = CircleShape, color = pillColor) {
+                Text(
+                    text = valueLabel,
+                    style = MaterialTheme.typography.labelLarge.tabularNums(),
+                    color = pillContent,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
+        },
+        contentBelow = {
+            Slider(
+                value = value.toFloat().coerceIn(valueRange.start, valueRange.endInclusive),
+                onValueChange = { onValueChange(it.toInt()) },
+                onValueChangeFinished = onFinished,
+                valueRange = valueRange,
+                enabled = enabled,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.tertiary,
+                    activeTrackColor = MaterialTheme.colorScheme.tertiary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.tertiaryContainer
+                ),
+                modifier = Modifier
+                    .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                    .semantics {
+                        contentDescription = title
+                        stateDescription = valueLabel
+                    }
+            )
+        }
     )
 }
 
-internal fun formatFreq(miliHz: Int): String {
+private fun formatFreq(miliHz: Int): String {
     val hz = miliHz / 1000
     return when {
         hz >= 1000 -> String.format(Locale.US, "%.1fk", hz / 1000f)
@@ -313,150 +585,3 @@ internal fun formatFreq(miliHz: Int): String {
 
 internal fun formatDb(db: Float): String =
     String.format(Locale.US, "%+.1fdB", db)
-
-@Composable
-internal fun VerticalEqSlider(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    onValueChangeFinished: () -> Unit,
-    onDoubleTapReset: () -> Unit,
-    valueRange: ClosedFloatingPointRange<Float>,
-    enabled: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val trackBgColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    val zeroTickColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-    val thumbColor = if (enabled) primaryColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    val thumbInnerColor = MaterialTheme.colorScheme.onPrimary
-    val activeTrackColor = if (enabled) primaryColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
-    val verticalPadding = 12.dp
-    val density = LocalDensity.current
-    val paddingPx = with(density) { verticalPadding.toPx() }
-    val haptic = LocalHapticFeedback.current
-
-    var isDragging by remember { mutableStateOf(false) }
-    var lastSign by remember { mutableIntStateOf(if (value > 0f) 1 else if (value < 0f) -1 else 0) }
-    val latestOnValueChange by rememberUpdatedState(onValueChange)
-    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
-    val latestOnDoubleTap by rememberUpdatedState(onDoubleTapReset)
-
-    val springValue by animateFloatAsState(
-        targetValue = value,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
-        label = "eqBandSpring"
-    )
-    val displayedValue = if (isDragging) value else springValue
-
-    fun emitFromY(y: Float, height: Int) {
-        val trackHeight = (height.toFloat() - (paddingPx * 2f)).coerceAtLeast(1f)
-        val localY = (y - paddingPx).coerceIn(0f, trackHeight)
-        val fraction = (1f - (localY / trackHeight)).coerceIn(0f, 1f)
-        val newValue = valueRange.start + fraction * (valueRange.endInclusive - valueRange.start)
-        val newSign = if (newValue > 40f) 1 else if (newValue < -40f) -1 else 0
-        if (newSign != lastSign && (newSign == 0 || lastSign != 0)) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-        lastSign = newSign
-        latestOnValueChange(newValue)
-    }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxHeight()
-            .width(48.dp)
-            .semantics {
-                if (enabled) {
-                    progressBarRangeInfo = ProgressBarRangeInfo(value, valueRange)
-                    setProgress { target ->
-                        latestOnValueChange(target.coerceIn(valueRange.start, valueRange.endInclusive))
-                        true
-                    }
-                }
-            }
-            .then(
-                if (enabled) {
-                    Modifier
-                        .pointerInput(valueRange, paddingPx) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                isDragging = true
-                                val completed = verticalDrag(down.id) { change ->
-                                    change.consume()
-                                    emitFromY(change.position.y, size.height)
-                                }
-                                isDragging = false
-                                if (completed) {
-                                    latestOnFinished()
-                                } else {
-                                    latestOnFinished()
-                                }
-                            }
-                        }
-                        .pointerInput(valueRange, paddingPx) {
-                            detectTapGestures(
-                                onDoubleTap = { latestOnDoubleTap() },
-                                onTap = { offset ->
-                                    emitFromY(offset.y, size.height)
-                                    latestOnFinished()
-                                }
-                            )
-                        }
-                } else Modifier
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        val totalRange = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
-        val fraction = ((displayedValue - valueRange.start) / totalRange).coerceIn(0f, 1f)
-
-        Canvas(modifier = Modifier.fillMaxSize().padding(vertical = verticalPadding)) {
-            val w = size.width
-            val h = size.height
-            val trackWidth = 8.dp.toPx()
-            val thumbW = 20.dp.toPx()
-            val thumbH = 12.dp.toPx()
-            val trackX = w / 2f
-
-            drawLine(
-                color = trackBgColor,
-                start = Offset(trackX, 0f),
-                end = Offset(trackX, h),
-                strokeWidth = trackWidth,
-                cap = StrokeCap.Round
-            )
-
-            val zeroFraction = ((0f - valueRange.start) / totalRange).coerceIn(0f, 1f)
-            val zeroY = h * (1f - zeroFraction)
-            val thumbY = h * (1f - fraction)
-
-            drawLine(
-                color = zeroTickColor,
-                start = Offset(trackX - 8.dp.toPx(), zeroY),
-                end = Offset(trackX + 8.dp.toPx(), zeroY),
-                strokeWidth = 1.5.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-
-            drawLine(
-                color = activeTrackColor,
-                start = Offset(trackX, zeroY),
-                end = Offset(trackX, thumbY),
-                strokeWidth = trackWidth,
-                cap = StrokeCap.Round
-            )
-
-            drawRoundRect(
-                color = thumbColor,
-                topLeft = Offset(trackX - thumbW / 2f, thumbY - thumbH / 2f),
-                size = Size(thumbW, thumbH),
-                cornerRadius = CornerRadius(thumbH / 2f, thumbH / 2f)
-            )
-            drawRoundRect(
-                color = thumbInnerColor.copy(alpha = if (enabled) 0.9f else 0.45f),
-                topLeft = Offset(trackX - thumbW * 0.25f, thumbY - 1.dp.toPx()),
-                size = Size(thumbW * 0.5f, 2.dp.toPx()),
-                cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
-            )
-        }
-    }
-}

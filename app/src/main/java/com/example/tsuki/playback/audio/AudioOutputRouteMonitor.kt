@@ -1,13 +1,23 @@
 package com.example.tsuki.playback.audio
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothCodecConfig
+import android.bluetooth.BluetoothCodecStatus
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -30,15 +40,28 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.example.tsuki.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 enum class AudioOutputKind {
     SPEAKER,
@@ -54,6 +77,13 @@ data class AudioOutputDevice(
     val kind: AudioOutputKind,
     val name: String,
     val typeLabel: String
+)
+
+data class BluetoothCodecInfo(
+    val codecName: String,
+    val sampleRateHz: Int = 0,
+    val bitsPerSample: Int = 0,
+    val channelMode: String? = null
 )
 
 data class AudioOutputPreference(
@@ -351,6 +381,173 @@ fun resolveCurrentAudioOutput(
     }
 }
 
+object BluetoothCodecMonitor {
+    private const val PROXY_TIMEOUT_MS = 3_000L
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _info = MutableStateFlow<BluetoothCodecInfo?>(null)
+    private var refreshJob: Job? = null
+
+    val info: StateFlow<BluetoothCodecInfo?> = _info.asStateFlow()
+
+    fun isReadSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+    fun hasPermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+
+    @Synchronized
+    fun refresh(context: Context, preferred: AudioOutputPreference?) {
+        refreshJob?.cancel()
+        refreshJob = scope.launch { _info.value = read(context.applicationContext, preferred) }
+    }
+
+    suspend fun refreshNow(context: Context, preferred: AudioOutputPreference?): BluetoothCodecInfo? {
+        synchronized(this) { refreshJob?.cancel() }
+        return withContext(Dispatchers.IO) { read(context.applicationContext, preferred) }.also { _info.value = it }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun activeA2dpAddress(context: Context, preferred: AudioOutputPreference?): String? =
+        withContext(Dispatchers.IO) {
+            val route = activeRoute(context, preferred) ?: return@withContext null
+            withA2dpDevice(context.applicationContext, route) { _, device -> device.address }
+        }
+
+    private fun activeRoute(context: Context, preferred: AudioOutputPreference?): AudioDeviceInfo? =
+        preferred?.let { resolveAudioDeviceInfo(context, it) }
+            ?: (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                ?.let { resolveSystemRoutedDeviceInfo(context, it) }
+
+    private suspend fun read(context: Context, preferred: AudioOutputPreference?): BluetoothCodecInfo? {
+        val route = activeRoute(context, preferred) ?: return null
+        return when (route.type) {
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_BLE_SPEAKER,
+            AudioDeviceInfo.TYPE_BLE_BROADCAST -> BluetoothCodecInfo(
+                codecName = "LC3",
+                sampleRateHz = route.sampleRates.maxOrNull() ?: 0,
+                bitsPerSample = route.encodings.maxOfOrNull(::pcmBits) ?: 0
+            )
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> readA2dp(context, route)
+            else -> null
+        }
+    }
+
+    private suspend fun readA2dp(context: Context, route: AudioDeviceInfo): BluetoothCodecInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return withA2dpDevice(context, route) { proxy, device ->
+            val status = BluetoothA2dp::class.java
+                .getMethod("getCodecStatus", BluetoothDevice::class.java)
+                .invoke(proxy, device) as? BluetoothCodecStatus
+            val config = status?.codecConfig ?: return@withA2dpDevice null
+            val name = codecName(config) ?: return@withA2dpDevice null
+            BluetoothCodecInfo(
+                codecName = name,
+                sampleRateHz = codecSampleRateHz(config.sampleRate),
+                bitsPerSample = codecBits(config.bitsPerSample),
+                channelMode = codecChannelMode(config.channelMode)
+            )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun <T> withA2dpDevice(
+        context: Context,
+        route: AudioDeviceInfo,
+        block: (BluetoothA2dp, BluetoothDevice) -> T?
+    ): T? {
+        if (!hasPermission(context)) return null
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return null
+        return try {
+            val proxy = withTimeoutOrNull(PROXY_TIMEOUT_MS) { awaitA2dp(context, adapter) } ?: return null
+            try {
+                val devices = proxy.connectedDevices
+                val address = extractDeviceAddress(route)
+                val name = route.productName?.toString()
+                val device = devices.firstOrNull { it.address.equals(address, ignoreCase = true) }
+                    ?: devices.firstOrNull { it.name == name }
+                    ?: devices.singleOrNull()
+                device?.let { block(proxy, it) }
+            } finally {
+                adapter.closeProfileProxy(BluetoothProfile.A2DP, proxy)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("BluetoothCodecMonitor", "A2DP codec unavailable: ${(e.cause ?: e).javaClass.simpleName}")
+            null
+        }
+    }
+
+    private suspend fun awaitA2dp(context: Context, adapter: BluetoothAdapter): BluetoothA2dp? =
+        suspendCancellableCoroutine { continuation ->
+            val listener = object : BluetoothProfile.ServiceListener {
+                override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                    if (continuation.isActive) {
+                        continuation.resume(proxy as? BluetoothA2dp)
+                    } else {
+                        adapter.closeProfileProxy(profile, proxy)
+                    }
+                }
+
+                override fun onServiceDisconnected(profile: Int) = Unit
+            }
+            if (!adapter.getProfileProxy(context, listener, BluetoothProfile.A2DP) && continuation.isActive) {
+                continuation.resume(null)
+            }
+        }
+
+    private fun codecName(config: BluetoothCodecConfig): String? {
+        if (Build.VERSION.SDK_INT >= 35) {
+            config.extendedCodecType?.codecName?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return codecNameForType(config.codecType)
+    }
+}
+
+internal fun codecNameForType(type: Int): String? = when (type) {
+    0 -> "SBC"
+    1 -> "AAC"
+    2 -> "aptX"
+    3 -> "aptX HD"
+    4 -> "LDAC"
+    5 -> "LC3"
+    6 -> "Opus"
+    else -> null
+}
+
+internal fun codecSampleRateHz(flag: Int): Int = when (flag) {
+    0x01 -> 44_100
+    0x02 -> 48_000
+    0x04 -> 88_200
+    0x08 -> 96_000
+    0x10 -> 176_400
+    0x20 -> 192_000
+    else -> 0
+}
+
+internal fun codecBits(flag: Int): Int = when (flag) {
+    0x01 -> 16
+    0x02 -> 24
+    0x04 -> 32
+    else -> 0
+}
+
+private fun codecChannelMode(flag: Int): String? = when (flag) {
+    0x01 -> "Mono"
+    0x02 -> "Stereo"
+    else -> null
+}
+
+internal fun pcmBits(encoding: Int): Int = when (encoding) {
+    AudioFormat.ENCODING_PCM_16BIT -> 16
+    AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+    AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+    else -> 0
+}
+
 private fun observeAudioRoute(context: Context, onChange: () -> Unit): () -> Unit {
     val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     val callback = object : AudioDeviceCallback() {
@@ -372,6 +569,7 @@ private fun observeAudioRoute(context: Context, onChange: () -> Unit): () -> Uni
         addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
         addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED")
+        addAction("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED")
         addAction("android.bluetooth.action.LE_AUDIO_ACTIVE_DEVICE_CHANGED")
     }
 
@@ -432,7 +630,11 @@ fun rememberAudioOutputState(
                 available = listAvailableAudioOutputs(context, preferred)
             }
         }
-        val stopObserving = observeAudioRoute(context) { refresh() }
+        val stopObserving = observeAudioRoute(context) {
+            refresh()
+            BluetoothCodecMonitor.refresh(context, preferred)
+        }
+        BluetoothCodecMonitor.refresh(context, preferred)
 
         current = resolveCurrentAudioOutput(context, preferred)
         available = listAvailableAudioOutputs(context, preferred)

@@ -29,6 +29,7 @@ class AudioOffloadPolicyTest {
         assertFalse(AudioOffloadPolicy.shouldEnableOffload(false, 0, false, false, false, 1.05f, 0, false))
         assertFalse(AudioOffloadPolicy.shouldEnableOffload(false, 0, false, false, false, 1f, 1, false))
         assertFalse(AudioOffloadPolicy.shouldEnableOffload(false, 0, false, false, false, 1f, 0, true))
+        assertFalse(AudioOffloadPolicy.shouldEnableOffload(false, 0, false, false, false, 1f, 0, false, customDspActive = true))
     }
 
     @Test

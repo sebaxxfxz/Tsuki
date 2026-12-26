@@ -20,10 +20,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Abc
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
@@ -34,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +66,10 @@ import com.example.tsuki.R
 import com.example.tsuki.data.local.PlayerPreferences
 import com.example.tsuki.domain.model.LyricsEntry
 import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.lyrics.GeminiKeyStore
+import com.example.tsuki.lyrics.LyricsRomanizer
+import com.example.tsuki.lyrics.LyricsTranslator
+import com.example.tsuki.lyrics.plainText
 import com.example.tsuki.ui.player.lyrics.InstrumentalInterludeRow
 import com.example.tsuki.ui.player.lyrics.KaraokeLyricRow
 import com.example.tsuki.ui.player.lyrics.KaraokeWordByWordView
@@ -71,10 +81,13 @@ import com.example.tsuki.ui.player.lyrics.hasWordSyncedLine
 import com.example.tsuki.ui.player.lyrics.instrumentalGapAfter
 import com.example.tsuki.ui.player.lyrics.keepCentered
 import com.example.tsuki.ui.player.lyrics.rememberSmoothPositionState
+import com.example.tsuki.util.AppLocale
+import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
+import kotlinx.coroutines.withContext
 
 private const val MANUAL_SCROLL_TIMEOUT_MS = 3_200L
 private const val MANUAL_SCROLL_DEBOUNCE_MS = 50L
@@ -116,6 +129,43 @@ fun SyncedLyricsView(
     val effectiveTextSizeSp = resolveLyricsTextSizeSp(lyricsTextSize, inlineMode)
     val lyricsLineBlur by lyricsPrefs.lyricsLineBlur.collectAsStateWithLifecycle(initialValue = true)
     val lyricsSyncOffset by lyricsPrefs.lyricsSyncOffsetMs.collectAsStateWithLifecycle(initialValue = 0)
+    val romanize by lyricsPrefs.lyricsRomanizationEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val translate by lyricsPrefs.lyricsTranslationEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val targetLanguage by lyricsPrefs.lyricsTargetLanguage.collectAsStateWithLifecycle(initialValue = PlayerPreferences.LYRICS_TARGET_LANG_AUTO)
+    val translationProvider by lyricsPrefs.lyricsTranslationProvider.collectAsStateWithLifecycle(initialValue = PlayerPreferences.LYRICS_TRANSLATION_GOOGLE)
+    val translator = remember(context) { LyricsTranslator(context.filesDir) }
+    var displayLyrics by remember(currentLyrics) { mutableStateOf(currentLyrics) }
+    var translating by remember { mutableStateOf(false) }
+    var translationFailed by remember { mutableStateOf(false) }
+    var translationAttempt by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(currentLyrics, romanize, translate, targetLanguage, translationProvider, translationAttempt) {
+        translationFailed = false
+        val base = if (romanize) {
+            withContext(Dispatchers.Default) { LyricsRomanizer.romanizeAll(currentLyrics) }
+        } else {
+            currentLyrics
+        }
+        displayLyrics = base
+        if (!translate || base.isEmpty()) return@LaunchedEffect
+        translating = true
+        try {
+            val target = if (targetLanguage == PlayerPreferences.LYRICS_TARGET_LANG_AUTO) {
+                AppLocale.resolveTag(AppLocale.readStored(context))
+            } else {
+                targetLanguage
+            }
+            val geminiKey = if (translationProvider == PlayerPreferences.LYRICS_TRANSLATION_GEMINI) GeminiKeyStore(context).read() else null
+            displayLyrics = translator.translate(base, resolvedVideoId, target, geminiKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            translationFailed = true
+        } finally {
+            translating = false
+        }
+    }
+
     val fadeModifier = if (verticalFade) {
         Modifier
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
@@ -146,7 +196,7 @@ fun SyncedLyricsView(
     fun toggleVerse(index: Int) {
         if (index in selectedIndices) {
             selectedIndices = selectedIndices - index
-        } else if (selectedIndices.size < MAX_SHARED_VERSES && currentLyrics.getOrNull(index)?.shareText()?.isNotBlank() == true) {
+        } else if (selectedIndices.size < MAX_SHARED_VERSES && currentLyrics.getOrNull(index)?.plainText()?.isNotBlank() == true) {
             selectedIndices = selectedIndices + index
         }
     }
@@ -241,7 +291,7 @@ fun SyncedLyricsView(
             }
         } else if (currentLyrics.hasWordSyncedLine()) {
             KaraokeWordByWordView(
-                lyrics = currentLyrics,
+                lyrics = displayLyrics,
                 basePositionMs = livePositionProvider ?: { currentPositionMs },
                 isPlaying = isPlaying,
                 playbackSpeed = playbackSpeed,
@@ -301,7 +351,7 @@ fun SyncedLyricsView(
                 }
                 val hasCentered = remember(listState) { booleanArrayOf(false) }
 
-                LaunchedEffect(listState, activeIndex, browsing) {
+                LaunchedEffect(listState, activeIndex, browsing, displayLyrics) {
                     if (browsing || activeIndex < 0) return@LaunchedEffect
                     val animate = hasCentered[0]
                     hasCentered[0] = true
@@ -322,7 +372,7 @@ fun SyncedLyricsView(
                         key = { index -> "${currentLyrics[index].time}_$index" },
                         contentType = { "lyric" }
                     ) { index ->
-                        val entry = currentLyrics[index]
+                        val entry = displayLyrics[index]
                         val distance = if (!hasTiming) 0 else if (activeIndex >= 0) abs(index - activeIndex) else 1
 
                         Column {
@@ -348,6 +398,60 @@ fun SyncedLyricsView(
                                 LineInterlude(gap, livePositionProvider ?: { currentPositionMs }, lyricsSyncOffset, isPlaying, playbackSpeed, accentColor)
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        if (translating) {
+            LoadingIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).size(32.dp)
+            )
+        } else if (translationFailed) {
+            FilledTonalIconButton(
+                onClick = { translationAttempt++ },
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.lyrics_translate_retry))
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isManualScrolling && !selectionMode && currentLyrics.isNotEmpty(),
+            enter = slideInVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it } +
+                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+            exit = slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it } +
+                fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(12.dp)
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    FilledTonalIconToggleButton(
+                        checked = romanize,
+                        onCheckedChange = { enabled ->
+                            lastScrollTime = System.currentTimeMillis()
+                            coroutineScope.launch { lyricsPrefs.setLyricsRomanizationEnabled(enabled) }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Abc, contentDescription = stringResource(R.string.lyrics_romanize_title))
+                    }
+                    FilledTonalIconToggleButton(
+                        checked = translate,
+                        onCheckedChange = { enabled ->
+                            lastScrollTime = System.currentTimeMillis()
+                            coroutineScope.launch { lyricsPrefs.setLyricsTranslationEnabled(enabled) }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Translate, contentDescription = stringResource(R.string.lyrics_translate_title))
                     }
                 }
             }
@@ -399,7 +503,7 @@ fun SyncedLyricsView(
                     Button(
                         onClick = {
                             currentTrack?.let { track ->
-                                shareCard = track to selectedIndices.sorted().map { currentLyrics[it].shareText() }
+                                shareCard = track to selectedIndices.sorted().map { currentLyrics[it].plainText() }
                             }
                         },
                         enabled = selectedIndices.isNotEmpty() && currentTrack != null
@@ -447,9 +551,6 @@ fun SyncedLyricsView(
         }
     }
 }
-
-private fun LyricsEntry.shareText(): String =
-    text.ifBlank { words.orEmpty().joinToString("") { it.text } }.trim()
 
 @Composable
 private fun LineInterlude(

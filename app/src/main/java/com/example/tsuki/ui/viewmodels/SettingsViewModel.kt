@@ -5,6 +5,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.tsuki.data.local.AppThemeMode
 import com.example.tsuki.data.local.AppearancePreferences
+import com.example.tsuki.data.local.AutomationPreferences
+import com.example.tsuki.data.local.AutomationSettings
+import com.example.tsuki.data.local.AiContentFilter
+import com.example.tsuki.data.local.AiFilterConfig
 import com.example.tsuki.data.local.DarkModeSetting
 import com.example.tsuki.data.local.HomePreferences
 import com.example.tsuki.data.local.PlayerPreferences
@@ -89,7 +93,8 @@ class SettingsViewModel(
     private val lyricsHelper: LyricsHelper,
     private val scanner: com.example.tsuki.data.local.LocalAudioScanner,
     private val watchHistoryManager: com.example.tsuki.data.local.WatchHistoryManager,
-    discordAuthStore: com.example.tsuki.discord.DiscordAuthStore
+    discordAuthStore: com.example.tsuki.discord.DiscordAuthStore,
+    private val automationPrefs: AutomationPreferences
 ) : AndroidViewModel(application) {
 
     private val spotifyAuthManager = com.example.tsuki.spotify.SpotifyAuthManager(application)
@@ -123,6 +128,92 @@ class SettingsViewModel(
             _backupEvents.emit(
                 if (success) SettingsBackupEvent.ExportSuccess else SettingsBackupEvent.ExportFailure
             )
+        }
+    }
+
+    val automation: StateFlow<AutomationSettings> =
+        automationPrefs.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AutomationSettings())
+
+    val aiFilter: StateFlow<AiFilterConfig> =
+        homePrefs.aiFilterConfig.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiFilterConfig())
+
+    private val _backupRunning = MutableStateFlow(false)
+    val backupRunning: StateFlow<Boolean> = _backupRunning
+
+    fun setFilterAiMusic(enabled: Boolean) {
+        viewModelScope.launch { homePrefs.setFilterAiMusic(enabled) }
+    }
+
+    fun hideAiArtist(name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch { homePrefs.hideAiArtist(AiContentFilter.hiddenEntry(name)) }
+    }
+
+    fun unhideAiArtist(entry: String) {
+        viewModelScope.launch { homePrefs.unhideAiArtist(entry) }
+    }
+
+    fun setSmartDownloadsEnabled(enabled: Boolean) = updateSmartDownloads { setSmartEnabled(enabled) }
+
+    fun setSmartDownloadsMaxTracks(count: Int) = updateSmartDownloads { setSmartMaxTracks(count) }
+
+    fun setSmartDownloadsMaxMb(megabytes: Int) = updateSmartDownloads { setSmartMaxMb(megabytes) }
+
+    fun setSmartDownloadsCharging(required: Boolean) = updateSmartDownloads { setSmartRequiresCharging(required) }
+
+    fun setAutoBackupEnabled(enabled: Boolean) = updateAutoBackup { setBackupEnabled(enabled) }
+
+    fun setAutoBackupDays(days: Int) = updateAutoBackup { setBackupIntervalDays(days) }
+
+    private fun updateSmartDownloads(change: suspend AutomationPreferences.() -> Unit) {
+        viewModelScope.launch {
+            automationPrefs.change()
+            com.example.tsuki.playback.SmartDownloadsScheduler.apply(
+                getApplication(),
+                automationPrefs.settings.first(),
+                androidx.work.ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+            )
+        }
+    }
+
+    private fun updateAutoBackup(change: suspend AutomationPreferences.() -> Unit) {
+        viewModelScope.launch {
+            automationPrefs.change()
+            com.example.tsuki.data.backup.ScheduledBackupScheduler.apply(
+                getApplication(),
+                automationPrefs.settings.first(),
+                androidx.work.ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE
+            )
+        }
+    }
+
+    fun setAutoBackupFolder(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            if (runCatching { resolver.takePersistableUriPermission(uri, flags) }.isFailure) {
+                _backupEvents.emit(SettingsBackupEvent.ExportFailure)
+                return@launch
+            }
+            val previous = automationPrefs.settings.first().backupFolderUri
+            automationPrefs.setBackupFolder(uri.toString())
+            if (previous != null && previous != uri.toString()) {
+                runCatching { resolver.releasePersistableUriPermission(android.net.Uri.parse(previous), flags) }
+            }
+        }
+    }
+
+    fun backupNow() {
+        if (_backupRunning.value) return
+        _backupRunning.value = true
+        viewModelScope.launch {
+            try {
+                val saved = com.example.tsuki.data.backup.ScheduledBackup.run(getApplication())
+                _backupEvents.emit(if (saved) SettingsBackupEvent.ExportSuccess else SettingsBackupEvent.ExportFailure)
+            } finally {
+                _backupRunning.value = false
+            }
         }
     }
 
@@ -269,7 +360,15 @@ class SettingsViewModel(
         val lineBlur: Boolean,
         val progressBarStyle: ProgressBarStyle,
         val seekExtra: Boolean,
-        val syncOffset: Int
+        val syncOffset: Int,
+        val language: LyricsLanguageData = LyricsLanguageData()
+    )
+
+    private data class LyricsLanguageData(
+        val romanization: Boolean = true,
+        val translation: Boolean = false,
+        val targetLanguage: String = PlayerPreferences.LYRICS_TARGET_LANG_AUTO,
+        val provider: String = PlayerPreferences.LYRICS_TRANSLATION_GOOGLE
     )
 
     private data class SyncSettingsData(
@@ -297,6 +396,15 @@ class SettingsViewModel(
         )
     }
 
+    private val lyricsLanguage = combine(
+        playerPrefs.lyricsRomanizationEnabled,
+        playerPrefs.lyricsTranslationEnabled,
+        playerPrefs.lyricsTargetLanguage,
+        playerPrefs.lyricsTranslationProvider
+    ) { romanization, translation, target, provider ->
+        LyricsLanguageData(romanization, translation, target, provider)
+    }
+
     private val lyricsDisplay = combine(
         playerPrefs.lyricsTextSize,
         playerPrefs.lyricsLineBlur,
@@ -305,7 +413,7 @@ class SettingsViewModel(
         playerPrefs.lyricsSyncOffsetMs
     ) { textSize, lineBlur, barStyle, seekExtra, syncOffset ->
         LyricsDisplayData(textSize, lineBlur, barStyle, seekExtra, syncOffset)
-    }
+    }.combine(lyricsLanguage) { display, language -> display.copy(language = language) }
 
     private val syncSettings = combine(
         playerPrefs.syncLikedEnabled,
@@ -342,6 +450,10 @@ class SettingsViewModel(
             refreshRateMode = ap.refreshRateMode,
             lyricsTextSize = l.textSize,
             lyricsLineBlur = l.lineBlur,
+            lyricsRomanization = l.language.romanization,
+            lyricsTranslation = l.language.translation,
+            lyricsTargetLanguage = l.language.targetLanguage,
+            lyricsTranslationProvider = l.language.provider,
             progressBarStyle = l.progressBarStyle,
             seekExtraSeconds = l.seekExtra,
             lyricsSyncOffsetMs = l.syncOffset,
@@ -689,6 +801,22 @@ class SettingsViewModel(
         viewModelScope.launch {
             playerPrefs.setLyricsLineBlur(enabled)
         }
+    }
+
+    fun setLyricsRomanization(enabled: Boolean) {
+        viewModelScope.launch { playerPrefs.setLyricsRomanizationEnabled(enabled) }
+    }
+
+    fun setLyricsTranslation(enabled: Boolean) {
+        viewModelScope.launch { playerPrefs.setLyricsTranslationEnabled(enabled) }
+    }
+
+    fun setLyricsTargetLanguage(tag: String) {
+        viewModelScope.launch { playerPrefs.setLyricsTargetLanguage(tag) }
+    }
+
+    fun setLyricsTranslationProvider(provider: String) {
+        viewModelScope.launch { playerPrefs.setLyricsTranslationProvider(provider) }
     }
 
     fun setLyricsSyncOffsetMs(offset: Int) {

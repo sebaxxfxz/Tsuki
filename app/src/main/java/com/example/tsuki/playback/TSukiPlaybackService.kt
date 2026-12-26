@@ -42,11 +42,14 @@ import com.google.common.collect.ImmutableList
 import com.example.tsuki.MainActivity
 import com.example.tsuki.R
 import com.example.tsuki.playback.audio.AudioOutputPreference
+import com.example.tsuki.playback.audio.BitPerfectMode
 import com.example.tsuki.playback.audio.DeviceEqProfile
+import com.example.tsuki.playback.audio.DspBypass
 import com.example.tsuki.playback.audio.activeAudioOutputFlow
 import com.example.tsuki.playback.audio.buildDeviceEqKey
 import com.example.tsuki.playback.audio.resolveAudioDeviceInfo
 import com.example.tsuki.playback.audio.resolveDeviceEqProfile
+import com.example.tsuki.playback.audio.resolveSystemRoutedDeviceInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,6 +74,9 @@ class TSukiPlaybackService : MediaLibraryService() {
 
     companion object {
         const val COMMAND_SET_AUDIO_OUTPUT = "com.example.tsuki.SET_AUDIO_OUTPUT"
+        const val COMMAND_CAST_SELECT = "com.example.tsuki.CAST_SELECT"
+        const val COMMAND_CAST_DISCONNECT = "com.example.tsuki.CAST_DISCONNECT"
+        const val EXTRA_CAST_DEVICE_ID = "cast_device_id"
         const val EXTRA_AUDIO_OUTPUT_AUTO = "auto"
         private const val ANDROID_AUTO_PACKAGE = "com.google.android.projection.gearhead"
         const val EXTRA_AUDIO_DEVICE_TYPE = "device_type"
@@ -154,6 +160,9 @@ class TSukiPlaybackService : MediaLibraryService() {
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var playerCache: androidx.media3.datasource.cache.Cache? = null
     lateinit var player: ExoPlayer
+    private var remotePlayer: Player? = null
+    val isCasting: Boolean get() = remotePlayer != null
+    private val castCoordinator by lazy { com.example.tsuki.di.koinGet<com.example.tsuki.playback.cast.CastCoordinator>() }
     @Volatile var primaryDjFilter: com.example.tsuki.playback.audio.DjTransitionFilterAudioProcessor? = null
     @Volatile var singleClockMixProcessor: com.example.tsuki.playback.audio.SingleClockMixAudioProcessor? = null
     private var serviceScope: CoroutineScope? = null
@@ -291,9 +300,10 @@ class TSukiPlaybackService : MediaLibraryService() {
     private fun repromoteForeground() {
         val notification = lastMediaNotification ?: return
         if (!::player.isInitialized) return
+        val active = remotePlayer ?: player
         try {
-            if (player.mediaItemCount == 0) return
-            if (!(isTransitioningTrack || player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING))) return
+            if (active.mediaItemCount == 0) return
+            if (!(isTransitioningTrack || active.isPlaying || (active.playWhenReady && active.playbackState == Player.STATE_BUFFERING))) return
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 startForeground(1001, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else {
@@ -302,6 +312,21 @@ class TSukiPlaybackService : MediaLibraryService() {
         } catch (e: Exception) {
             android.util.Log.w("TSukiPlaybackService", "repromoteForeground failed: ${e.javaClass.simpleName}: ${e.message}")
         }
+    }
+
+    private suspend fun updateBitPerfect(enabled: Boolean, preferred: AudioOutputPreference?) {
+        val device = preferred?.let { resolveAudioDeviceInfo(this, it) }
+            ?: resolveSystemRoutedDeviceInfo(this, getSystemService(AudioManager::class.java))
+        if (!BitPerfectMode.update(this, enabled, device)) return
+        applyDspBypass(BitPerfectMode.state.value.isBypassingDsp)
+        withContext(Dispatchers.Main) {
+            runCatching { player.setAudioSessionId(C.AUDIO_SESSION_ID_UNSET) }
+        }
+    }
+
+    private fun applyDspBypass(active: Boolean) {
+        DspBypass.active = active
+        AudioEqualizerHelper.setBypassed(active)
     }
 
     fun disableAudioOffloadForSession() {
@@ -372,11 +397,13 @@ class TSukiPlaybackService : MediaLibraryService() {
                 return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioOutputProvider(com.example.tsuki.playback.audio.BitPerfectMode.outputProvider(context))
                     .setAudioProcessorChain(
                         com.example.tsuki.playback.audio.SafeAudioProcessorChain(
                             arrayOf(
                                 djFilter,
                                 mixProcessor,
+                                com.example.tsuki.playback.audio.SpatialDspAudioProcessor(),
                                 com.example.tsuki.playback.audio.SleepFadeAudioProcessor(),
                                 com.example.tsuki.playback.audio.NormalizationAudioProcessor()
                             )
@@ -397,6 +424,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             .setSeekForwardIncrementMs(5000)
             .build()
         player.trackSinkLatency(mixProcessor)
+        player.addAnalyticsListener(AudioDiagnosticsListener(player))
 
         val eqPrefs = com.example.tsuki.data.local.PlayerPreferences(this)
         serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -451,7 +479,12 @@ class TSukiPlaybackService : MediaLibraryService() {
                 }.collect(::applyEqProfile)
             }
             serviceScope?.launch {
-                eqPrefs.skipSilenceEnabled.collect { enabled ->
+                eqPrefs.spatialDsp.collect { com.example.tsuki.playback.audio.SpatialDspSettings.config = it }
+            }
+            serviceScope?.launch {
+                combine(eqPrefs.skipSilenceEnabled, BitPerfectMode.state) { enabled, bitPerfect ->
+                    enabled && !bitPerfect.isBypassingDsp
+                }.distinctUntilChanged().collect { enabled ->
                     withContext(Dispatchers.Main) {
                         player.skipSilenceEnabled = enabled
                     }
@@ -459,6 +492,18 @@ class TSukiPlaybackService : MediaLibraryService() {
             }
         } catch (e: Exception) {
             android.util.Log.w("TSukiPlaybackService", "EQ init failed: ${e.message}")
+        }
+
+        if (BitPerfectMode.isPlatformSupported()) {
+            serviceScope?.launch {
+                combine(
+                    eqPrefs.bitPerfectEnabled,
+                    eqPrefs.preferredAudioOutput.distinctUntilChanged(),
+                    activeAudioOutputFlow(this@TSukiPlaybackService, eqPrefs.preferredAudioOutput)
+                ) { enabled, preferred, _ -> enabled to preferred }.collect { (enabled, preferred) ->
+                    updateBitPerfect(enabled, preferred)
+                }
+            }
         }
 
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
@@ -605,7 +650,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             context = this,
             player = { delegatingForwardingPlayer },
             isCarConnected = {
-                mediaLibrarySession?.connectedControllers
+                isCasting || mediaLibrarySession?.connectedControllers
                     ?.any { it.packageName == ANDROID_AUTO_PACKAGE } == true
             }
         )
@@ -747,12 +792,16 @@ class TSukiPlaybackService : MediaLibraryService() {
                 controller.sleepTimerState.map { it.endsAtMillis != null }.distinctUntilChanged()
             ) { params, sleepActive -> params to sleepActive }
             combine(
-                eqPrefs.eqEnabled,
+                combine(
+                    eqPrefs.eqEnabled,
+                    eqPrefs.spatialDsp.map { it.isActive },
+                    BitPerfectMode.state.map { it.isBypassingDsp }
+                ) { eqOn, dspActive, bypass -> eqOn to (dspActive || bypass) },
                 eqPrefs.loudnessNormalizerLevel,
                 eqPrefs.skipSilenceEnabled,
                 eqPrefs.crossfadeEnabled,
                 playbackParamsFlow
-            ) { eqOn, normLevel, skipSilence, crossfadeOn, (params, sleepActive) ->
+            ) { (eqOn, dspActive), normLevel, skipSilence, crossfadeOn, (params, sleepActive) ->
                 val (isVideo, speed, pitch) = params
                 AudioOffloadPolicy.shouldEnableOffload(
                     eqEnabled = eqOn,
@@ -762,7 +811,8 @@ class TSukiPlaybackService : MediaLibraryService() {
                     sleepFadeActive = sleepActive,
                     playbackSpeed = speed,
                     playbackPitchSemitones = pitch,
-                    isVideoMode = isVideo
+                    isVideoMode = isVideo,
+                    customDspActive = dspActive
                 )
             }.distinctUntilChanged().collect { shouldOffload ->
                 withContext(Dispatchers.Main) {
@@ -791,10 +841,11 @@ class TSukiPlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val shouldStop = if (::player.isInitialized) {
+            val active = remotePlayer ?: player
             BackgroundTransitionPolicy.shouldStopServiceOnTaskRemoved(
-                isPlaying = player.isPlaying,
-                playWhenReady = player.playWhenReady,
-                playbackState = player.playbackState,
+                isPlaying = active.isPlaying,
+                playWhenReady = active.playWhenReady,
+                playbackState = active.playbackState,
                 isTransitioningTrack = isTransitioningTrack
             )
         } else {
@@ -805,6 +856,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             return
         }
         endTrackTransition()
+        restoreLocalPlayer(resumePlayback = false)
         if (::player.isInitialized) {
             player.pause()
             player.stop()
@@ -816,6 +868,111 @@ class TSukiPlaybackService : MediaLibraryService() {
         super.onTaskRemoved(rootIntent)
     }
 
+    fun isCurrentPlayer(candidate: ExoPlayer): Boolean = ::player.isInitialized && player === candidate
+
+    suspend fun liveDiagnostics(base: AudioDiagnosticsState): AudioDiagnosticsState {
+        val item = player.currentMediaItem
+        val local = item?.localConfiguration
+        val audioUrl = item?.mediaMetadata?.extras?.getString("audio_stream_url")?.takeIf { it.isNotBlank() }
+        val uri = audioUrl?.let(android.net.Uri::parse) ?: local?.uri
+        val cacheKey = if (audioUrl == null) local?.customCacheKey else null
+        val cache = playerCache
+        val cached = cacheKey != null && cache != null && withContext(Dispatchers.IO) {
+            runCatching {
+                val length = androidx.media3.datasource.cache.ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+                length > 0L && cache.isCached(cacheKey, 0L, length)
+            }.getOrDefault(false)
+        }
+        return base.copy(
+            itag = uri?.takeIf { it.isHierarchical }?.getQueryParameter("itag"),
+            bufferedDurationMs = player.totalBufferedDuration.coerceAtLeast(0L),
+            isCached = cached
+        )
+    }
+
+    suspend fun connectCast(deviceId: String): Boolean {
+        restoreLocalPlayer(resumePlayback = remotePlayer?.playWhenReady == true)
+        val remote = castCoordinator.connect(deviceId) {
+            serviceMainHandler.post {
+                if (isCasting) {
+                    restoreLocalPlayer(resumePlayback = false)
+                    PlayerController.peekInstance()?.postToast(getString(R.string.cast_connection_lost))
+                }
+            }
+        } ?: return false
+        if (delegatingForwardingPlayer == null || instance !== this) {
+            castCoordinator.disconnect()
+            return false
+        }
+        switchToRemotePlayer(remote)
+        return true
+    }
+
+    fun disconnectCast() {
+        restoreLocalPlayer(resumePlayback = remotePlayer?.playWhenReady == true)
+    }
+
+    private fun switchToRemotePlayer(remote: Player) {
+        val forwarding = delegatingForwardingPlayer ?: return
+        PlayerController.peekInstance()?.abortCrossfadeForExternalPlayback()
+        val item = player.currentMediaItem
+        val position = positionInfoOf(player)
+        remote.repeatMode = player.repeatMode
+        remote.shuffleModeEnabled = player.shuffleModeEnabled
+        remote.playWhenReady = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+        if (item != null) {
+            remote.setMediaItem(item, player.currentPosition.coerceAtLeast(0L))
+            remote.prepare()
+        }
+        activePlayerListener?.let(remote::addListener)
+        remotePlayer = remote
+        forwarding.swapDelegate(remote)
+        player.stop()
+        forwarding.notifyMediaItemChanged(item, Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED, position)
+        forwarding.notifyDeviceChanged()
+        volumeKeys?.update()
+    }
+
+    private fun restoreLocalPlayer(resumePlayback: Boolean) {
+        val remote = remotePlayer ?: return
+        val forwarding = delegatingForwardingPlayer ?: return
+        val controller = PlayerController.peekInstance()
+        val position = positionInfoOf(remote)
+        val resumeAt = remote.currentPosition.takeIf { it > 0L } ?: controller?.playbackTick?.value?.positionMs ?: 0L
+        val currentId = controller?.uiState?.value?.currentTrack?.id
+        val item = castCoordinator.lastItem?.takeIf { it.mediaId == currentId }
+        val repeatMode = remote.repeatMode
+        val shuffle = remote.shuffleModeEnabled
+        activePlayerListener?.let(remote::removeListener)
+        remotePlayer = null
+        player.repeatMode = repeatMode
+        player.shuffleModeEnabled = shuffle
+        player.playWhenReady = resumePlayback && item != null
+        if (item != null) {
+            player.setMediaItem(item, resumeAt)
+            player.prepare()
+        } else {
+            player.clearMediaItems()
+        }
+        forwarding.swapDelegate(player)
+        forwarding.notifyMediaItemChanged(item, Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED, position)
+        forwarding.notifyDeviceChanged()
+        castCoordinator.disconnect()
+        volumeKeys?.update()
+    }
+
+    private fun positionInfoOf(source: Player) = Player.PositionInfo(
+        null,
+        source.currentMediaItemIndex,
+        source.currentMediaItem,
+        null,
+        source.currentPeriodIndex,
+        source.currentPosition,
+        source.contentPosition,
+        source.currentAdGroupIndex,
+        source.currentAdIndexInAdGroup
+    )
+
     fun swapPlayer(newPlayer: ExoPlayer) {
         val old = player
         val listener = activePlayerListener
@@ -823,17 +980,7 @@ class TSukiPlaybackService : MediaLibraryService() {
             old.removeListener(listener)
             newPlayer.addListener(listener)
         }
-        val oldPosInfo = Player.PositionInfo(
-            null,
-            old.currentMediaItemIndex,
-            old.currentMediaItem,
-            null,
-            old.currentPeriodIndex,
-            old.currentPosition,
-            old.contentPosition,
-            old.currentAdGroupIndex,
-            old.currentAdIndexInAdGroup
-        )
+        val oldPosInfo = positionInfoOf(old)
         newPlayer.skipSilenceEnabled = old.skipSilenceEnabled
         delegatingForwardingPlayer?.swapDelegate(newPlayer)
         player = newPlayer
@@ -858,6 +1005,7 @@ class TSukiPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         endTrackTransition()
+        restoreLocalPlayer(resumePlayback = false)
         serviceMainHandler.removeCallbacksAndMessages(null)
         activePlayerListener?.let { listener ->
             if (::player.isInitialized) {
@@ -883,6 +1031,8 @@ class TSukiPlaybackService : MediaLibraryService() {
         currentPreferredAudioPref = null
         serviceScope?.let { try { it.cancel() } catch (_: Exception) {} }
         serviceScope = null
+        BitPerfectMode.update(this, enabled = false, output = null)
+        applyDspBypass(false)
         com.example.tsuki.discord.DiscordPresenceManager.clearAndStop()
         try { AudioEqualizerHelper.release() } catch (_: Exception) {}
         mediaLibrarySession?.run {

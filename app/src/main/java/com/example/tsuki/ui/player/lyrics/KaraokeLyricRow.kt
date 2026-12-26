@@ -190,71 +190,39 @@ fun KaraokeLyricRow(
                 style = textStyle
             )
         }
-        if (isActive && needsRomanization(entry.text)) {
-            val romanized by androidx.compose.runtime.produceState<String?>(
-                initialValue = romanizationCache.get(entry.text),
-                key1 = entry.text
-            ) {
-                if (value == null) {
-                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        transliterateToLatin(entry.text)
-                    }
-                }
-            }
-            val romanizedText = romanized
-            if (!romanizedText.isNullOrBlank()) {
-                Text(
-                    text = romanizedText,
-                    textAlign = textAlign,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = (textSizeSp * 0.48f).sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = (if (isSelected) textColor else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.85f),
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-        }
+        LyricSubLines(
+            romanized = entry.romanizedText,
+            translated = entry.translatedText,
+            textSizeSp = textSizeSp,
+            textAlign = textAlign,
+            color = if (isSelected) textColor else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
-private val romanizationCache = android.util.LruCache<String, String>(128)
+private const val SUB_LINE_SCALE = 0.65f
 
-private val cachedLatinTransliterator: Any? by lazy {
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-        runCatching { android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII") }.getOrNull()
-    } else null
-}
-
-private fun needsRomanization(text: String): Boolean {
-    for (i in text.indices) {
-        val codePoint = text.codePointAt(i)
-        val script = java.lang.Character.UnicodeScript.of(codePoint)
-        if (script == java.lang.Character.UnicodeScript.HAN ||
-            script == java.lang.Character.UnicodeScript.HIRAGANA ||
-            script == java.lang.Character.UnicodeScript.KATAKANA ||
-            script == java.lang.Character.UnicodeScript.HANGUL ||
-            script == java.lang.Character.UnicodeScript.CYRILLIC ||
-            script == java.lang.Character.UnicodeScript.DEVANAGARI ||
-            script == java.lang.Character.UnicodeScript.ARABIC
-        ) {
-            return true
+@Composable
+internal fun LyricSubLines(
+    romanized: String?,
+    translated: String?,
+    textSizeSp: Int,
+    textAlign: TextAlign,
+    color: Color
+) {
+    val size = textSizeSp * SUB_LINE_SCALE
+    listOf(
+        romanized to MaterialTheme.typography.bodyLarge,
+        translated to MaterialTheme.typography.titleMedium
+    ).forEach { (line, style) ->
+        if (!line.isNullOrBlank()) {
+            Text(
+                text = line,
+                textAlign = textAlign,
+                color = color,
+                style = style.copy(fontSize = size.sp, lineHeight = (size * 1.3f).sp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+            )
         }
     }
-    return false
-}
-
-private fun transliterateToLatin(text: String): String? {
-    romanizationCache.get(text)?.let { return it }
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-        val result = runCatching {
-            val transliterator = cachedLatinTransliterator as? android.icu.text.Transliterator ?: return null
-            transliterator.transliterate(text).takeIf { it.isNotBlank() && it != text }
-        }.getOrNull()
-        if (result != null) {
-            romanizationCache.put(text, result)
-        }
-        return result
-    }
-    return null
 }

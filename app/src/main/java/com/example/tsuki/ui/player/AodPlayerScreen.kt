@@ -1,6 +1,5 @@
 package com.example.tsuki.ui.player
 
-import com.example.tsuki.ui.theme.tabularNums
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -10,22 +9,31 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioManager
+import android.os.BatteryManager
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandIn
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,81 +41,165 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Battery3Bar
+import androidx.compose.material.icons.rounded.Battery5Bar
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryFull
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.stringResource
-import com.example.tsuki.R
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.media3.common.Player
 import coil3.compose.AsyncImage
-import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.R
 import com.example.tsuki.domain.model.LyricsEntry
-import com.example.tsuki.ui.components.M3MotionTokens
+import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.playback.audio.AudioOutputDevice
+import com.example.tsuki.playback.audio.icon
+import com.example.tsuki.ui.components.M3WavySlider
+import com.example.tsuki.ui.components.rememberHiResImageModel
+import com.example.tsuki.ui.theme.tabularNums
 import com.example.tsuki.util.DisplayRefreshRateManager
-import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val AUTO_DIM_TIMEOUT_MS = 5000L
-private const val AUTO_DIM_ALPHA = 0.25f
+private const val AUTO_DIM_ALPHA = 0.55f
 private const val DIM_BRIGHTNESS = 0.15f
 private const val PAUSED_SCREEN_ON_TIMEOUT_MS = 15_000L
 private const val SHAKE_THRESHOLD = 32f
-private const val SLIDE_MAX_PX = 360f
+private const val SLIDE_COMPLETE_FRACTION = 0.85f
+private const val MINUTE_MS = 60_000L
+internal const val AOD_PIXEL_SHIFT_MAX_DP = 8
 
-private fun formatAodTime(ms: Long): String {
-    val validMs = ms.coerceAtLeast(0L)
-    val totalSeconds = validMs / 1000
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return String.format(java.util.Locale.US, "%d:%02d", minutes, seconds)
+private val AodPillColor = Color.White.copy(alpha = 0.10f)
+private val AodMutedColor = Color.White.copy(alpha = 0.65f)
+
+internal data class AodLyricLines(val current: String?, val next: String?)
+
+private data class AodBattery(val percent: Int, val isCharging: Boolean)
+
+internal fun formatAodTime(ms: Long): String {
+    val totalSeconds = ms.coerceAtLeast(0L) / 1000
+    return String.format(Locale.US, "%d:%02d", totalSeconds / 60, totalSeconds % 60)
 }
 
+internal fun computeAodPixelShift(minuteTick: Int): DpOffset = DpOffset(
+    x = (AOD_PIXEL_SHIFT_MAX_DP * sin(minuteTick * 0.7)).dp,
+    y = (AOD_PIXEL_SHIFT_MAX_DP * cos(minuteTick * 0.45)).dp
+)
+
+internal fun resolveAodLyricLines(lyrics: List<LyricsEntry>, positionMs: Long): AodLyricLines? {
+    if (lyrics.isEmpty() || lyrics.last().time <= 0L) return null
+    val found = lyrics.binarySearch { it.time.compareTo(positionMs) }
+    var index = if (found >= 0) found else -found - 2
+    while (index in 0 until lyrics.lastIndex && lyrics[index + 1].time <= positionMs) index++
+    return AodLyricLines(
+        current = lyrics.getOrNull(index)?.text?.trim()?.takeIf { it.isNotEmpty() },
+        next = (index + 1..lyrics.lastIndex).firstNotNullOfOrNull { i ->
+            lyrics[i].text.trim().takeIf { it.isNotEmpty() }
+        }
+    )
+}
+
+internal fun resolveAodNextTrack(
+    queue: List<MediaTrack>,
+    queueIndex: Int,
+    shuffleEnabled: Boolean,
+    repeatMode: Int
+): MediaTrack? {
+    if (shuffleEnabled || repeatMode == Player.REPEAT_MODE_ONE || queueIndex !in queue.indices) return null
+    return queue.getOrNull(queueIndex + 1)
+        ?: queue.first().takeIf { repeatMode == Player.REPEAT_MODE_ALL && queue.size > 1 }
+}
+
+private fun Intent?.toAodBattery(): AodBattery? {
+    val level = this?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+    val scale = this?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+    if (level < 0 || scale <= 0) return null
+    val status = this?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+    return AodBattery(
+        percent = level * 100 / scale,
+        isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+    )
+}
+
+private fun AodBattery.icon(): ImageVector = when {
+    isCharging -> Icons.Rounded.BatteryChargingFull
+    percent >= 80 -> Icons.Rounded.BatteryFull
+    percent >= 50 -> Icons.Rounded.Battery5Bar
+    percent >= 20 -> Icons.Rounded.Battery3Bar
+    else -> Icons.Rounded.BatteryAlert
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AodPlayerScreen(
     track: MediaTrack,
@@ -116,6 +208,11 @@ fun AodPlayerScreen(
     positionMs: () -> Long,
     durationMs: () -> Long,
     accentColor: Color,
+    nextTrack: MediaTrack?,
+    audioOutputDevice: AudioOutputDevice,
+    isAudioOutputOpen: Boolean,
+    sleepRemainingMs: Long?,
+    onOpenAudioOutput: () -> Unit,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -123,12 +220,11 @@ fun AodPlayerScreen(
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     var isLocked by remember { mutableStateOf(false) }
     var lastInteractionAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isDimmed by remember { mutableStateOf(false) }
-    var batteryLevel by remember { mutableIntStateOf(-1) }
-    var clockStyle by remember { mutableIntStateOf(0) }
+    var isTouching by remember { mutableStateOf(false) }
+    var battery by remember { mutableStateOf<AodBattery?>(null) }
 
     val activity = remember(context) {
         var currentContext = context
@@ -190,8 +286,8 @@ fun AodPlayerScreen(
         }
     }
 
-    LaunchedEffect(lastInteractionAt, isLocked) {
-        if (!isDimmed) {
+    LaunchedEffect(lastInteractionAt, isLocked, isTouching, isAudioOutputOpen) {
+        if (!isDimmed && !isTouching && !isAudioOutputOpen) {
             val timeout = if (isLocked) 3000L else AUTO_DIM_TIMEOUT_MS
             delay(timeout)
             isDimmed = true
@@ -235,11 +331,11 @@ fun AodPlayerScreen(
     DisposableEffect(Unit) {
         val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         val initialSticky = context.registerReceiver(null, filter)
-        batteryLevel = initialSticky?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        battery = initialSticky.toAodBattery()
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                batteryLevel = intent?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                battery = intent.toAodBattery()
             }
         }
         androidx.core.content.ContextCompat.registerReceiver(
@@ -255,378 +351,447 @@ fun AodPlayerScreen(
         if (isLocked) resetInteraction() else onExit()
     }
 
+    val isAmbient = isDimmed || isLocked
+    val motion = MaterialTheme.motionScheme
     val contentAlpha by animateFloatAsState(
         targetValue = if (isDimmed) AUTO_DIM_ALPHA else 1f,
-        animationSpec = tween(M3MotionTokens.DurationLong2),
+        animationSpec = motion.slowEffectsSpec(),
         label = "aodContentFade"
     )
-
-    val unlockSlideProgress = remember { mutableStateOf(0f) }
-    val audioManager = remember {
-        context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+    val nowMs by produceState(System.currentTimeMillis()) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(MINUTE_MS - value % MINUTE_MS)
+        }
     }
+    val shiftTarget = computeAodPixelShift((nowMs / MINUTE_MS).toInt())
+    val shiftX by animateDpAsState(shiftTarget.x, motion.slowSpatialSpec(), label = "aodShiftX")
+    val shiftY by animateDpAsState(shiftTarget.y, motion.slowSpatialSpec(), label = "aodShiftY")
+
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     var volumeOverlayText by remember { mutableStateOf<String?>(null) }
-    var seekOverlaySeconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(volumeOverlayText) {
         if (volumeOverlayText != null) {
-            kotlinx.coroutines.delay(1200L)
+            delay(1200L)
             volumeOverlayText = null
         }
     }
+    val latestOnPlayPause by rememberUpdatedState(onPlayPause)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(isPlaying, isLocked) {
+            .pointerInput(isLocked) {
                 detectTapGestures(
                     onTap = { resetInteraction() },
                     onDoubleTap = {
                         resetInteraction()
-                        if (!isLocked) onPlayPause()
+                        if (!isLocked) latestOnPlayPause()
                     }
                 )
             }
-            .pointerInput(isLocked) {
-                var volumeAccum = 0f
+            .pointerInput(Unit) {
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    awaitFirstDown(requireUnconsumed = false)
+                    if (isLocked) return@awaitEachGesture
+                    isTouching = true
+                    resetInteraction()
+                    do {
+                        val event = awaitPointerEvent()
+                    } while (event.changes.any { it.pressed })
+                    isTouching = false
+                    resetInteraction()
+                }
+            }
+            .pointerInput(isLocked) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
                     if (isLocked) return@awaitEachGesture
                     var isVerticalDrag = false
-                    volumeAccum = 0f
+                    var dragX = 0f
+                    var dragY = 0f
+                    var volumeAccum = 0f
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: break
+                        if (!isVerticalDrag && change.isConsumed) break
+                        val delta = change.positionChange()
                         if (!isVerticalDrag) {
-                            if (kotlin.math.abs(change.positionChange().y) > kotlin.math.abs(change.positionChange().x) * 1.4f &&
-                                kotlin.math.abs(change.positionChange().y) > 8f
-                            ) isVerticalDrag = true else if (change.isConsumed) break
+                            dragX += delta.x
+                            dragY += delta.y
+                            isVerticalDrag = abs(dragY) > viewConfiguration.touchSlop && abs(dragY) > abs(dragX) * 1.4f
                         }
                         if (isVerticalDrag) {
                             change.consume()
-                            volumeAccum += change.positionChange().y
-                            val maxVol = audioManager?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) ?: 15
+                            volumeAccum += delta.y
+                            val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
                             val step = size.height / (maxVol * 2.2f)
-                            if (kotlin.math.abs(volumeAccum) >= step) {
+                            if (abs(volumeAccum) >= step) {
                                 val steps = (volumeAccum / step).toInt()
                                 volumeAccum -= steps * step
-                                val current = audioManager?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: 0
+                                val current = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
                                 val newVol = (current - steps).coerceIn(0, maxVol)
-                                audioManager?.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, newVol, 0)
+                                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
                                 volumeOverlayText = "${(newVol.toFloat() / maxVol * 100).toInt()}%"
-                                resetInteraction()
                             }
                         }
-                        if (event.changes.all { !it.pressed }) break
+                        if (event.changes.none { it.pressed }) break
                     }
                 }
             }
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = contentAlpha }
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 32.dp, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .graphicsLayer {
+                    alpha = contentAlpha
+                    translationX = shiftX.toPx()
+                    translationY = shiftY.toPx()
+                }
+                .safeDrawingPadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
         ) {
-            AodClockWidget(
-                styleIndex = clockStyle,
-                batteryLevel = batteryLevel,
-                accentColor = accentColor,
-                onClick = { clockStyle = (clockStyle + 1) % 4; resetInteraction() }
+            val isLandscape = maxWidth > maxHeight
+            val clockSize by animateDpAsState(
+                targetValue = when {
+                    isLandscape -> if (isAmbient) 112.dp else 80.dp
+                    maxHeight < 620.dp -> if (isAmbient) 112.dp else 64.dp
+                    else -> if (isAmbient) 136.dp else 88.dp
+                },
+                animationSpec = motion.defaultSpatialSpec(),
+                label = "aodClockSize"
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            val statusRow: @Composable () -> Unit = {
+                AodStatusRow(
+                    battery = battery,
+                    audioOutputDevice = audioOutputDevice,
+                    sleepRemainingMs = sleepRemainingMs,
+                    onOpenAudioOutput = onOpenAudioOutput,
+                    onExit = onExit
+                )
+            }
+            val header: @Composable () -> Unit = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AodClock(nowMs = nowMs, digitSize = clockSize, accentColor = accentColor)
+                    AodReveal(visible = !isAmbient) {
+                        AodArtwork(
+                            url = track.artworkUrl,
+                            size = clockSize * 1.8f,
+                            accentColor = accentColor,
+                            modifier = Modifier.padding(start = 20.dp)
+                        )
+                    }
+                }
+            }
+            val nowPlaying: @Composable () -> Unit = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleLargeEmphasized,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AodMutedColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    AodLyrics(lyrics = lyrics, positionMs = positionMs, accentColor = accentColor, showNext = !isAmbient)
+                    Spacer(Modifier.height(8.dp))
+                    Crossfade(targetState = isAmbient, animationSpec = motion.defaultEffectsSpec(), label = "aodProgress") { ambient ->
+                        if (ambient) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    val duration = durationMs()
+                                    if (duration > 0L) (positionMs().toFloat() / duration).coerceIn(0f, 1f) else 0f
+                                },
+                                color = accentColor,
+                                trackColor = Color.White.copy(alpha = 0.2f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp)
+                            )
+                        } else {
+                            AodSliderSection(
+                                positionMs = positionMs,
+                                durationMs = durationMs,
+                                accentColor = accentColor,
+                                isPlaying = isPlaying,
+                                onSeek = onSeek
+                            )
+                        }
+                    }
+                    AodReveal(visible = !isAmbient) {
+                        AodControls(
+                            isPlaying = isPlaying,
+                            accentColor = accentColor,
+                            onPlayPause = onPlayPause,
+                            onPrevious = onPrevious,
+                            onNext = onNext
+                        )
+                    }
+                }
+            }
+            val nextPill: @Composable () -> Unit = {
+                AodReveal(visible = !isAmbient && nextTrack != null) {
+                    nextTrack?.let { AodNextPill(track = it, onClick = onNext) }
+                }
+            }
+            val lockPill: @Composable () -> Unit = {
+                AodSlidePill(
+                    text = stringResource(R.string.aod_slide_to_lock),
+                    icon = Icons.Rounded.Lock,
+                    accentColor = accentColor,
+                    onComplete = {
+                        isLocked = true
+                        resetInteraction()
+                    }
+                )
+            }
 
-            Box(contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                AodReveal(visible = !isAmbient) { statusRow() }
+                if (isLandscape) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(32.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            header()
+                            AodReveal(visible = !isAmbient) { lockPill() }
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            nowPlaying()
+                            nextPill()
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                    header()
+                    Spacer(Modifier.weight(0.5f))
+                    nowPlaying()
+                    nextPill()
+                    Spacer(Modifier.weight(1f))
+                    AodReveal(visible = !isAmbient) { lockPill() }
+                }
+            }
+
+            if (isLocked) {
                 Box(
                     modifier = Modifier
-                        .size(300.dp)
-                        .background(
-                            androidx.compose.ui.graphics.Brush.radialGradient(
-                                listOf(
-                                    accentColor.copy(alpha = if (isPlaying) 0.30f else 0.16f),
-                                    Color.Transparent
-                                )
-                            ),
-                            CircleShape
-                        )
+                        .fillMaxSize()
+                        .pointerInput(Unit) { detectTapGestures { resetInteraction() } }
                 )
-                AsyncImage(
-                    model = com.example.tsuki.ui.components.rememberHiResImageModel(track.artworkUrl),
-                    contentDescription = null,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier
-                        .size(236.dp)
-                        .background(Color(0xFF141418), RoundedCornerShape(32.dp))
-                )
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = track.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.6f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            val lyricLine = rememberAodLyricLine(lyrics, positionMs)
-            androidx.compose.animation.AnimatedContent(
-                targetState = lyricLine,
-                transitionSpec = {
-                    (androidx.compose.animation.slideInVertically(
-                        animationSpec = tween(M3MotionTokens.DurationMedium2)
-                    ) { it / 2 } + fadeIn(tween(M3MotionTokens.DurationMedium2)))
-                        .togetherWith(
-                            androidx.compose.animation.slideOutVertically(
-                                animationSpec = tween(M3MotionTokens.DurationMedium2)
-                            ) { -it / 2 } + fadeOut(tween(M3MotionTokens.DurationShort4))
-                        )
-                },
-                label = "AodLyricLine",
-                modifier = Modifier.heightIn(min = 22.dp)
-            ) { line ->
-                Text(
-                    text = line ?: "",
-                    color = accentColor.copy(alpha = 0.9f),
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            AodSliderSection(
-                positionMs = positionMs,
-                durationMs = durationMs,
-                accentColor = accentColor,
-                isPlaying = isPlaying && !isDimmed,
-                onSeek = onSeek
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { resetInteraction(); onPrevious() }, modifier = Modifier.size(56.dp)) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.player_previous), tint = Color.White, modifier = Modifier.size(38.dp))
-                }
-                androidx.compose.material3.FilledIconButton(
-                    onClick = { resetInteraction(); onPlayPause() },
-                    shape = CircleShape,
-                    colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
-                        containerColor = accentColor,
-                        contentColor = Color(0xFF101014)
-                    ),
-                    modifier = Modifier.size(74.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) stringResource(R.string.player_pause) else stringResource(R.string.common_play),
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-                IconButton(onClick = { resetInteraction(); onNext() }, modifier = Modifier.size(56.dp)) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = stringResource(R.string.common_next), tint = Color.White, modifier = Modifier.size(38.dp))
-                }
-            }
-
-            AnimatedVisibility(
-                visible = !isLocked,
-                enter = fadeIn(tween(M3MotionTokens.DurationMedium2)),
-                exit = fadeOut(tween(M3MotionTokens.DurationMedium2)),
-                modifier = Modifier.padding(top = 12.dp)
-            ) {
-                AodSlideToLockButton(
+                AodSlidePill(
+                    text = stringResource(R.string.aod_slide_to_unlock),
+                    icon = Icons.Rounded.LockOpen,
                     accentColor = accentColor,
-                    onLock = { isLocked = true }
+                    onComplete = {
+                        isLocked = false
+                        resetInteraction()
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
                 )
-            }
-        }
-
-        IconButton(
-            onClick = { resetInteraction(); onExit() },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(8.dp)
-        ) {
-            Icon(Icons.Rounded.Close, contentDescription = "Salir", tint = Color.White.copy(alpha = 0.7f))
-        }
-
-        androidx.compose.animation.AnimatedVisibility(
-            visible = !volumeOverlayText.isNullOrBlank(),
-            enter = androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
-        ) {
-            androidx.compose.material3.Surface(
-                color = Color.Black.copy(alpha = 0.6f),
-                shape = RoundedCornerShape(20.dp)
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        volumeOverlayText ?: "",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
             }
         }
 
         AnimatedVisibility(
-            visible = isLocked,
-            enter = fadeIn(tween(300)),
-            exit = fadeOut(tween(300)),
-            modifier = Modifier.fillMaxSize()
+            visible = volumeOverlayText != null,
+            enter = fadeIn(motion.fastEffectsSpec()),
+            exit = fadeOut(motion.fastEffectsSpec()),
+            modifier = Modifier.align(Alignment.Center)
         ) {
-            AodTouchLockOverlay(
-                accentColor = accentColor,
-                progressState = unlockSlideProgress,
-                onUnlock = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    isLocked = false
-                    resetInteraction()
+            Surface(color = Color(0xFF1C1C20), contentColor = Color.White, shape = MaterialTheme.shapes.large) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = accentColor)
+                    Text(volumeOverlayText.orEmpty(), style = MaterialTheme.typography.titleMedium.tabularNums())
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AodReveal(visible: Boolean, content: @Composable () -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(motion.defaultEffectsSpec()) + expandIn(motion.defaultSpatialSpec(), Alignment.Center),
+        exit = fadeOut(motion.fastEffectsSpec()) + shrinkOut(motion.defaultSpatialSpec(), Alignment.Center)
+    ) { content() }
+}
+
+@Composable
+private fun AodStatusRow(
+    battery: AodBattery?,
+    audioOutputDevice: AudioOutputDevice,
+    sleepRemainingMs: Long?,
+    onOpenAudioOutput: () -> Unit,
+    onExit: () -> Unit
+) {
+    val labelStyle = MaterialTheme.typography.labelLarge.tabularNums()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        if (battery != null) {
+            AodStatusLabel(
+                icon = battery.icon(),
+                iconDescription = stringResource(
+                    if (battery.isCharging) R.string.aod_battery_charging else R.string.aod_battery
+                ),
+                text = "${battery.percent}%"
             )
         }
+        if (sleepRemainingMs != null) {
+            AodStatusLabel(
+                icon = Icons.Rounded.Bedtime,
+                iconDescription = stringResource(R.string.player_sleep),
+                text = if (sleepRemainingMs < 0L) stringResource(R.string.aod_sleep_end) else formatAodTime(sleepRemainingMs)
+            )
+        }
+        Box(modifier = Modifier.weight(1f)) {
+            Surface(
+                onClick = onOpenAudioOutput,
+                shape = CircleShape,
+                color = AodPillColor,
+                contentColor = Color.White
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        audioOutputDevice.kind.icon(),
+                        contentDescription = stringResource(R.string.audio_output_label),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(audioOutputDevice.name, style = labelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        IconButton(onClick = onExit) {
+            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.aod_exit), tint = AodMutedColor)
+        }
     }
 }
 
 @Composable
-private fun AodClockWidget(styleIndex: Int, batteryLevel: Int, accentColor: Color, onClick: () -> Unit) {
+private fun AodStatusLabel(icon: ImageVector, iconDescription: String, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Icon(icon, contentDescription = iconDescription, tint = AodMutedColor, modifier = Modifier.size(18.dp))
+        Text(text, color = AodMutedColor, style = MaterialTheme.typography.labelLarge.tabularNums(), maxLines = 1)
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AodClock(nowMs: Long, digitSize: Dp, accentColor: Color) {
     val context = LocalContext.current
-    var timeText by remember { mutableStateOf("") }
-    var dateText by remember { mutableStateOf("") }
-    var is24h by remember { mutableStateOf(true) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            val calendar = java.util.Calendar.getInstance()
-            is24h = android.text.format.DateFormat.is24HourFormat(context)
-            val hourFormat = if (is24h) "HH:mm" else "h:mm a"
-            timeText = android.text.format.DateFormat.format(hourFormat, calendar).toString()
-            dateText = android.text.format.DateFormat.format("EEE, MMM d", calendar).toString()
-            val msIntoMinute = calendar.get(java.util.Calendar.SECOND) * 1000L +
-                calendar.get(java.util.Calendar.MILLISECOND)
-            delay((60_000L - msIntoMinute).coerceIn(1_000L, 60_000L))
-        }
-    }
-
-    val parts = timeText.split(" ")
-    val mainPart = parts.getOrElse(0) { timeText }
-    val amPm = if (is24h) "" else parts.getOrElse(1) { "" }
-    val timeSegments = mainPart.split(":")
-    val hourPart = timeSegments.getOrElse(0) { "" }
-    val minutePart = timeSegments.getOrElse(1) { "" }
-
-    fun styledTime(hourSize: androidx.compose.ui.unit.TextUnit, minuteSize: androidx.compose.ui.unit.TextUnit = hourSize, weight: FontWeight = FontWeight.Bold) =
-        buildAnnotatedString {
-            withStyle(SpanStyle(color = Color.White, fontSize = hourSize, fontWeight = weight)) {
-                append(hourPart)
-            }
-            withStyle(SpanStyle(color = accentColor, fontSize = hourSize * 0.9f, fontWeight = weight)) {
-                append(":")
-            }
-            withStyle(SpanStyle(color = Color.White, fontSize = minuteSize, fontWeight = weight)) {
-                append(minutePart)
-            }
-        }
-
-    val latestOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { latestOnClick() }) }) {
-        when (styleIndex) {
-            0 -> Row(verticalAlignment = Alignment.Bottom) {
-                Text(styledTime(54.sp, 54.sp, FontWeight.Light), lineHeight = 54.sp)
-                if (amPm.isNotBlank()) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(amPm, color = accentColor.copy(alpha = 0.9f), fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 6.dp))
-                }
-            }
-            1 -> Text(styledTime(40.sp, 40.sp, FontWeight.Medium), lineHeight = 40.sp)
-            2 -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(hourPart, color = Color.White.copy(alpha = 0.55f), fontSize = 20.sp, fontWeight = FontWeight.Light)
-                    Text("·", color = accentColor, fontSize = 20.sp)
-                    if (amPm.isNotBlank()) Text(amPm, color = Color.White.copy(alpha = 0.55f), fontSize = 20.sp, fontWeight = FontWeight.Light)
-                }
-                Text(minutePart, color = Color.White, fontSize = 76.sp, fontWeight = FontWeight.Black, lineHeight = 70.sp)
-            }
-            else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(hourPart, color = Color.White, fontSize = 58.sp, fontWeight = FontWeight.Bold, lineHeight = 56.sp)
-                Text(minutePart, color = accentColor, fontSize = 58.sp, fontWeight = FontWeight.Bold, lineHeight = 56.sp)
-            }
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(dateText, color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelMedium)
-        if (batteryLevel >= 0) {
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(
-                    Icons.Rounded.BatteryFull,
-                    contentDescription = null,
-                    tint = accentColor.copy(alpha = 0.85f),
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    "$batteryLevel%",
-                    color = accentColor.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-        }
+    val locale = LocalConfiguration.current.locales[0]
+    val now = Date(nowMs)
+    val is24h = android.text.format.DateFormat.is24HourFormat(context)
+    val datePattern = android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEdMMM")
+    val dateText = SimpleDateFormat(if (is24h) datePattern else "$datePattern · a", locale).format(now)
+    val fontSize = with(LocalDensity.current) { digitSize.toSp() }
+    val digitStyle = MaterialTheme.typography.displayLargeEmphasized.tabularNums().copy(
+        fontSize = fontSize,
+        lineHeight = fontSize * 0.9f
+    )
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(SimpleDateFormat(if (is24h) "HH" else "hh", locale).format(now), color = accentColor, style = digitStyle, maxLines = 1)
+        Text(SimpleDateFormat("mm", locale).format(now), color = Color.White, style = digitStyle, maxLines = 1)
+        Text(dateText, color = AodMutedColor, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 
 @Composable
-private fun rememberAodLyricLine(lyrics: List<LyricsEntry>, positionMs: () -> Long): String? {
-    val latestPositionMs by androidx.compose.runtime.rememberUpdatedState(positionMs)
-    val line by remember(lyrics) {
-        androidx.compose.runtime.derivedStateOf {
-        if (lyrics.isEmpty()) return@derivedStateOf null
-        val position = latestPositionMs()
-        var low = 0
-        var high = lyrics.size - 1
-        var result = -1
-        while (low <= high) {
-            val mid = (low + high) ushr 1
-            if (lyrics[mid].time <= position) {
-                result = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
+private fun AodArtwork(url: String?, size: Dp, accentColor: Color, modifier: Modifier = Modifier) {
+    Box(contentAlignment = Alignment.Center, modifier = modifier.size(size)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = 1.25f
+                    scaleY = 1.25f
+                }
+                .background(Brush.radialGradient(listOf(accentColor.copy(alpha = 0.28f), Color.Transparent)), CircleShape)
+        )
+        AsyncImage(
+            model = rememberHiResImageModel(url),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(MaterialTheme.shapes.extraLarge)
+                .background(Color(0xFF141418))
+        )
+    }
+}
+
+@Composable
+private fun AodLyrics(lyrics: List<LyricsEntry>, positionMs: () -> Long, accentColor: Color, showNext: Boolean) {
+    val latestPositionMs by rememberUpdatedState(positionMs)
+    val lines by remember(lyrics) { derivedStateOf { resolveAodLyricLines(lyrics, latestPositionMs()) } }
+    val shown = lines ?: return
+    val motion = MaterialTheme.motionScheme
+    AnimatedContent(
+        targetState = shown,
+        transitionSpec = {
+            (slideInVertically(motion.defaultSpatialSpec()) { it / 2 } + fadeIn(motion.defaultEffectsSpec()))
+                .togetherWith(slideOutVertically(motion.defaultSpatialSpec()) { -it / 2 } + fadeOut(motion.fastEffectsSpec()))
+        },
+        label = "aodLyrics",
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .heightIn(min = 48.dp)
+    ) { target ->
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = target.current.orEmpty(),
+                color = accentColor,
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            val next = target.next
+            if (showNext && next != null) {
+                Text(
+                    text = next,
+                    color = Color.White.copy(alpha = 0.5f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
-        lyrics.getOrNull(result)?.text?.trim()?.takeIf { it.isNotBlank() }
-        }
     }
-    return line
 }
 
 @Composable
@@ -638,9 +803,10 @@ private fun AodSliderSection(positionMs: () -> Long, durationMs: () -> Long, acc
         if (duration > 0) position.coerceIn(0L, duration).toFloat() / duration else 0f
     }
     val shown = (fraction * duration.coerceAtLeast(1L)).toLong()
+    val timeStyle = MaterialTheme.typography.labelMedium.tabularNums()
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        com.example.tsuki.ui.components.M3WavySlider(
+        M3WavySlider(
             value = fraction,
             onValueChange = { localFraction = it },
             onValueChangeFinished = {
@@ -656,143 +822,131 @@ private fun AodSliderSection(positionMs: () -> Long, durationMs: () -> Long, acc
             trackHeight = 4.dp
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatAodTime(shown), color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp, style = androidx.compose.material3.LocalTextStyle.current.tabularNums())
-            Text("-" + formatAodTime((duration - shown).coerceAtLeast(0)), color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp, style = androidx.compose.material3.LocalTextStyle.current.tabularNums())
+            Text(formatAodTime(shown), color = AodMutedColor, style = timeStyle)
+            Text("-" + formatAodTime(duration - shown), color = AodMutedColor, style = timeStyle)
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AodSlideToLockButton(accentColor: Color, onLock: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
-    val latestOnLock by androidx.compose.runtime.rememberUpdatedState(onLock)
-    val knobTravel = 200.dp
-    var progress by remember { mutableFloatStateOf(0f) }
-    Box(
-        modifier = Modifier
-            .width(260.dp)
-            .height(50.dp)
-            .background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(25.dp))
-            .pointerInput(Unit) {
-                var accumulated = 0f
-                detectHorizontalDragGestures(
-                    onHorizontalDrag = { change, amount ->
-                        change.consume()
-                        if (size.width > 0) {
-                            accumulated = (accumulated + amount).coerceIn(0f, size.width.toFloat())
-                            progress = (accumulated / (size.width * 0.65f)).coerceIn(0f, 1f)
-                        }
-                    },
-                    onDragEnd = {
-                        if (progress >= 0.85f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            latestOnLock()
-                        }
-                        accumulated = 0f
-                        progress = 0f
-                    },
-                    onDragCancel = {
-                        accumulated = 0f
-                        progress = 0f
-                    }
-                )
-            },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Text(
-            text = "Desliza para bloquear",
-            color = Color.White.copy(alpha = 0.65f),
-            fontSize = 13.sp,
-            modifier = Modifier.align(Alignment.Center)
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 3.dp)
-                .graphicsLayer {
-                    translationX = progress * knobTravel.toPx()
-                    alpha = 1f - (progress * 0.4f)
-                }
-                .size(44.dp)
-                .background(accentColor, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color.Black, modifier = Modifier.size(22.dp))
-        }
-    }
-}
-
-@Composable
-private fun AodTouchLockOverlay(
+private fun AodControls(
+    isPlaying: Boolean,
     accentColor: Color,
-    progressState: androidx.compose.runtime.MutableState<Float>,
-    onUnlock: () -> Unit
+    onPlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onPrevious, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(56.dp)) {
+            Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.player_previous), tint = Color.White, modifier = Modifier.size(36.dp))
+        }
+        FilledIconButton(
+            onClick = onPlayPause,
+            shapes = IconButtonDefaults.shapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = accentColor, contentColor = Color.Black),
+            modifier = Modifier.size(72.dp)
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = stringResource(if (isPlaying) R.string.player_pause else R.string.common_play),
+                modifier = Modifier.size(40.dp)
+            )
+        }
+        IconButton(onClick = onNext, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(56.dp)) {
+            Icon(Icons.Rounded.SkipNext, contentDescription = stringResource(R.string.common_next), tint = Color.White, modifier = Modifier.size(36.dp))
+        }
+    }
+}
+
+@Composable
+private fun AodNextPill(track: MediaTrack, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = CircleShape, color = AodPillColor, contentColor = Color.White) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(stringResource(R.string.player_queue_up_next), color = AodMutedColor, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            Text(track.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun AodSlidePill(
+    text: String,
+    icon: ImageVector,
+    accentColor: Color,
+    onComplete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val latestOnUnlock by androidx.compose.runtime.rememberUpdatedState(onUnlock)
-    val knobTravel = 200.dp
-
+    val scope = rememberCoroutineScope()
+    val latestOnComplete by rememberUpdatedState(onComplete)
+    val releaseSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val knobOffset = remember { Animatable(0f) }
+    val pillWidth = 248.dp
+    val knobSize = 40.dp
+    val knobInset = 4.dp
+    val travelPx = with(LocalDensity.current) { (pillWidth - knobSize - knobInset * 2).toPx() }
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.85f))
-            .pointerInput(Unit) {
-                detectTapGestures { }
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .size(width = pillWidth, height = 48.dp)
+            .background(AodPillColor, CircleShape)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick {
+                    latestOnComplete()
+                    true
+                }
             }
-            .pointerInput(Unit) {
-                var accumulated = 0f
+            .pointerInput(travelPx) {
+                var dragged = 0f
                 detectHorizontalDragGestures(
+                    onDragStart = { dragged = 0f },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
-                        if (size.width > 0) {
-                            accumulated = (accumulated + amount).coerceIn(0f, size.width * 0.6f)
-                            progressState.value = accumulated / (size.width * 0.30f)
-                        }
+                        dragged = (dragged + amount).coerceIn(0f, travelPx)
+                        val target = dragged
+                        scope.launch { knobOffset.snapTo(target) }
                     },
                     onDragEnd = {
-                        if (progressState.value >= 1f) {
+                        scope.launch { knobOffset.animateTo(0f, releaseSpec) }
+                        if (dragged >= travelPx * SLIDE_COMPLETE_FRACTION) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            latestOnUnlock()
+                            latestOnComplete()
                         }
-                        accumulated = 0f
-                        progressState.value = 0f
                     },
-                    onDragCancel = {
-                        accumulated = 0f
-                        progressState.value = 0f
-                    }
+                    onDragCancel = { scope.launch { knobOffset.animateTo(0f, releaseSpec) } }
                 )
             }
     ) {
-        Box(
+        Text(
+            text = text,
+            color = AodMutedColor,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 48.dp)
-                .width(260.dp)
-                .height(56.dp)
-                .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(28.dp)),
-            contentAlignment = Alignment.CenterStart
+                .align(Alignment.Center)
+                .padding(start = knobSize + knobInset * 2, end = 12.dp)
+                .graphicsLayer { alpha = 1f - (knobOffset.value / travelPx).coerceIn(0f, 1f) }
+        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .padding(start = knobInset)
+                .offset { IntOffset(knobOffset.value.roundToInt(), 0) }
+                .size(knobSize)
+                .background(accentColor, CircleShape)
         ) {
-            Text(
-                text = "Desliza para desbloquear",
-                color = Color.White.copy(alpha = 0.75f),
-                fontSize = 13.sp,
-                modifier = Modifier.align(Alignment.Center)
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 4.dp)
-                    .graphicsLayer {
-                        translationX = progressState.value.coerceIn(0f, 1f) * knobTravel.toPx()
-                    }
-                    .size(48.dp)
-                    .background(accentColor, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = Color.Black, modifier = Modifier.size(24.dp))
-            }
+            Icon(icon, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
         }
     }
 }
