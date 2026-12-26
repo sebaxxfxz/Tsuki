@@ -92,18 +92,32 @@ internal fun PlayerController.createCrossfadeHost(): CrossfadeController.Host = 
                 else -> try { android.net.Uri.fromFile(java.io.File(raw)).toString() } catch (_: Exception) { raw }
             }
         }
+        downloadedAudioUrl(track)?.let { return it }
         val videoId = track.videoId ?: track.id
-        if (videoId.isNotBlank() && downloadEngine.isDownloaded(videoId)) {
-            val offline = downloadEngine.offlineTracks.value.find { (it.videoId ?: it.id) == videoId }
-                ?: downloadEngine.getDownloadedTracks().find { (it.videoId ?: it.id) == videoId }
-            if (offline?.streamUrl != null) return offline.streamUrl
-        }
         if (videoId.length != 11) return null
         val cached = getFreshCachedStream(videoId)
         val detailed = cached ?: youtubeExtractor.getStreamUrlsDetailed(videoId)?.also {
             if (it.audioUrl != null || it.videoUrl != null) putCachedStream(videoId, it)
         } ?: return null
         return detailed.resolveAudioChoiceForPolicy()?.url ?: detailed.audioUrl ?: detailed.videoUrl
+    }
+
+    override fun downloadedAudioUrl(track: MediaTrack): String? {
+        val videoId = track.videoId ?: track.id
+        if (videoId.isBlank() || !downloadEngine.isDownloaded(videoId)) return null
+        val offline = downloadEngine.offlineTracks.value.find { (it.videoId ?: it.id) == videoId }
+            ?: downloadEngine.getDownloadedTracks().find { (it.videoId ?: it.id) == videoId }
+        return offline?.streamUrl
+    }
+
+    private fun upcomingIndexOf(track: MediaTrack): Int? {
+        val state = _uiState.value
+        val expected = if (state.shuffleEnabled && shufflePointer in shuffleIndices.indices) {
+            shuffleIndices[(shufflePointer + 1) % shuffleIndices.size]
+        } else {
+            (state.queueIndex + 1) % state.queue.size.coerceAtLeast(1)
+        }
+        return upcomingQueueIndex(state.queue.map { it.id }, track.id, expected)
     }
 
     override fun crossfadeCurrentTrack(): MediaTrack? = _uiState.value.currentTrack
@@ -122,8 +136,7 @@ internal fun PlayerController.createCrossfadeHost(): CrossfadeController.Host = 
         preExtendedForIndex = -1
         autoQueueAttemptedForIndex = -1
         service.swapPlayer(secondary)
-        val q = _uiState.value.queue
-        val idx = q.indexOfFirst { it.id == track.id }.takeIf { it >= 0 } ?: _uiState.value.queueIndex
+        val idx = upcomingIndexOf(track) ?: _uiState.value.queueIndex
         if (_uiState.value.shuffleEnabled && shuffleIndices.isNotEmpty()) {
             val ptr = shuffleIndices.indexOf(idx)
             if (ptr >= 0) shufflePointer = ptr
@@ -164,7 +177,7 @@ internal fun PlayerController.createCrossfadeHost(): CrossfadeController.Host = 
 
     override fun loadNextOnPrimarySilently(track: MediaTrack, startPositionMs: Long) {
         val state = _uiState.value
-        val nextIndex = state.queue.indexOfFirst { it.id == track.id }.takeIf { it >= 0 } ?: return
+        val nextIndex = upcomingIndexOf(track) ?: return
         playQueue(
             tracks = state.queue,
             startIndex = nextIndex,

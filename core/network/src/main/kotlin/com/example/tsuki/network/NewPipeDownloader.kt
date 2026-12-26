@@ -28,6 +28,9 @@ class NewPipeDownloader(private val context: Context) : Downloader() {
     companion object {
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+
+        internal fun shouldAttachSessionCookie(url: String): Boolean =
+            (url.contains("youtube.com") || url.contains("youtu.be")) && !url.contains("/youtubei/v1/player")
     }
 
     @Throws(IOException::class, ReCaptchaException::class)
@@ -41,7 +44,7 @@ class NewPipeDownloader(private val context: Context) : Downloader() {
             .url(url)
             .header("User-Agent", USER_AGENT)
 
-        if (url.contains("youtube.com") || url.contains("youtu.be")) {
+        if (shouldAttachSessionCookie(url)) {
             sessionCookie?.takeIf { it.isNotBlank() }?.let { cookie ->
                 builder.header("Cookie", cookie)
             }

@@ -444,6 +444,7 @@
     <string name="set_automix_perf_balanced">Equilibrado (2 hilos)</string>
     <string name="set_automix_perf_performance">Rendimiento (4 hilos)</string>
     <string name="player_automix_mixing_detail">Mezclando · %1$s</string>
+    <string name="player_automix_preparing">Preparando mezcla</string>
     <string name="player_automix_mixing_into">Mezclando → %1$s</string>
     <string name="set_automix_title">AutoMix inteligente (BPM)</string>
     <string name="set_automix_sub">Alinea ritmo y energía entre canciones usando el caché local</string>

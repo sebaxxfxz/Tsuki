@@ -30,6 +30,7 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
         val bassSwapPoint: Float,
         val incomingGainTrim: Float,
         val loopBarFrames: Int,
+        val startFrame: Long? = null,
         val onProgress: ((Float) -> Unit)? = null,
         val onCompleted: (() -> Unit)? = null
     )
@@ -56,21 +57,28 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
     private class Mix(val config: ArmedMix, val format: AudioProcessor.AudioFormat) {
         val outgoing = Deck(format)
         val incoming = Deck(format)
-        val ring = ShortArray(config.loopBarFrames.coerceAtLeast(0) * format.channelCount)
+        val barFrames = config.loopBarFrames.coerceAtLeast(0)
+        val seam = min(format.sampleRate * SEAM_MS / 1000, barFrames / 2)
+        val ring = ShortArray((barFrames + seam) * format.channelCount)
         var ringFilled = 0
         var ringPosition = 0
         var silentFrames = 0
         var looping = false
         var loopPosition = 0
+        var loopFadeFrames = 0
         var framesMixed = 0L
         var framesSinceProgress = 0
         var completed = false
+        @Volatile var started = false
         var gainOut = 1f
         var gainIn = 0f
     }
 
     @Volatile private var active: Mix? = null
     @Volatile var sinkLatencyMs: Long = 0L
+    @Volatile private var positionFrames = 0L
+    @Volatile var inputFrames = 0L
+        private set
 
     fun armAndStart(config: ArmedMix) {
         val format = inputAudioFormat
@@ -88,6 +96,16 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
 
     fun isMixing(): Boolean = active != null
 
+    fun hasStarted(): Boolean = active?.started == true
+
+    fun streamPositionMs(): Long = positionFrames * 1_000L / currentSampleRate().coerceAtLeast(1)
+
+    fun startFrameFor(startMs: Long, playerPositionMs: Long): Long? {
+        val leadMs = streamPositionMs() - playerPositionMs
+        if (leadMs !in -MAX_LATE_MS..sinkLatencyMs + MAX_LEAD_MS) return null
+        return (startMs * currentSampleRate() / 1_000L).takeIf { it >= positionFrames }
+    }
+
     fun currentSampleRate(): Int = inputAudioFormat.sampleRate.coerceAtLeast(0)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -95,6 +113,10 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         return inputAudioFormat
+    }
+
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        positionFrames = streamMetadata.positionOffsetUs * inputAudioFormat.sampleRate / C.MICROS_PER_SECOND
     }
 
     override fun onReset() {
@@ -106,14 +128,24 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
         val output = replaceOutputBuffer(remaining)
         val mix = active
-        if (mix == null || mix.format != inputAudioFormat) {
+        val totalFrames = remaining / inputAudioFormat.bytesPerFrame
+        val startFrame = positionFrames
+        positionFrames += totalFrames
+        inputFrames += totalFrames
+        if (mix == null || mix.format != inputAudioFormat || !reachesStart(mix, startFrame, totalFrames)) {
             output.put(inputBuffer)
             output.flip()
             return
         }
         inputBuffer.order(ByteOrder.nativeOrder())
         val channels = mix.format.channelCount
-        var frames = remaining / (2 * channels)
+        var frames = totalFrames
+        if (!mix.started) {
+            val leadFrames = ((mix.config.startFrame ?: startFrame) - startFrame).coerceAtLeast(0L).toInt()
+            repeat(leadFrames * channels) { output.putShort(inputBuffer.short) }
+            frames -= leadFrames
+            mix.started = true
+        }
         while (frames > 0) {
             val block = min(frames, BLOCK_FRAMES)
             process(mix, inputBuffer, output, block)
@@ -121,6 +153,16 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
         }
         while (inputBuffer.hasRemaining()) output.put(inputBuffer.get())
         output.flip()
+    }
+
+    private fun reachesStart(mix: Mix, position: Long, frames: Int): Boolean {
+        val target = mix.config.startFrame ?: return true
+        if (mix.started) return true
+        if (position - target > MAX_LATE_MS * mix.format.sampleRate / 1_000L) {
+            active = null
+            return false
+        }
+        return target < position + frames
     }
 
     private fun process(mix: Mix, source: ByteBuffer, output: ByteBuffer, frames: Int) {
@@ -149,13 +191,14 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
         val state = AutoMixPlanner.computeDjFilterState(config.style, progress, config.bassSwapPoint)
         mix.outgoing.filter.setTransitionState(state.outLowShelfDb, state.outHighPassHz)
         mix.incoming.filter.setTransitionState(state.inLowShelfDb, state.inHighPassHz)
-        val (targetOut, targetIn) = AutoMixPlanner.computeEqualPowerGains(progress)
+        val (targetOut, equalPowerIn) = AutoMixPlanner.computeEqualPowerGains(progress)
+        val targetIn = equalPowerIn * AutoMixPlanner.computeIncomingTrim(config.incomingGainTrim, progress)
         val outFiltered = mix.outgoing.filtered()
         val inFiltered = mix.incoming.filtered()
         for (frame in 0 until frames) {
             val step = (frame + 1f) / frames
             val gainOut = mix.gainOut + (targetOut - mix.gainOut) * step
-            val gainIn = (mix.gainIn + (targetIn - mix.gainIn) * step) * config.incomingGainTrim
+            val gainIn = mix.gainIn + (targetIn - mix.gainIn) * step
             for (channel in 0 until channels) {
                 val value = outFiltered.short * gainOut + inFiltered.short * gainIn
                 output.putShort(value.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
@@ -195,9 +238,13 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
                     mix.ringFilled >= ringFrames && progress < 0.92f
                 ) {
                     mix.looping = true
-                    mix.loopPosition = mix.silentFrames
+                    mix.loopPosition = mix.silentFrames - frames + mix.seam
                 }
             } else {
+                repeat(min(mix.silentFrames, ringFrames)) {
+                    mix.ring.fill(0, mix.ringPosition * channels, (mix.ringPosition + 1) * channels)
+                    mix.ringPosition = (mix.ringPosition + 1) % ringFrames
+                }
                 mix.silentFrames = 0
                 for (frame in 0 until frames) {
                     for (channel in 0 until channels) {
@@ -210,10 +257,11 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
             }
         }
         if (mix.looping) {
-            val seam = min(mix.format.sampleRate * SEAM_MS / 1000, ringFrames / 2)
-            val length = ringFrames - seam
+            val seam = mix.seam
+            val length = mix.barFrames
             for (frame in 0 until frames) {
                 val at = mix.loopPosition % length
+                val fade = if (mix.loopFadeFrames < seam) mix.loopFadeFrames++.toDouble() / seam else 1.0
                 for (channel in 0 until channels) {
                     var value = ringSample(mix, at, channel).toDouble()
                     if (at < seam) {
@@ -221,7 +269,7 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
                         value = value * sin(angle) + ringSample(mix, length + at, channel) * cos(angle)
                     }
                     target.putShort(
-                        value.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                        (value * fade).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                     )
                 }
                 mix.loopPosition = at + 1
@@ -243,6 +291,8 @@ class SingleClockMixAudioProcessor : BaseAudioProcessor() {
         const val SILENCE_RMS = 0.002
         const val SILENCE_MS = 80
         const val SEAM_MS = 12
+        const val MAX_LATE_MS = 200L
+        const val MAX_LEAD_MS = 2_000L
     }
 }
 

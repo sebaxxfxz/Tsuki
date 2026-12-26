@@ -50,7 +50,7 @@ object BackgroundTransitionPolicy {
         isInForeground: Boolean,
         isNetworkError: Boolean,
         isOnline: Boolean
-    ): Boolean = !isVideoMode && isInForeground && !isNetworkError && isOnline
+    ): Boolean = !isVideoMode && !isNetworkError && isOnline
 
     fun resolvePreLoadPlayerAction(
         isPlaying: Boolean,

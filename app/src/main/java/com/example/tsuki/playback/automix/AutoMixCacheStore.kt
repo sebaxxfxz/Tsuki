@@ -9,9 +9,11 @@ object AutoMixCacheStore {
     private const val MAX_DOWNBEATS = 24
     private const val V2_PREFIX = "v2|"
     private const val V3_PREFIX = "v3|"
+    private const val V4_PREFIX = "v4|"
     private const val V1_FIELDS = 4
     private const val V2_FIELDS = 13
     private const val V3_FIELDS = 15
+    private const val V4_FIELDS = 16
 
     private var memory: LinkedHashMap<String, AutoMixTrackFeatures>? = null
 
@@ -55,8 +57,8 @@ object AutoMixCacheStore {
         return evicted
     }
 
-    private fun encode(features: AutoMixTrackFeatures): String = with(features) {
-        V3_PREFIX + listOf(
+    internal fun encode(features: AutoMixTrackFeatures): String = with(features) {
+        V4_PREFIX + listOf(
             bpm ?: "",
             bpmConfidence,
             outroDropMs,
@@ -71,16 +73,19 @@ object AutoMixCacheStore {
             audibleEndMs,
             downbeatsMs.take(MAX_DOWNBEATS).joinToString(","),
             outroStartMs ?: "",
-            firstDropMs ?: ""
+            firstDropMs ?: "",
+            if (vocalsAnalyzed) 1 else 0
         ).joinToString(";")
     }
 
-    private fun decode(raw: String?): AutoMixTrackFeatures? {
+    internal fun decode(raw: String?): AutoMixTrackFeatures? {
         if (raw == null) return null
-        val v3 = raw.startsWith(V3_PREFIX)
+        val v4 = raw.startsWith(V4_PREFIX)
+        val v3 = v4 || raw.startsWith(V3_PREFIX)
         val v2 = v3 || raw.startsWith(V2_PREFIX)
-        val parts = raw.removePrefix(V3_PREFIX).removePrefix(V2_PREFIX).split(';')
+        val parts = raw.removePrefix(V4_PREFIX).removePrefix(V3_PREFIX).removePrefix(V2_PREFIX).split(';')
         val expected = when {
+            v4 -> V4_FIELDS
             v3 -> V3_FIELDS
             v2 -> V2_FIELDS
             else -> V1_FIELDS
@@ -104,7 +109,8 @@ object AutoMixCacheStore {
             audibleEndMs = parts[11].toLongOrNull() ?: return null,
             downbeatsMs = parts[12].split(',').mapNotNull { it.toLongOrNull() },
             outroStartMs = parts.getOrNull(13)?.toLongOrNull(),
-            firstDropMs = parts.getOrNull(14)?.toLongOrNull()
+            firstDropMs = parts.getOrNull(14)?.toLongOrNull(),
+            vocalsAnalyzed = parts.getOrNull(15) == "1"
         )
     }
 }

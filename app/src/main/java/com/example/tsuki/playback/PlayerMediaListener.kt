@@ -12,6 +12,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.StuckPlayerException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.datasource.HttpDataSource
@@ -162,8 +163,46 @@ internal fun PlayerController.createPlayerListener(): Player.Listener = object :
             }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) return
+            val reasonName = when (reason) {
+                Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST -> "USER_REQUEST"
+                Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "AUDIO_FOCUS_LOSS"
+                Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "AUDIO_BECOMING_NOISY"
+                Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "REMOTE"
+                Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM -> "END_OF_MEDIA_ITEM"
+                Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG -> "SUPPRESSED_TOO_LONG"
+                else -> "UNKNOWN_$reason"
+            }
+            Log.i("PlaybackDiag", "paused reason=$reasonName foreground=${com.example.tsuki.util.AppForegroundState.isInForeground.value} mediaId=${mediaController?.currentMediaItem?.mediaId}")
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            val reasonName = when (playbackSuppressionReason) {
+                Player.PLAYBACK_SUPPRESSION_REASON_NONE -> return
+                Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS -> "TRANSIENT_AUDIO_FOCUS_LOSS"
+                Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT -> "UNSUITABLE_AUDIO_OUTPUT"
+                else -> "UNKNOWN_$playbackSuppressionReason"
+            }
+            Log.i("PlaybackDiag", "suppressed reason=$reasonName foreground=${com.example.tsuki.util.AppForegroundState.isInForeground.value} mediaId=${mediaController?.currentMediaItem?.mediaId}")
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             Log.e("PlayerController", "Playback error: ${error.errorCodeName} code=${error.errorCode}", error)
+            val stuck = error.cause as? StuckPlayerException
+            if (stuck != null) {
+                Log.w("PlaybackDiag", "stuck type=${stuck.stuckType} timeoutMs=${stuck.timeoutMs}")
+                if (stuck.stuckType == StuckPlayerException.STUCK_PLAYING_NO_PROGRESS) {
+                    TSukiPlaybackService.instance?.disableAudioOffloadForSession()
+                }
+            }
+            when (error.errorCode) {
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED ->
+                    TSukiPlaybackService.instance?.disableAudioOffloadForSession()
+            }
             val mediaId = mediaController?.currentMediaItem?.mediaId ?: _uiState.value.currentTrack?.id
             if (mediaId == null) {
                 _uiState.update { it.copy(isBuffering = false, errorMessage = error.message ?: context.getString(R.string.pc_playback_error)) }
@@ -191,6 +230,8 @@ internal fun PlayerController.createPlayerListener(): Player.Listener = object :
                     scheduleRetry(mediaId, currentRetry, 1.5)
                 }
                 code == 403 -> {
+                    val activeUri = mediaController?.currentMediaItem?.localConfiguration?.uri?.toString()
+                    YouTubeExtractor.notifyStreamForbidden(activeUri, mediaId)
                     _uiState.update { it.copy(isBuffering = true, errorMessage = "Enlace expirado, refrescando...") }
                     val mult = if (currentRetry == 0) 0.2 else 0.6
                     scheduleRetry(mediaId, currentRetry, mult, clearCache = true)
@@ -486,6 +527,7 @@ internal fun PlayerController.handleFinalFailure(mediaId: String) {
     recentlyFailed.add(mediaId)
     _uiState.update { it.copy(isBuffering = false, isPlaying = false, errorMessage = "No se pudo reproducir. Saltando...") }
     val failedIndex = _uiState.value.queueIndex
+    TSukiPlaybackService.instance?.beginTrackTransition()
     scope.launch {
         delay(1500)
         val stillOnFailedTrack = mediaController?.currentMediaItem?.mediaId == mediaId &&

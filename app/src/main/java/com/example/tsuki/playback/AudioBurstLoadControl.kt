@@ -20,14 +20,20 @@ internal class AudioBurstLoadControl(
     bufferForPlaybackMs: Int,
     bufferForPlaybackAfterRebufferMs: Int,
     videoTargetBufferBytes: Int,
-    backBufferMs: Int
+    backBufferMs: Int,
+    private val sharedAllocator: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
 ) : DefaultLoadControl(
-    DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+    sharedAllocator,
+    videoMinBufferMs,
     videoMinBufferMs,
     videoMaxBufferMs,
+    videoMaxBufferMs,
+    bufferForPlaybackMs,
     bufferForPlaybackMs,
     bufferForPlaybackAfterRebufferMs,
+    bufferForPlaybackAfterRebufferMs,
     videoTargetBufferBytes,
+    true,
     true,
     backBufferMs,
     false
@@ -50,7 +56,7 @@ internal class AudioBurstLoadControl(
         val buffered = parameters.bufferedDurationUs
         if (buffered < AUDIO_MIN_BUFFER_US) {
             bursting = true
-        } else if (buffered >= AUDIO_MAX_BUFFER_US || allocator.totalBytesAllocated >= AUDIO_MAX_BUFFER_BYTES) {
+        } else if (buffered >= AUDIO_MAX_BUFFER_US || sharedAllocator.totalBytesAllocated >= AUDIO_MAX_BUFFER_BYTES) {
             bursting = false
         }
         return bursting

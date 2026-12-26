@@ -37,7 +37,7 @@ class SafeSonicAudioProcessor(
         try {
             delegate.queueInput(inputBuffer)
         } catch (_: ArrayIndexOutOfBoundsException) {
-            delegate.flush()
+            delegate.flush(AudioProcessor.StreamMetadata.DEFAULT)
         }
     }
 
@@ -47,7 +47,7 @@ class SafeSonicAudioProcessor(
         try {
             delegate.queueEndOfStream()
         } catch (_: ArrayIndexOutOfBoundsException) {
-            delegate.flush()
+            delegate.flush(AudioProcessor.StreamMetadata.DEFAULT)
             forcedEnded = true
         }
     }
@@ -57,7 +57,7 @@ class SafeSonicAudioProcessor(
         val out = try {
             delegate.getOutput()
         } catch (_: ArrayIndexOutOfBoundsException) {
-            delegate.flush()
+            delegate.flush(AudioProcessor.StreamMetadata.DEFAULT)
             forcedEnded = true
             return AudioProcessor.EMPTY_BUFFER
         }
@@ -69,10 +69,13 @@ class SafeSonicAudioProcessor(
 
     override fun isEnded(): Boolean = forcedEnded || delegate.isEnded()
 
-    override fun flush() {
+    @Deprecated("Deprecated in Java")
+    override fun flush() = flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+    override fun flush(streamMetadata: AudioProcessor.StreamMetadata) {
         endOfStreamQueued = false
         forcedEnded = false
-        delegate.flush()
+        delegate.flush(streamMetadata)
     }
 
     override fun reset() {

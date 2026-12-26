@@ -444,6 +444,7 @@
     <string name="set_automix_perf_balanced">Balanced (2 threads)</string>
     <string name="set_automix_perf_performance">Performance (4 threads)</string>
     <string name="player_automix_mixing_detail">Mixing · %1$s</string>
+    <string name="player_automix_preparing">Preparing mix</string>
     <string name="player_automix_mixing_into">Mixing → %1$s</string>
     <string name="set_automix_title">Smart AutoMix (BPM)</string>
     <string name="set_automix_sub">Aligns rhythm and energy between songs using the local cache</string>

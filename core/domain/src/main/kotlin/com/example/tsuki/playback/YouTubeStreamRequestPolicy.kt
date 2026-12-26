@@ -2,8 +2,8 @@ package com.example.tsuki.playback
 
 object YouTubeStreamRequestPolicy {
 
-    const val INITIAL_CHUNK_BYTES: Long = 1L * 1024L * 1024L
-    const val REGULAR_CHUNK_BYTES: Long = 2L * 1024L * 1024L
+    const val INITIAL_CHUNK_BYTES: Long = 5L * 1024L * 1024L
+    const val REGULAR_CHUNK_BYTES: Long = 5L * 1024L * 1024L
     const val DATA_SAVER_AUDIO_INITIAL_CHUNK_BYTES: Long = 256L * 1024L
     const val DATA_SAVER_AUDIO_REGULAR_CHUNK_BYTES: Long = 384L * 1024L
     const val DEFAULT_EXPIRY_SAFETY_MARGIN_SEC: Long = 300L

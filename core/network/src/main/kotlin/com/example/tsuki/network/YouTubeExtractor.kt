@@ -400,7 +400,28 @@ class YouTubeExtractor(
         private const val STREAM_CACHE_TTL_MS = 90 * 60 * 1000L
         private const val STREAM_CACHE_MAX_ENTRIES = 120
         private const val FAST_EXTRACT_BACKOFF_MS = 5 * 60 * 1000L
+        private const val FORBIDDEN_BACKOFF_MAX_MS = 6 * 60 * 60 * 1000L
         @Volatile private var fastExtractBackoffUntilMs: Long = 0L
+        @Volatile private var visionOsForbiddenUntilMs: Long = 0L
+        private var nextForbiddenBackoffMs = FAST_EXTRACT_BACKOFF_MS
+        private const val MAX_VISITOR_ROTATIONS = 2
+        @Volatile private var androidVrBackoffUntilMs: Long = 0L
+        @Volatile private var rotatedVisitorData: String? = null
+        private val streamProbeClient: okhttp3.OkHttpClient by lazy {
+            fastHttpClient.newBuilder()
+                .callTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
+
+        internal fun isStreamUrlReachable(url: String, userAgent: String): Boolean = try {
+            val request = okhttp3.Request.Builder().url(url).head().header("User-Agent", userAgent).build()
+            streamProbeClient.newCall(request).execute().use { it.code != 403 && it.code != 410 }
+        } catch (_: java.io.IOException) {
+            true
+        }
+
+        internal fun isAndroidVrBackedOff(nowMs: Long = System.currentTimeMillis()): Boolean =
+            nowMs < androidVrBackoffUntilMs
         private val RESOLUTION_HEIGHT_REGEX = Regex("""(\d+)p""")
         private val CODECS_PARAM_REGEX = Regex("""codecs="([^"]+)"""")
         private val fastHttpClient: okhttp3.OkHttpClient by lazy {
@@ -412,12 +433,34 @@ class YouTubeExtractor(
         }
 
         fun isStreamResultStale(result: StreamResult, nowSec: Long = System.currentTimeMillis() / 1000L): Boolean =
-            com.example.tsuki.playback.YouTubeStreamRequestPolicy.isStreamUrlNearExpiry(result.videoUrl, nowSec) ||
+            (nowSec * 1000L < visionOsForbiddenUntilMs && (isVisionOsUrl(result.audioUrl) || isVisionOsUrl(result.videoUrl))) ||
+                com.example.tsuki.playback.YouTubeStreamRequestPolicy.isStreamUrlNearExpiry(result.videoUrl, nowSec) ||
                 com.example.tsuki.playback.YouTubeStreamRequestPolicy.isStreamUrlNearExpiry(result.audioUrl, nowSec)
 
         fun evictStreamCache(videoId: String) {
             streamMemoryCache.remove(videoId)
         }
+
+        @Synchronized
+        fun notifyStreamForbidden(url: String?, videoId: String? = null, nowMs: Long = System.currentTimeMillis()) {
+            videoId?.let { evictStreamCache(it) }
+            if (url != null && url.contains("c=ANDROID_VR")) {
+                androidVrBackoffUntilMs = nowMs + FAST_EXTRACT_BACKOFF_MS
+                return
+            }
+            if (url != null && !isVisionOsUrl(url)) return
+            if (com.example.tsuki.playback.YouTubeStreamRequestPolicy.isStreamUrlNearExpiry(url, nowMs / 1000L, 0L)) return
+            if (nowMs < visionOsForbiddenUntilMs) return
+            val backoffMs = nextForbiddenBackoffMs
+            visionOsForbiddenUntilMs = nowMs + backoffMs
+            nextForbiddenBackoffMs = (backoffMs * 4).coerceAtMost(FORBIDDEN_BACKOFF_MAX_MS)
+            Log.w("YouTubeExtractor", "Stream 403, fast extract paused ${backoffMs / 1000}s")
+        }
+
+        private fun isVisionOsUrl(url: String?): Boolean = url?.contains("c=VISIONOS") == true
+
+        internal fun isFastExtractBackedOff(nowMs: Long = System.currentTimeMillis()): Boolean =
+            nowMs < maxOf(fastExtractBackoffUntilMs, visionOsForbiddenUntilMs)
 
         fun evictAllStreamCache() {
             streamMemoryCache.clear()
@@ -461,7 +504,7 @@ class YouTubeExtractor(
         }
 
         try {
-            val fastResult = tryFastInnerTubeExtract(videoId)
+            val fastResult = tryFastInnerTubeExtract(videoId) ?: tryAndroidVrExtract(videoId)
             if (fastResult != null) {
                 putStreamCache(videoId, fastResult)
                 deferred.complete(fastResult)
@@ -482,47 +525,143 @@ class YouTubeExtractor(
     }
 
     private fun tryFastInnerTubeExtract(videoId: String): StreamResult? {
-        val nowMs = System.currentTimeMillis()
-        if (nowMs < fastExtractBackoffUntilMs) return null
-        val visitorData: String = visitorDataProvider?.invoke()
-            ?.takeIf { it.isNotBlank() }
+        if (isFastExtractBackedOff()) return null
+        var visitorData: String = rotatedVisitorData
+            ?: visitorDataProvider?.invoke()?.takeIf { it.isNotBlank() }
             ?: return null
-        return try {
-            val visionOsUa = runCatching {
-                org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent(null)
-            }.getOrDefault("com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)")
-            val payload = org.json.JSONObject().apply {
-                put("context", org.json.JSONObject().apply {
-                    put("client", org.json.JSONObject().apply {
-                        put("clientName", "VISIONOS")
-                        put("clientVersion", "1.02")
-                        put("clientScreen", "WATCH")
-                        put("platform", "MOBILE")
-                        put("deviceMake", "Apple")
-                        put("deviceModel", "RealityDevice14,1")
-                        put("osName", "visionOS")
-                        put("osVersion", "25.6.0.23O471")
-                        put("visitorData", visitorData)
-                        put("hl", TSukiContentLocale.hl())
-                        put("gl", TSukiContentLocale.gl())
-                    })
-                })
-                put("videoId", videoId)
-                put("contentCheckOk", true)
-                put("racyCheckOk", true)
+        val userAgent = runCatching {
+            org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent(null)
+        }.getOrDefault("com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)")
+        val client = PlayerClient(
+            name = "VISIONOS",
+            id = "101",
+            version = "1.02",
+            userAgent = userAgent,
+            fields = mapOf(
+                "clientScreen" to "WATCH",
+                "platform" to "MOBILE",
+                "deviceMake" to "Apple",
+                "deviceModel" to "RealityDevice14,1",
+                "osName" to "visionOS",
+                "osVersion" to "25.6.0.23O471"
+            )
+        )
+        repeat(MAX_VISITOR_ROTATIONS + 1) { attempt ->
+            val result = extractFromClient(videoId, client, visitorData) {
+                fastExtractBackoffUntilMs = System.currentTimeMillis() + FAST_EXTRACT_BACKOFF_MS
+            } ?: return null
+            val audioUrl = result.audioUrl ?: return null
+            if (isStreamUrlReachable(audioUrl, userAgent)) return result
+            if (attempt == MAX_VISITOR_ROTATIONS) {
+                notifyStreamForbidden(audioUrl, videoId)
+                return null
             }
-            val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            val req = okhttp3.Request.Builder()
-                .url("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
-                .post(body)
-                .header("User-Agent", visionOsUa)
-                .header("X-Goog-Visitor-Id", visitorData)
-                .header("X-YouTube-Client-Name", "101")
-                .header("X-YouTube-Client-Version", "1.02")
-                .build()
+            Log.w("YouTubeExtractor", "Stream 403 on probe for $videoId, rotating visitor data")
+            visitorData = fetchVisitorData(client) ?: run {
+                notifyStreamForbidden(audioUrl, videoId)
+                return null
+            }
+            rotatedVisitorData = visitorData
+        }
+        return null
+    }
+
+    private fun tryAndroidVrExtract(videoId: String): StreamResult? {
+        if (isAndroidVrBackedOff()) return null
+        val userAgent = com.example.tsuki.playback.YouTubeStreamRequestPolicy.resolveUserAgentForClient(
+            clientParam = "ANDROID_VR",
+            fallbackUserAgent = "",
+            androidUa = { "" },
+            iosUa = { "" },
+            visionOsUa = { "" }
+        )
+        val client = PlayerClient(
+            name = "ANDROID_VR",
+            id = "28",
+            version = "1.61.48",
+            userAgent = userAgent,
+            fields = mapOf(
+                "deviceMake" to "Oculus",
+                "deviceModel" to "Quest 3",
+                "osName" to "Android",
+                "osVersion" to "12",
+                "androidSdkVersion" to 32
+            )
+        )
+        val result = extractFromClient(videoId, client, null) {
+            androidVrBackoffUntilMs = System.currentTimeMillis() + FAST_EXTRACT_BACKOFF_MS
+        } ?: return null
+        val audioUrl = result.audioUrl ?: return null
+        if (isStreamUrlReachable(audioUrl, userAgent)) return result
+        notifyStreamForbidden(audioUrl, videoId)
+        return null
+    }
+
+    private class PlayerClient(
+        val name: String,
+        val id: String,
+        val version: String,
+        val userAgent: String,
+        val fields: Map<String, Any>
+    )
+
+    private fun innerTubeRequest(
+        endpoint: String,
+        client: PlayerClient,
+        visitorData: String?,
+        params: Map<String, Any> = emptyMap()
+    ): okhttp3.Request {
+        val payload = org.json.JSONObject().apply {
+            put("context", org.json.JSONObject().apply {
+                put("client", org.json.JSONObject(client.fields).apply {
+                    put("clientName", client.name)
+                    put("clientVersion", client.version)
+                    putOpt("visitorData", visitorData)
+                    put("hl", TSukiContentLocale.hl())
+                    put("gl", TSukiContentLocale.gl())
+                })
+            })
+            params.forEach { (key, value) -> put(key, value) }
+        }
+        return okhttp3.Request.Builder()
+            .url("https://youtubei.googleapis.com/youtubei/v1/$endpoint?prettyPrint=false")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", client.userAgent)
+            .header("X-YouTube-Client-Name", client.id)
+            .header("X-YouTube-Client-Version", client.version)
+            .apply { visitorData?.let { header("X-Goog-Visitor-Id", it) } }
+            .build()
+    }
+
+    private fun fetchVisitorData(client: PlayerClient): String? = try {
+        fastHttpClient.newCall(innerTubeRequest("visitor_id", client, null)).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            org.json.JSONObject(resp.body.string())
+                .optJSONObject("responseContext")
+                ?.optString("visitorData")
+                ?.takeIf { it.isNotBlank() }
+        }
+    } catch (e: Exception) {
+        Log.d("YouTubeExtractor", "Visitor data refresh failed: ${e.message}")
+        null
+    }
+
+    private fun extractFromClient(
+        videoId: String,
+        client: PlayerClient,
+        visitorData: String?,
+        onBlocked: () -> Unit
+    ): StreamResult? {
+        return try {
+            val req = innerTubeRequest(
+                "player",
+                client,
+                visitorData,
+                mapOf("videoId" to videoId, "contentCheckOk" to true, "racyCheckOk" to true)
+            )
             val jsonStr = fastHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    fastExtractBackoffUntilMs = System.currentTimeMillis() + FAST_EXTRACT_BACKOFF_MS
+                    onBlocked()
                     return null
                 }
                 resp.body.string()
@@ -531,9 +670,9 @@ class YouTubeExtractor(
             val root = org.json.JSONObject(jsonStr)
             val status = root.optJSONObject("playabilityStatus")?.optString("status")
             if (status != "OK") {
-                Log.i("YouTubeExtractor", "Fast InnerTube status $status for $videoId")
+                Log.i("YouTubeExtractor", "${client.name} status $status for $videoId")
                 if (status == "LOGIN_REQUIRED") {
-                    fastExtractBackoffUntilMs = System.currentTimeMillis() + FAST_EXTRACT_BACKOFF_MS
+                    onBlocked()
                 }
                 return null
             }
@@ -726,7 +865,7 @@ class YouTubeExtractor(
                     .invoke(videoId, loudnessDb)
             }
 
-            Log.i("YouTubeExtractor", "Fast InnerTube stream success for $videoId: br=${bestAudio.bitrate} codec=${bestAudio.codec} qualities=${distinctQualities.size}")
+            Log.i("YouTubeExtractor", "${client.name} stream success for $videoId: br=${bestAudio.bitrate} codec=${bestAudio.codec} qualities=${distinctQualities.size}")
             StreamResult(
                 audioUrl = bestAudio.url,
                 videoUrl = bestVideo?.url,
@@ -749,7 +888,7 @@ class YouTubeExtractor(
                 durationMs = durationMs
             )
         } catch (e: Exception) {
-            Log.d("YouTubeExtractor", "Fast InnerTube fallback to NewPipe for $videoId: ${e.message}")
+            Log.d("YouTubeExtractor", "${client.name} extract failed for $videoId: ${e.message}")
             null
         }
     }

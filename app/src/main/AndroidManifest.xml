@@ -29,6 +29,7 @@
     <application
         android:name=".TSukiApp"
         android:allowBackup="true"
+        android:appCategory="audio"
         android:enableOnBackInvokedCallback="true"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true"

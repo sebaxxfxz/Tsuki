@@ -124,8 +124,7 @@ class AutoLibrarySessionCallback(
         session: MediaSession,
         controller: MediaSession.ControllerInfo
     ): MediaSession.ConnectionResult {
-        val base = super.onConnect(session, controller)
-        val commands = base.availableSessionCommands.buildUpon()
+        val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
             .add(SessionCommand(TSukiPlaybackService.COMMAND_SET_AUDIO_OUTPUT, Bundle.EMPTY))
             .add(SessionCommand(COMMAND_AUTO_TOGGLE_FAVORITE, Bundle.EMPTY))
             .add(SessionCommand(COMMAND_AUTO_TOGGLE_SHUFFLE, Bundle.EMPTY))
@@ -136,7 +135,7 @@ class AutoLibrarySessionCallback(
         }
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(commands)
-            .setAvailablePlayerCommands(base.availablePlayerCommands)
+            .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
             .setCustomLayout(ImmutableList.copyOf(layout))
             .build()
     }

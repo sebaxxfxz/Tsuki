@@ -125,4 +125,12 @@ class CrossfadeHandoffPolicyTest {
         assertEquals(null, computePrematureSeekEndRecoveryMs(4_000L, false, 180_000L, 178_000L))
         assertEquals(null, computePrematureSeekEndRecoveryMs(400L, false, 5_000L, 4_500L))
     }
+
+    @Test
+    fun upcomingQueueIndex_prefersExpectedDuplicate() {
+        val ids = listOf("a", "b", "a", "c")
+        assertEquals(2, upcomingQueueIndex(ids, "a", 2))
+        assertEquals(0, upcomingQueueIndex(ids, "a", 3))
+        assertEquals(null, upcomingQueueIndex(ids, "z", 1))
+    }
 }

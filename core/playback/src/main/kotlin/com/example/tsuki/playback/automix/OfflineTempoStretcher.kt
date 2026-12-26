@@ -17,6 +17,7 @@ object OfflineTempoStretcher {
     private const val BLOCK_MS = 250L
     private const val TAIL_MS = 1_500L
     private const val MAX_OUTPUT_MS = 15_000L
+    const val MAX_MIX_MS = MAX_OUTPUT_MS - TAIL_MS
     private const val SEAM_MS = 10
     private const val PADDING_MS = 100
     private const val SPEED_STEP = 0.005f
@@ -33,11 +34,10 @@ object OfflineTempoStretcher {
         srcSampleRate: Int,
         dstSampleRate: Int,
         startSpeed: Float,
-        targetMixMs: Long,
-        rampStart: Float = 0f
+        targetMixMs: Long
     ): StretchedMixDeck? {
         if (interleavedStereo.isEmpty() || srcSampleRate <= 0 || dstSampleRate <= 0) return null
-        if (targetMixMs <= 0L || targetMixMs + TAIL_MS > MAX_OUTPUT_MS || startSpeed <= 0f) return null
+        if (targetMixMs <= 0L || targetMixMs > MAX_MIX_MS || startSpeed <= 0f) return null
         val srcFrames = interleavedStereo.size / CHANNELS
         val outMs = targetMixMs + TAIL_MS
         if (abs(startSpeed - 1f) < 0.004f && srcSampleRate == dstSampleRate) {
@@ -48,7 +48,7 @@ object OfflineTempoStretcher {
             )
         }
         return runCatching {
-            render(interleavedStereo, srcSampleRate, dstSampleRate, startSpeed, targetMixMs, rampStart)
+            render(interleavedStereo, srcSampleRate, dstSampleRate, startSpeed, targetMixMs)
         }.getOrNull()
     }
 
@@ -57,8 +57,7 @@ object OfflineTempoStretcher {
         srcRate: Int,
         dstRate: Int,
         startSpeed: Float,
-        targetMixMs: Long,
-        rampStart: Float
+        targetMixMs: Long
     ): StretchedMixDeck? {
         val srcFrames = source.size / CHANNELS
         val outMs = targetMixMs + TAIL_MS
@@ -71,9 +70,9 @@ object OfflineTempoStretcher {
         var runStartMs = 0L
         try {
             while (runStartMs < outMs) {
-                val speed = speedAt(startSpeed, runStartMs, targetMixMs, rampStart)
+                val speed = speedAt(startSpeed, runStartMs, targetMixMs)
                 var runEndMs = runStartMs + BLOCK_MS
-                while (runEndMs < outMs && speedAt(startSpeed, runEndMs, targetMixMs, rampStart) == speed) {
+                while (runEndMs < outMs && speedAt(startSpeed, runEndMs, targetMixMs) == speed) {
                     runEndMs += BLOCK_MS
                 }
                 runEndMs = min(runEndMs, outMs)
@@ -110,10 +109,8 @@ object OfflineTempoStretcher {
         )
     }
 
-    private fun speedAt(startSpeed: Float, timeMs: Long, targetMixMs: Long, rampStart: Float): Float {
-        val progress = timeMs.toFloat() / targetMixMs
-        val ramp = (progress - rampStart) / (1f - rampStart).coerceAtLeast(0.01f)
-        val speed = AutoMixPlanner.computeSpeedRamp(startSpeed, ramp)
+    private fun speedAt(startSpeed: Float, timeMs: Long, targetMixMs: Long): Float {
+        val speed = AutoMixPlanner.computeSpeedRamp(startSpeed, timeMs.toFloat() / targetMixMs)
         return 1f + ((speed - 1f) / SPEED_STEP).roundToInt() * SPEED_STEP
     }
 
@@ -129,7 +126,7 @@ object OfflineTempoStretcher {
         processor.setSpeed(speed)
         processor.setOutputSampleRateHz(dstRate)
         processor.configure(AudioProcessor.AudioFormat(srcRate, CHANNELS, C.ENCODING_PCM_16BIT))
-        processor.flush()
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         var result = ShortArray((frames / speed * dstRate / srcRate).toInt() * CHANNELS + 4_096)
         var size = 0
         fun drain() {

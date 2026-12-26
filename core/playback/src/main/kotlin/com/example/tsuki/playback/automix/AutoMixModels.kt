@@ -16,7 +16,8 @@ data class AutoMixTrackFeatures(
     val audibleEndMs: Long = 0L,
     val neuralAnalyzed: Boolean = false,
     val outroStartMs: Long? = null,
-    val firstDropMs: Long? = null
+    val firstDropMs: Long? = null,
+    val vocalsAnalyzed: Boolean = false
 )
 
 enum class AutoMixMode { BEAT_MATCH, ENERGY_BLEND, FALLBACK }
@@ -37,5 +38,6 @@ data class AutoMixPlan(
     val usedNeuralGrid: Boolean = false,
     val label: String? = null,
     val loopBarMs: Long? = null,
-    val useSingleClock: Boolean = false
+    val useSingleClock: Boolean = false,
+    val outgoingEndMs: Long? = null
 )

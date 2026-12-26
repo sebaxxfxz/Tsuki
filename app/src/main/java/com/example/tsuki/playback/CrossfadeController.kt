@@ -11,6 +11,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.playback.audio.resolveSystemRoutedDeviceInfo
 import com.example.tsuki.playback.audio.DjTransitionFilterAudioProcessor
 import com.example.tsuki.playback.audio.SingleClockMixAudioProcessor
 import com.example.tsuki.playback.audio.trackSinkLatency
@@ -27,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -68,6 +70,7 @@ class CrossfadeController(private val context: Context) {
         fun crossfadeNextTrack(): MediaTrack?
         fun crossfadeCurrentTrack(): MediaTrack? = null
         suspend fun resolveAudioUrl(track: MediaTrack): String?
+        fun downloadedAudioUrl(track: MediaTrack): String? = null
         fun loadNextOnPrimarySilently(track: MediaTrack, startPositionMs: Long = 0L)
         fun onCrossfadeStarting() {}
         fun onCrossfadeHandoff(secondary: ExoPlayer, track: MediaTrack): Boolean = false
@@ -82,17 +85,23 @@ class CrossfadeController(private val context: Context) {
         private const val MIN_TRACK_TAIL_MS = 1_500L
         private const val SINGLE_CLOCK_HANDOFF_MS = 1_500L
         private const val AUTOMIX_TIMEOUT_MS = 4_500L
+        private const val PLAN_RESERVE_MS = 12_000L
         private const val SPEED_STEP_MS = 200L
-        private const val PRE_ANALYZE_MS = 45_000L
+        private const val PRE_ANALYZE_MS = 75_000L
         private const val ANALYSIS_RETRY_MS = 3_000L
         private const val MAX_ANALYSIS_ATTEMPTS = 5
-        private const val AUTOMIX_LOOKAHEAD_MS = 20_000L
+        private const val AUTOMIX_LOOKAHEAD_MS = 35_000L
+        private const val DEFAULT_START_LATENCY_MS = 120f
         private const val MIN_START_LATENCY_MS = 40f
         private const val MAX_START_LATENCY_MS = 450f
         private const val START_LATENCY_WEIGHT = 0.5f
         private const val MIX_DECODE_ATTEMPTS = 4
         private const val MIX_DECODE_RETRY_MS = 700L
         private const val MIX_DECODE_SLACK_MS = 5_000L
+        private const val LATE_START_MARGIN_MS = 3_000L
+        private const val ARM_AHEAD_MS = 2_500L
+        private const val MIXER_PROBE_MS = 1_000L
+        private const val ARM_TIMEOUT_MS = 8_000L
         private const val SECONDARY_CACHE_FRAGMENT_BYTES = 256L * 1024L
         private const val MAX_START_DRIFT_MS = 40L
         private const val MAX_PHASE_DRIFT_MS = 120L
@@ -128,7 +137,14 @@ class CrossfadeController(private val context: Context) {
     private val analysisScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var analysisKey: String? = null
     private var analysisAttempts = 0
-    private var startLatencyMs = 120f
+    private val startLatencies = mutableMapOf<Int?, Float>()
+    private var outputType: Int? = null
+    private var startLatencyMs: Float
+        get() = startLatencies[outputType] ?: DEFAULT_START_LATENCY_MS
+        set(value) {
+            startLatencies[outputType] = value
+        }
+    @Volatile private var analysisGeneration = 0L
     private var analysisStartedAt = 0L
     private var analysis: Deferred<Pair<AutoMixTrackFeatures?, AutoMixTrackFeatures?>>? = null
 
@@ -140,11 +156,11 @@ class CrossfadeController(private val context: Context) {
 
     @Synchronized
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun preAnalyzeTracks(current: MediaTrack, next: MediaTrack) {
+    private fun preAnalyzeTracks(host: Host, current: MediaTrack, next: MediaTrack) {
         val key = "${current.id}->${next.id}"
         if (key != analysisKey) {
             analysisAttempts = 0
-            startAnalysis(key, current, next)
+            startAnalysis(host, key, current, next)
             return
         }
         val finished = analysis?.takeIf { it.isCompleted } ?: return
@@ -152,11 +168,15 @@ class CrossfadeController(private val context: Context) {
             finished.getCompleted().let { it.first != null && it.second != null }
         val waitedMs = SystemClock.elapsedRealtime() - analysisStartedAt
         if (!complete && analysisAttempts < MAX_ANALYSIS_ATTEMPTS && waitedMs >= ANALYSIS_RETRY_MS) {
-            startAnalysis(key, current, next)
+            startAnalysis(host, key, current, next)
         }
     }
 
+    private fun Host.withLocalAudio(track: MediaTrack): MediaTrack =
+        downloadedAudioUrl(track)?.let { track.copy(streamUrl = it) } ?: track
+
     private fun startAnalysis(
+        host: Host,
         key: String,
         current: MediaTrack?,
         next: MediaTrack
@@ -165,16 +185,21 @@ class CrossfadeController(private val context: Context) {
         analysisKey = key
         analysisAttempts++
         analysisStartedAt = SystemClock.elapsedRealtime()
+        val generation = ++analysisGeneration
         return analysisScope.async {
-            val out = async { current?.let { AutoMixPcmExtractor.getOrAnalyze(context, it, isOutro = true) } }
-            val into = async { AutoMixPcmExtractor.getOrAnalyze(context, next, isOutro = false) }
-            (out.await() to into.await()).also { NeuralAutoMixEngine.release() }
+            try {
+                val out = current?.let { AutoMixPcmExtractor.getOrAnalyze(context, host.withLocalAudio(it), isOutro = true) }
+                out to AutoMixPcmExtractor.getOrAnalyze(context, host.withLocalAudio(next), isOutro = false)
+            } finally {
+                if (generation == analysisGeneration) withContext(NonCancellable) { NeuralAutoMixEngine.release() }
+            }
         }.also { analysis = it }
     }
 
     @Synchronized
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun analysisFor(
+        host: Host,
         current: MediaTrack?,
         next: MediaTrack
     ): Deferred<Pair<AutoMixTrackFeatures?, AutoMixTrackFeatures?>> {
@@ -185,7 +210,7 @@ class CrossfadeController(private val context: Context) {
             val (out, into) = running.getCompletionExceptionOrNull()?.let { null to null } ?: running.getCompleted()
             if (out != null && into != null) return running
         }
-        return startAnalysis(key, current, next)
+        return startAnalysis(host, key, current, next)
     }
 
     private fun resetDjFilters() {
@@ -198,7 +223,7 @@ class CrossfadeController(private val context: Context) {
         val state = AutoMixPlanner.computeDjFilterState(plan.style, progress, plan.bassSwapPoint)
         TSukiPlaybackService.instance?.primaryDjFilter
             ?.setTransitionState(state.outLowShelfDb, state.outHighPassHz, 1f)
-        secondaryDjFilter?.setTransitionState(state.inLowShelfDb, state.inHighPassHz, plan.incomingGainTrim)
+        secondaryDjFilter?.setTransitionState(state.inLowShelfDb, state.inHighPassHz, AutoMixPlanner.computeIncomingTrim(plan.incomingGainTrim, progress))
     }
 
     fun maybeStart(host: Host, scope: CoroutineScope, position: Long, duration: Long, isVideo: Boolean) {
@@ -210,7 +235,7 @@ class CrossfadeController(private val context: Context) {
         if (autoMixEnabled && remaining in MIN_TRACK_TAIL_MS..PRE_ANALYZE_MS) {
             val current = host.crossfadeCurrentTrack()
             val upcoming = host.crossfadeNextTrack()
-            if (current != null && upcoming != null) preAnalyzeTracks(current, upcoming)
+            if (current != null && upcoming != null) preAnalyzeTracks(host, current, upcoming)
         }
         if (remaining > lookaheadMs) return
         if (remaining < MIN_TRACK_TAIL_MS) return
@@ -265,7 +290,7 @@ class CrossfadeController(private val context: Context) {
     }
 
     fun onPrimaryPaused() {
-        if (isActive && !handingOff) cancel("primary paused")
+        if (isActive && !handingOff) cancel("primary paused", suppressCurrent = fadeLoopStarted)
     }
 
     fun cancel(reason: String, suppressCurrent: Boolean = true) {
@@ -301,6 +326,10 @@ class CrossfadeController(private val context: Context) {
 
     private suspend fun runCrossfade(host: Host, next: MediaTrack) {
         try {
+            outputType = TSukiPlaybackService.instance?.currentPreferredAudioDevice?.type ?: withContext(Dispatchers.Default) {
+                context.getSystemService(android.media.AudioManager::class.java)
+                    ?.let { resolveSystemRoutedDeviceInfo(context, it)?.type }
+            }
             val url = host.resolveAudioUrl(next) ?: throw Exception("Failed to resolve audio URL for next track")
 
             val primary = host.mediaController ?: throw Exception("Primary MediaController unavailable")
@@ -325,11 +354,11 @@ class CrossfadeController(private val context: Context) {
             val mixer = TSukiPlaybackService.instance?.singleClockMixProcessor
             val mixRate = mixer?.currentSampleRate() ?: 0
             val stretched = if (plan?.useSingleClock == true && mixRate > 0) {
-                renderMixDeck(primary, next, plan, mixRate)
+                renderMixDeck(host, primary, next, plan, mixRate)
             } else {
                 null
             }
-            val singleMixer = mixer?.takeIf { stretched != null }
+            var singleMixer = mixer?.takeIf { stretched != null }
             if (singleMixer != null) {
                 Log.d(TAG, "Mixer: single-clock latency=${singleMixer.sinkLatencyMs}")
             } else {
@@ -337,18 +366,7 @@ class CrossfadeController(private val context: Context) {
             }
             val baseParameters = withContext(Dispatchers.Main) {
                 val parameters = secondaryPlayer.playbackParameters
-                if (plan != null) {
-                    val entry = AutoMixPlanner.computeDjFilterState(plan.style, 0f, plan.bassSwapPoint)
-                    if (stretched == null) {
-                        secondaryDjFilter?.setTransitionState(entry.inLowShelfDb, entry.inHighPassHz, plan.incomingGainTrim)
-                    }
-                    val seekMs = plan.entrySeekMs + (stretched?.let { it.sourceDurationMs + startLatencyMs.toLong() } ?: 0L)
-                    if (seekMs > 0L) secondaryPlayer.seekTo(seekMs)
-                    if (stretched == null && plan.mode == AutoMixMode.BEAT_MATCH && plan.startSpeed != 1f) {
-                        secondaryPlayer.playbackParameters =
-                            PlaybackParameters(parameters.speed * plan.startSpeed, parameters.pitch)
-                    }
-                }
+                if (plan != null) prepareSecondary(secondaryPlayer, plan, stretched, parameters)
                 parameters
             }
 
@@ -356,12 +374,12 @@ class CrossfadeController(private val context: Context) {
             var mixStartMs = plan?.mixStartOutMs
             val barMs = plan?.takeIf { it.usedNeuralGrid }?.effectiveBpmOut?.let { 240_000.0 / it }
             if (mixStartMs != null && barMs != null) {
-                val lateMs = primary.currentPosition - mixStartMs
+                val lateMs = primary.currentPosition + (singleMixer?.sinkLatencyMs ?: 0L) - mixStartMs
                 if (lateMs > MAX_PHASE_DRIFT_MS) mixStartMs += (kotlin.math.ceil(lateMs / barMs) * barMs).toLong()
             }
             val phaseLocked = plan?.usedNeuralGrid == true && mixStartMs != null
-            val startLeadMs = singleMixer?.sinkLatencyMs ?: if (phaseLocked) startLatencyMs.toLong() else 0L
-            val triggerMs = mixStartMs?.let { it - startLeadMs }
+            var startLeadMs = singleMixer?.sinkLatencyMs ?: if (phaseLocked) startLatencyMs.toLong() else 0L
+            var triggerMs = mixStartMs?.let { it - startLeadMs }
             val knownDurationMs = primary.duration
             val startFraction = if (knownDurationMs > 0L) {
                 ((mixStartMs ?: (knownDurationMs - mixMs)).toFloat() / knownDurationMs).coerceIn(0.5f, 0.99f)
@@ -371,6 +389,9 @@ class CrossfadeController(private val context: Context) {
             (_visualState.value as? CrossfadeVisualState.Armed)?.let {
                 _visualState.value = it.copy(mixStartFraction = startFraction)
             }
+            var startFrame: Long? = null
+            var probeStartedAt = 0L
+            var probeFrames = 0L
             while (true) {
                 val primaryPos = if (phaseLocked) primaryPositionMs(primary) else primary.currentPosition
                 val primaryDur = primary.duration
@@ -384,7 +405,27 @@ class CrossfadeController(private val context: Context) {
                     Log.d(TAG, "Crossfade deferred: user sought back before lookahead window")
                     return
                 }
-                if (triggerMs != null) {
+                val armMixer = singleMixer
+                if (armMixer != null && mixStartMs != null && triggerMs != null &&
+                    primaryPos >= triggerMs - ARM_AHEAD_MS && remainingMs > MIN_TRACK_TAIL_MS
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (probeStartedAt == 0L) {
+                        probeStartedAt = now
+                        probeFrames = armMixer.inputFrames
+                    } else if (armMixer.inputFrames != probeFrames) {
+                        startFrame = armMixer.startFrameFor(mixStartMs, primaryPos)
+                        if (startFrame != null || primaryPos >= triggerMs) break
+                    } else if (now - probeStartedAt >= MIXER_PROBE_MS + armMixer.sinkLatencyMs) {
+                        Log.d(TAG, "Mixer: no PCM reaching the processor, using dual-player")
+                        singleMixer = null
+                        startLeadMs = startLatencyMs.toLong()
+                        triggerMs = mixStartMs - startLeadMs
+                        if (plan != null) {
+                            withContext(Dispatchers.Main) { prepareSecondary(secondaryPlayer, plan, null, baseParameters) }
+                        }
+                    }
+                } else if (triggerMs != null) {
                     if (primaryPos >= triggerMs || remainingMs <= MIN_TRACK_TAIL_MS) break
                 } else if (remainingMs <= mixMs) {
                     break
@@ -396,12 +437,14 @@ class CrossfadeController(private val context: Context) {
                 delay(if (triggerMs != null && triggerMs - primaryPos < 60L) 5 else 30)
             }
 
-            fadeLoopStarted = true
-
             val phaseStartMs = mixStartMs ?: 0L
-            if (singleMixer != null && stretched != null && plan != null) {
-                runSingleClockMix(host, primary, secondaryPlayer, next, plan, stretched, singleMixer, startFraction)
+            val readyMixer = singleMixer
+            if (readyMixer != null && stretched != null && plan != null) {
+                runSingleClockMix(
+                    host, primary, secondaryPlayer, next, plan, stretched, readyMixer, startFraction, startFrame, phaseStartMs
+                )
             } else {
+            fadeLoopStarted = true
             withContext(Dispatchers.Main) {
                 if (plan != null) {
                     applyDjFilters(plan, 0f)
@@ -448,7 +491,7 @@ class CrossfadeController(private val context: Context) {
                 val now = SystemClock.elapsedRealtime()
                 var trimChanged = false
                 if (plan != null && phaseLocked) {
-                    val trim = if (progress >= plan.bassSwapPoint) {
+                    val trim = if (progress >= AutoMixPlanner.TEMPO_RAMP_START) {
                         1f
                     } else if (now - lastPhaseCheckAt >= PHASE_LOCK_STEP_MS) {
                         lastPhaseCheckAt = now
@@ -470,12 +513,7 @@ class CrossfadeController(private val context: Context) {
                     (trimChanged || now - lastSpeedStepAt >= SPEED_STEP_MS)
                 ) {
                     lastSpeedStepAt = now
-                    val rampProgress = if (phaseLocked) {
-                        (progress - plan.bassSwapPoint) / (1f - plan.bassSwapPoint)
-                    } else {
-                        progress
-                    }
-                    baseParameters.speed * AutoMixPlanner.computeSpeedRamp(plan.startSpeed, rampProgress) * phaseTrim
+                    baseParameters.speed * AutoMixPlanner.computeSpeedRamp(plan.startSpeed, progress) * phaseTrim
                 } else {
                     null
                 }
@@ -664,7 +702,9 @@ class CrossfadeController(private val context: Context) {
         plan: AutoMixPlan,
         stretched: OfflineTempoStretcher.StretchedMixDeck,
         mixer: SingleClockMixAudioProcessor,
-        startFraction: Float?
+        startFraction: Float?,
+        startFrame: Long?,
+        mixStartMs: Long
     ) {
         val rate = stretched.sampleRate
         val completed = CompletableDeferred<Unit>()
@@ -672,10 +712,10 @@ class CrossfadeController(private val context: Context) {
         var fadeMs = 0L
         var lastPrimaryPos = 0L
         withContext(Dispatchers.Main) {
-            lastPrimaryPos = primary.currentPosition
+            val fromMs = if (startFrame != null) mixStartMs else primary.currentPosition
             fadeMs = min(
                 plan.mixDurationMs,
-                (primary.duration - lastPrimaryPos - END_GUARD_MS - SINGLE_CLOCK_HANDOFF_MS)
+                (primary.duration - fromMs - END_GUARD_MS - SINGLE_CLOCK_HANDOFF_MS)
                     .coerceAtLeast(MIN_TRACK_TAIL_MS)
             )
             val skippedMs = plan.mixDurationMs - fadeMs
@@ -691,18 +731,29 @@ class CrossfadeController(private val context: Context) {
                     bassSwapPoint = plan.bassSwapPoint,
                     incomingGainTrim = plan.incomingGainTrim,
                     loopBarFrames = ((plan.loopBarMs ?: 0L) * rate / 1_000L).toInt(),
+                    startFrame = startFrame,
                     onProgress = { mixProgress = it },
                     onCompleted = { completed.complete(Unit) }
                 )
             )
         }
-        if (!mixer.isMixing()) throw Exception("Single clock mixer rejected the mix")
+        val playbackSpeed = primary.playbackParameters.speed.coerceAtLeast(0.1f)
+        val armedAt = SystemClock.elapsedRealtime()
+        while (!mixer.hasStarted()) {
+            if (!mixer.isMixing()) throw Exception("Single clock mixer rejected the mix")
+            if (SystemClock.elapsedRealtime() - armedAt > ARM_TIMEOUT_MS / playbackSpeed) throw Exception("Single clock mix never started")
+            if (!primary.playWhenReady) throw Exception("Primary paused while waiting for the mix")
+            delay(HANDOFF_FRAME_MS)
+        }
+        lastPrimaryPos = primary.currentPosition
+        fadeLoopStarted = true
+        Log.d(TAG, "Single clock mix started at ${mixer.streamPositionMs()} ms (target $mixStartMs, exact=${startFrame != null})")
         val startedAt = SystemClock.elapsedRealtime()
         _visualState.value = CrossfadeVisualState.Mixing(
             outgoingTrack = host.crossfadeCurrentTrack(),
             incomingTrack = next,
             audioProgress = 0f,
-            durationMs = fadeMs,
+            durationMs = (fadeMs / playbackSpeed).toLong(),
             mixStartedElapsedMs = startedAt + mixer.sinkLatencyMs,
             generation = ++mixGeneration,
             mixLabel = plan.label,
@@ -712,7 +763,7 @@ class CrossfadeController(private val context: Context) {
 
         var primaryEnded = false
         while (withTimeoutOrNull(FRAME_MS) { completed.await() } == null) {
-            if (SystemClock.elapsedRealtime() - startedAt > fadeMs + 2_000L) break
+            if (SystemClock.elapsedRealtime() - startedAt > fadeMs / playbackSpeed + 2_000L) break
             primaryEnded = withContext(Dispatchers.Main) {
                 val position = primary.currentPosition
                 val ended = primary.playbackState == Player.STATE_ENDED || position < lastPrimaryPos - 1_500L &&
@@ -747,7 +798,7 @@ class CrossfadeController(private val context: Context) {
         }
         if (completed.isCompleted) {
             val advancedMs = withContext(Dispatchers.Main) { secondaryPlayer.currentPosition } - startPosition
-            val measuredMs = (SystemClock.elapsedRealtime() - playAt - advancedMs).toFloat()
+            val measuredMs = (SystemClock.elapsedRealtime() - playAt - advancedMs / playbackSpeed)
             Log.d(TAG, "Handoff start latency: ${measuredMs.toInt()} ms (lead ${startLatencyMs.toInt()})")
             learnStartLatency(measuredMs - startLatencyMs)
         }
@@ -763,20 +814,39 @@ class CrossfadeController(private val context: Context) {
         }
     }
 
+    private fun prepareSecondary(
+        player: ExoPlayer,
+        plan: AutoMixPlan,
+        stretched: OfflineTempoStretcher.StretchedMixDeck?,
+        base: PlaybackParameters
+    ) {
+        if (stretched == null) {
+            val entry = AutoMixPlanner.computeDjFilterState(plan.style, 0f, plan.bassSwapPoint)
+            secondaryDjFilter?.setTransitionState(entry.inLowShelfDb, entry.inHighPassHz, plan.incomingGainTrim)
+        }
+        val seekMs = plan.entrySeekMs + (stretched?.let { it.sourceDurationMs + startLatencyMs.toLong() } ?: 0L)
+        if (seekMs > 0L) player.seekTo(seekMs)
+        if (stretched == null && plan.mode == AutoMixMode.BEAT_MATCH && plan.startSpeed != 1f) {
+            player.playbackParameters = PlaybackParameters(base.speed * plan.startSpeed, base.pitch)
+        }
+    }
+
     private suspend fun renderMixDeck(
+        host: Host,
         primary: Player,
         next: MediaTrack,
         plan: AutoMixPlan,
         sampleRate: Int
     ): OfflineTempoStretcher.StretchedMixDeck? {
+        val source = withContext(Dispatchers.Default) { host.withLocalAudio(next) }
         repeat(MIX_DECODE_ATTEMPTS) { attempt ->
             val region = AutoMixPcmExtractor.decodeMixRegionStereo(
-                context, next, plan.entrySeekMs, plan.mixDurationMs + 2_000L
+                context, source, plan.entrySeekMs, plan.mixDurationMs + 2_000L
             )
             val deck = region?.let { (pcm, rate) ->
                 withContext(Dispatchers.Default) {
                     OfflineTempoStretcher.renderTempoRamp(
-                        pcm, rate, sampleRate, plan.startSpeed, plan.mixDurationMs, plan.bassSwapPoint
+                        pcm, rate, sampleRate, plan.startSpeed, plan.mixDurationMs
                     )
                 }
             }
@@ -805,14 +875,15 @@ class CrossfadeController(private val context: Context) {
     private suspend fun buildAutoMixPlan(host: Host, primary: Player, next: MediaTrack): AutoMixPlan {
         val (outgoing, budgetMs, outgoingDurationMs) = withContext(Dispatchers.Main) {
             val slack = primary.duration - primary.currentPosition - END_GUARD_MS - durationMs
-            Triple(host.crossfadeCurrentTrack(), slack.coerceIn(0L, AUTOMIX_TIMEOUT_MS), primary.duration)
+            Triple(host.crossfadeCurrentTrack(), max(slack - PLAN_RESERVE_MS, AUTOMIX_TIMEOUT_MS).coerceAtMost(slack).coerceAtLeast(0L), primary.duration)
         }
-        val pending = analysisFor(outgoing, next)
+        val pending = analysisFor(host, outgoing, next)
         val features = withTimeoutOrNull(budgetMs) { pending.await() } ?: withContext(Dispatchers.Default) {
             outgoing?.let { AutoMixCacheStore.get(context, it.id, isOutro = true) } to
                 AutoMixCacheStore.get(context, next.id, isOutro = false)
         }
-        return AutoMixPlanner.plan(features.first, features.second, durationMs, outgoingDurationMs.coerceAtLeast(0L))
+        val plan = AutoMixPlanner.plan(features.first, features.second, durationMs, outgoingDurationMs.coerceAtLeast(0L))
+        return AutoMixPlanner.reschedule(plan, primary.currentPosition + LATE_START_MARGIN_MS)
     }
 
     fun releaseSecondaryNow() {

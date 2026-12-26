@@ -224,6 +224,7 @@ class YouTubeHttpDataSource private constructor(
             expire < nowSec -> "expire=PASSED ${nowSec - expire}s ago"
             else -> "expire=valid ${expire - nowSec}s left"
         }
+        com.example.tsuki.network.YouTubeExtractor.notifyStreamForbidden(uri.toString())
         Log.w(TAG, "HTTP 403 c=${uri.getQueryParameter("c")} itag=${uri.getQueryParameter("itag")} mime=${uri.getQueryParameter("mime")} pot=${uri.getQueryParameter("pot") != null} range=${dataSpec.position}+${dataSpec.length} $expiry")
     }
 

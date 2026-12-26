@@ -265,7 +265,7 @@ fun resolveAudioDeviceInfo(
     return outputs.getOrNull(idx)
 }
 
-private fun resolveSystemRoutedDeviceInfo(context: Context, am: AudioManager): AudioDeviceInfo? {
+internal fun resolveSystemRoutedDeviceInfo(context: Context, am: AudioManager): AudioDeviceInfo? {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val attr = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)

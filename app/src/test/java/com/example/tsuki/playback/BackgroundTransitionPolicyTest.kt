@@ -213,7 +213,7 @@ class BackgroundTransitionPolicyTest {
     }
 
     @Test
-    fun shouldAutoSkipAfterFinalFailure_blocksSkipInBackgroundOrNetworkOrVideo() {
+    fun shouldAutoSkipAfterFinalFailure_skipsInBackgroundButNotOnNetworkOrVideo() {
         assertTrue(
             BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
                 isVideoMode = false,
@@ -222,7 +222,7 @@ class BackgroundTransitionPolicyTest {
                 isOnline = true
             )
         )
-        assertFalse(
+        assertTrue(
             BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
                 isVideoMode = false,
                 isInForeground = false,
@@ -233,7 +233,7 @@ class BackgroundTransitionPolicyTest {
         assertFalse(
             BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
                 isVideoMode = false,
-                isInForeground = true,
+                isInForeground = false,
                 isNetworkError = true,
                 isOnline = true
             )
@@ -241,7 +241,7 @@ class BackgroundTransitionPolicyTest {
         assertFalse(
             BackgroundTransitionPolicy.shouldAutoSkipAfterFinalFailure(
                 isVideoMode = false,
-                isInForeground = true,
+                isInForeground = false,
                 isNetworkError = false,
                 isOnline = false
             )

@@ -9,7 +9,7 @@ enum class PlaybackDeviceAction {
 }
 
 class AudioDeviceCoordinator(
-    initialEnabled: Boolean = true
+    initialEnabled: Boolean = false
 ) {
     var isEnabled: Boolean = initialEnabled
         private set

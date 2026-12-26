@@ -6,8 +6,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.playback.PlayerController
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.ui.components.M3MotionTokens
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.animateFloatAsState
@@ -164,6 +162,7 @@ internal fun TopBarV9(
     onTrackMenu: () -> Unit,
     compact: Boolean = false,
     mixing: com.example.tsuki.playback.CrossfadeVisualState.Mixing? = null,
+    preparingMix: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -178,17 +177,22 @@ internal fun TopBarV9(
         else -> stringResource(R.string.player_now_playing)
     }
 
-    val mixTitle = mixing?.let { state ->
-        state.mixLabel?.takeIf { it.isNotBlank() } ?: "Mezclando · ${state.incomingTrack.title}"
+    val mixTitle = when {
+        mixing != null -> stringResource(R.string.player_automix_mixing_into, mixing.incomingTrack.title)
+        preparingMix -> stringResource(R.string.player_automix_preparing)
+        else -> null
     }
-    val mixProgress = remember { mutableFloatStateOf(0f) }
-    val mixFill = animateFloatAsState(
-        targetValue = if (mixTitle != null) 0.32f else 0f,
+    val mixProgress = remember { mutableFloatStateOf(-1f) }
+    val mixBorderAlpha = animateFloatAsState(
+        targetValue = if (mixTitle != null) 1f else 0f,
         animationSpec = M3MotionTokens.effectsDefault(),
-        label = "mixFill"
+        label = "mixBorder"
     )
-    LaunchedEffect(mixing?.generation, mixTitle != null) {
-        if (mixing == null || mixTitle == null) return@LaunchedEffect
+    LaunchedEffect(mixing?.generation, preparingMix) {
+        if (mixing == null) {
+            if (preparingMix) mixProgress.floatValue = -1f
+            return@LaunchedEffect
+        }
         while (true) {
             val elapsed = android.os.SystemClock.elapsedRealtime() - mixing.mixStartedElapsedMs
             mixProgress.floatValue = (elapsed.toFloat() / mixing.durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
@@ -228,7 +232,7 @@ internal fun TopBarV9(
         if (selectedTab == 0 || mixTitle != null) {
             Surface(
                 onClick = onOutputDeviceClick,
-                enabled = mixTitle == null,
+                enabled = mixing == null,
                 shape = chrome.wideShape,
                 color = chrome.container,
                 border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
@@ -243,14 +247,7 @@ internal fun TopBarV9(
                             SizeTransform(clip = false) { _, _ -> M3MotionTokens.spatialSlow() }
                     },
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.drawBehind {
-                        if (mixFill.value > 0f) {
-                            drawRect(
-                                color = accentColor.copy(alpha = mixFill.value.coerceIn(0f, 1f)),
-                                size = Size(size.width * mixProgress.floatValue, size.height)
-                            )
-                        }
-                    },
+                    modifier = Modifier.mixProgressBorder(chrome.wideShape, accentColor, mixProgress, mixBorderAlpha),
                     label = "outputPill"
                 ) { shownMix ->
                     Row(
@@ -260,7 +257,7 @@ internal fun TopBarV9(
                     ) {
                         Icon(
                             imageVector = if (shownMix != null) Icons.Rounded.AutoAwesome else audioOutputDevice.kind.icon(),
-                            contentDescription = if (shownMix != null) null else stringResource(R.string.audio_output_label),
+                            contentDescription = if (mixing != null) null else stringResource(R.string.audio_output_label),
                             tint = if (shownMix == null && audioOutputDevice.kind != AudioOutputKind.SPEAKER) {
                                 accentColor
                             } else {

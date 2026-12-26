@@ -14,7 +14,7 @@ class AudioDeviceCoordinatorTest {
 
     @Before
     fun setUp() {
-        coordinator = AudioDeviceCoordinator()
+        coordinator = AudioDeviceCoordinator(initialEnabled = true)
     }
 
     @Test
@@ -252,6 +252,27 @@ class AudioDeviceCoordinatorTest {
         assertEquals(PlaybackDeviceAction.NONE, connectAction)
         assertEquals(0, pauses)
         assertEquals(0, resumes)
+    }
+
+    @Test
+    fun defaultCoordinatorDoesNotPauseUntilEnabled() {
+        val pending = AudioDeviceCoordinator()
+        pending.reset(initialMuted = false)
+        var pauseCount = 0
+
+        assertEquals(
+            PlaybackDeviceAction.NONE,
+            pending.onVolumeStateChanged(isMutedOrZero = true, isPlaying = true, onPause = { pauseCount++ })
+        )
+        assertEquals(0, pauseCount)
+
+        pending.updateEnabled(true)
+        pending.onVolumeStateChanged(isMutedOrZero = false, isPlaying = true)
+        assertEquals(
+            PlaybackDeviceAction.PAUSE_DUE_TO_MUTE,
+            pending.onVolumeStateChanged(isMutedOrZero = true, isPlaying = true, onPause = { pauseCount++ })
+        )
+        assertEquals(1, pauseCount)
     }
 
     @Test

@@ -121,6 +121,8 @@ class YouTubeStreamRequestPolicyTest {
 
     @Test
     fun computeNextChunkLength_clampsToInitialRegularAndEof() {
+        assertEquals(5L * 1024L * 1024L, YouTubeStreamRequestPolicy.INITIAL_CHUNK_BYTES)
+        assertEquals(5L * 1024L * 1024L, YouTubeStreamRequestPolicy.REGULAR_CHUNK_BYTES)
         assertEquals(
             YouTubeStreamRequestPolicy.INITIAL_CHUNK_BYTES,
             YouTubeStreamRequestPolicy.computeNextChunkLength(0L, 10_000_000L, 0)

@@ -158,6 +158,7 @@ class TSukiPlaybackService : MediaLibraryService() {
     @Volatile var singleClockMixProcessor: com.example.tsuki.playback.audio.SingleClockMixAudioProcessor? = null
     private var serviceScope: CoroutineScope? = null
     @Volatile private var lastOffloadEnabled: Boolean? = null
+    @Volatile private var audioOffloadBlocked = false
     private var lastMediaNotification: android.app.Notification? = null
     private val serviceMainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var isExecutingAutoAction = false
@@ -298,7 +299,14 @@ class TSukiPlaybackService : MediaLibraryService() {
             } else {
                 startForeground(1001, notification)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            android.util.Log.w("TSukiPlaybackService", "repromoteForeground failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    fun disableAudioOffloadForSession() {
+        audioOffloadBlocked = true
+        updateAudioOffload(false)
     }
 
     fun setAudioOffloadImmediate(enableOffload: Boolean) {
@@ -306,8 +314,9 @@ class TSukiPlaybackService : MediaLibraryService() {
         updateAudioOffload(enableOffload)
     }
 
-    private fun updateAudioOffload(enableOffload: Boolean) {
+    private fun updateAudioOffload(requested: Boolean) {
         if (!::player.isInitialized) return
+        val enableOffload = requested && !audioOffloadBlocked
         if (lastOffloadEnabled == enableOffload) return
         lastOffloadEnabled = enableOffload
         val mode = if (enableOffload) {
@@ -663,6 +672,9 @@ class TSukiPlaybackService : MediaLibraryService() {
             override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean {
                 return notificationProvider.handleCustomCommand(session, action, extras)
             }
+
+            override fun getNotificationChannelInfo(): MediaNotification.Provider.NotificationChannelInfo =
+                notificationProvider.notificationChannelInfo
         }
 
         setMediaNotificationProvider(cachingProvider)

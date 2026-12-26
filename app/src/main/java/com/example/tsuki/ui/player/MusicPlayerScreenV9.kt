@@ -150,6 +150,8 @@ import com.example.tsuki.ui.theme.extractPlayerColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private const val MIX_PREPARING_MS = 8_000L
+
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi::class)
 @Composable
 fun MusicPlayerScreenV9(
@@ -227,6 +229,14 @@ fun MusicPlayerScreenV9(
     val crossfadeVisualState by playerController.crossfadeVisualState.collectAsStateWithLifecycle()
     val mixing = crossfadeVisualState as? com.example.tsuki.playback.CrossfadeVisualState.Mixing
     var relayedGeneration by remember { mutableStateOf(-1L) }
+    val armedMix = crossfadeVisualState as? com.example.tsuki.playback.CrossfadeVisualState.Armed
+    val preparingMix by androidx.compose.runtime.produceState(false, armedMix) {
+        value = false
+        val startFraction = armedMix?.mixStartFraction ?: return@produceState
+        playerController.playbackTick.collect { tick ->
+            value = tick.durationMs > 0L && startFraction * tick.durationMs - tick.positionMs <= MIX_PREPARING_MS
+        }
+    }
     LaunchedEffect(mixing?.generation) {
         val active = mixing ?: return@LaunchedEffect
         val (leadMs, windowMs) = resolveCrossfadeRevealWindow(active.durationMs)
@@ -595,7 +605,8 @@ fun MusicPlayerScreenV9(
                     onDismiss = onDismiss,
                     onTrackMenu = { showTrackMenu = true },
                     compact = isCompactHeightLandscape,
-                    mixing = mixing
+                    mixing = mixing,
+                    preparingMix = preparingMix
                 )
                 }
 

@@ -93,6 +93,70 @@ class SingleClockMixAudioProcessorTest {
     }
 
     @Test
+    fun barLoopStaysInPhase() {
+        val bar = 22_050
+        val frames = rate * 6
+        val pattern = ShortArray(bar) { if (it in 10_000 until 10_400) 12_000 else 300 }
+        val audible = ShortArray(frames * 2) { pattern[(it / 2) % bar] }
+        val processor = processor()
+        processor.armAndStart(
+            SingleClockMixAudioProcessor.ArmedMix(
+                ShortArray(frames * 2), 2, frames.toLong(), AutoMixStyle.FALLBACK, 0.5f, 1f, bar
+            )
+        )
+
+        val output = processor.run(audible.copyOf(64 * 1_100 * 2).copyOf(frames * 2))
+
+        for (lap in 4..7) {
+            val start = lap * bar
+            val onset = (start until start + bar).first { output[it * 2] > 1_200 }
+            assertEquals("lap=$lap", 10_000, onset - start)
+        }
+    }
+
+    private fun armedAt(frame: Long) = SingleClockMixAudioProcessor.ArmedMix(
+        ShortArray(rate * 2) { if (it / 2 == 10_000) 30_000 else 0 }, 2, rate.toLong(), AutoMixStyle.FALLBACK, 0.5f, 1f, 0, startFrame = frame
+    )
+
+    @Test
+    fun mixStartsOnRequestedFrame() {
+        val processor = processor()
+        processor.flush(AudioProcessor.StreamMetadata(10_000_000L))
+        val origin = 10L * rate
+        val requested = 5_003
+        processor.armAndStart(armedAt(origin + requested))
+        val result = ArrayList<Short>()
+        var size = 7
+        while (result.size < 20_000 * 2) {
+            val buffer = ByteBuffer.allocateDirect(size * 4).order(ByteOrder.nativeOrder())
+            repeat(size * 2) { buffer.putShort(1_000) }
+            buffer.flip()
+            processor.queueInput(buffer)
+            val output = processor.output.order(ByteOrder.nativeOrder()).asShortBuffer()
+            while (output.hasRemaining()) result.add(output.get())
+            assertEquals(result.size / 2 > requested, processor.hasStarted())
+            size = size * 31 % 1_021 + 1
+        }
+
+        assertEquals(requested + 10_000, result.indexOf(result.max()) / 2)
+        assertEquals(origin + result.size / 2, processor.streamPositionMs() * rate / 1_000, 50)
+    }
+
+    @Test
+    fun armIsDroppedWhenTargetIsFarBehind() {
+        val processor = processor()
+        processor.flush(AudioProcessor.StreamMetadata(10_000_000L))
+        processor.armAndStart(armedAt(5L * rate))
+        val input = stereo(4_000, 300)
+
+        assertArrayEquals(input, processor.run(input))
+        assertTrue(!processor.isMixing())
+    }
+
+    private fun assertEquals(expected: Long, actual: Long, tolerance: Long) =
+        assertTrue("expected=$expected actual=$actual", abs(expected - actual) <= tolerance)
+
+    @Test
     fun idleIsBitExact() {
         val processor = processor()
         processor.armAndStart(

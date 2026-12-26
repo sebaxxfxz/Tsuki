@@ -16,8 +16,9 @@ import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.playback.PlayerCacheProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.nio.ByteOrder
 
 @UnstableApi
@@ -37,14 +38,16 @@ object AutoMixPcmExtractor {
         val right: FloatArray,
         val mono: FloatArray,
         val sampleRate: Int,
-        val offsetMs: Long
+        val offsetMs: Long,
+        val stereoFrom: Int = 0
     )
 
     suspend fun getOrAnalyze(context: Context, track: MediaTrack, isOutro: Boolean): AutoMixTrackFeatures? =
         withContext(Dispatchers.Default) {
             val neural = neuralAllowed(context)
             val cached = AutoMixCacheStore.get(context, track.id, isOutro)
-            if (cached != null && cached.audibleEndMs > 0L && (cached.neuralAnalyzed || !neural)) {
+            val vocalsReady = cached?.vocalsAnalyzed == true || AutoMixModelManager.vocalModelFile(context) == null
+            if (cached != null && cached.audibleEndMs > 0L && (!neural || (cached.neuralAnalyzed && vocalsReady))) {
                 return@withContext cached
             }
             val startedAt = SystemClock.elapsedRealtime()
@@ -52,7 +55,7 @@ object AutoMixPcmExtractor {
             val windowUs = if (neural) NEURAL_WINDOW_US else WINDOW_US
             try {
                 val structureUs = if (isOutro) OUTRO_STRUCTURE_US else INTRO_STRUCTURE_US
-                val fresh = decode(context, track, isOutro, deadline, structureUs)?.let { full ->
+                val fresh = decode(context, track, isOutro, deadline, structureUs, if (neural) windowUs else 0L)?.let { full ->
                     val structure = TrackStructureAnalyzer.analyzeStructure(
                         full.mono, full.sampleRate, full.offsetMs, isOutro
                     )
@@ -84,7 +87,7 @@ object AutoMixPcmExtractor {
     ): Pair<ShortArray, Int>? = withContext(Dispatchers.Default) {
         try {
             val deadline = SystemClock.elapsedRealtime() + MIX_DECODE_TIMEOUT_MS
-            decode(context, track, false, deadline, durationMs * 1000L, startMs * 1000L)?.let { pcm ->
+            decode(context, track, false, deadline, durationMs * 1000L, durationMs * 1000L, startMs * 1000L)?.let { pcm ->
                 val frames = minOf(pcm.mono.size.toLong(), durationMs * pcm.sampleRate / 1000L).toInt()
                 val stereo = ShortArray(frames * 2)
                 for (frame in 0 until frames) {
@@ -102,13 +105,14 @@ object AutoMixPcmExtractor {
     }
 
     private fun window(pcm: Pcm, windowUs: Long, isOutro: Boolean): Pcm {
-        val size = (windowUs / 1_000_000L * pcm.sampleRate).toInt()
+        val stereo = pcm.left !== pcm.mono
+        val size = if (stereo) pcm.left.size else (windowUs / 1_000_000L * pcm.sampleRate).toInt()
         if (pcm.mono.size <= size) return pcm
-        val from = if (isOutro) pcm.mono.size - size else 0
+        val from = if (stereo) pcm.stereoFrom else if (isOutro) pcm.mono.size - size else 0
         val mono = pcm.mono.copyOfRange(from, from + size)
         return Pcm(
-            left = if (pcm.left === pcm.mono) mono else pcm.left.copyOfRange(from, from + size),
-            right = if (pcm.right === pcm.mono) mono else pcm.right.copyOfRange(from, from + size),
+            left = if (stereo) pcm.left else mono,
+            right = if (stereo) pcm.right else mono,
             mono = mono,
             sampleRate = pcm.sampleRate,
             offsetMs = pcm.offsetMs + from * 1000L / pcm.sampleRate
@@ -155,16 +159,12 @@ object AutoMixPcmExtractor {
             downbeatsMs = grid.downbeatsMs,
             lastVocalEndMs = vocals?.lastVocalEndMs,
             firstVocalStartMs = vocals?.firstVocalStartMs,
-            neuralAnalyzed = true
+            neuralAnalyzed = true,
+            vocalsAnalyzed = vocals != null
         )
     }
 
-    private fun setLocalSource(
-        context: Context,
-        extractor: MediaExtractor,
-        track: MediaTrack,
-        isOutro: Boolean
-    ): Boolean {
+    private fun setLocalSource(context: Context, extractor: MediaExtractor, track: MediaTrack): Boolean {
         val raw = track.streamUrl.orEmpty()
         when {
             raw.startsWith("content://") || raw.startsWith("file://") -> {
@@ -176,49 +176,40 @@ object AutoMixPcmExtractor {
                 return true
             }
         }
-        return setCachedSource(context, extractor, track.id, isOutro)
+        return false
     }
 
-    private fun setCachedSource(
-        context: Context,
-        extractor: MediaExtractor,
-        trackId: String,
-        requireComplete: Boolean
-    ): Boolean {
+    private fun cachedSource(context: Context, trackId: String, requireComplete: Boolean): CachedSpanDataSource? {
         val cache = PlayerCacheProvider.get(context)
         val prefix = "${trackId}_audio_"
         val (key, length) = cache.keys.filter { it.startsWith(prefix) }.mapNotNull { key ->
             val cached = cache.getCachedLength(key, 0L, Long.MAX_VALUE)
             val total = ContentMetadata.getContentLength(cache.getContentMetadata(key))
             if (cached <= 0L || (requireComplete && (total <= 0L || cached < total))) null else key to cached
-        }.maxByOrNull { it.second } ?: return false
-        val copy = File.createTempFile("automix", null, context.cacheDir)
-        try {
-            copy.outputStream().use { output ->
-                cache.getCachedSpans(key).takeWhile { it.position < length }.forEach { span ->
-                    val file = span.file ?: return false
-                    file.inputStream().use { it.copyTo(output) }
-                }
-            }
-            copy.inputStream().use { extractor.setDataSource(it.fd) }
-            return true
-        } finally {
-            copy.delete()
+        }.maxByOrNull { it.second } ?: return null
+        val spans = cache.getCachedSpans(key).takeWhile { it.position < length }.map { span ->
+            span.position to (span.file ?: return null)
         }
+        return CachedSpanDataSource(spans, length)
     }
 
-    private fun decode(
+    private suspend fun decode(
         context: Context,
         track: MediaTrack,
         isOutro: Boolean,
         deadline: Long,
         windowUs: Long,
+        stereoUs: Long,
         regionStartUs: Long? = null
     ): Pcm? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
+        var spans: CachedSpanDataSource? = null
         try {
-            if (!setLocalSource(context, extractor, track, isOutro)) return null
+            if (!setLocalSource(context, extractor, track)) {
+                spans = cachedSource(context, track.id, isOutro) ?: return null
+                extractor.setDataSource(spans)
+            }
             val index = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: return null
@@ -237,6 +228,8 @@ object AutoMixPcmExtractor {
             val startUs = extractor.sampleTime
             if (startUs < 0L || (isOutro && durationUs - startUs > windowUs * 2)) return null
             val targetUs = regionStartUs ?: if (isOutro) durationUs - windowUs else 0L
+            val stereoStartUs = if (isOutro) durationUs - stereoUs else targetUs
+            var stereoFrom = -1
             var offsetUs = -1L
 
             val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME) ?: return null)
@@ -254,6 +247,7 @@ object AutoMixPcmExtractor {
             var inputDone = false
             val info = MediaCodec.BufferInfo()
             while (true) {
+                currentCoroutineContext().ensureActive()
                 if (SystemClock.elapsedRealtime() > deadline) return null
                 while (!inputDone) {
                     val input = decoder.dequeueInputBuffer(0L)
@@ -288,8 +282,9 @@ object AutoMixPcmExtractor {
                     val limit = (windowUs / 1_000_000L + 1L).toInt() * sampleRate
                     if (mono.isEmpty()) {
                         mono = FloatArray(limit)
-                        left = if (channels > 1) FloatArray(limit) else mono
-                        right = if (channels > 1) FloatArray(limit) else mono
+                        val stereoLimit = minOf(limit.toLong(), stereoUs * sampleRate / 1_000_000L).toInt()
+                        left = if (channels > 1 && stereoLimit > 0) FloatArray(stereoLimit) else mono
+                        right = if (channels > 1 && stereoLimit > 0) FloatArray(stereoLimit) else mono
                     }
                     if (regionStartUs != null && info.presentationTimeUs < targetUs) {
                         val skip = (targetUs - info.presentationTimeUs) * sampleRate / 1_000_000L * channels
@@ -301,11 +296,16 @@ object AutoMixPcmExtractor {
                     if (frames > 0) {
                         if (chunk.size < frames * channels) chunk = ShortArray(frames * channels)
                         pcm.get(chunk, 0, frames * channels)
+                        if (stereoFrom < 0 && (regionStartUs != null || info.presentationTimeUs >= stereoStartUs)) {
+                            stereoFrom = count
+                        }
+                        val stereo = left !== mono && stereoFrom >= 0
                         var index = 0
                         for (frame in count until count + frames) {
-                            if (channels > 1) {
-                                left[frame] = chunk[index] / 32768f
-                                right[frame] = chunk[index + 1] / 32768f
+                            val side = frame - stereoFrom
+                            if (stereo && side < left.size) {
+                                left[side] = chunk[index] / 32768f
+                                right[side] = chunk[index + 1] / 32768f
                             }
                             var sum = 0
                             for (channel in 0 until channels) sum += chunk[index++]
@@ -320,16 +320,19 @@ object AutoMixPcmExtractor {
             }
             if (count < sampleRate) return null
             val trimmed = mono.copyOf(count)
+            val stereoFrames = minOf(count - stereoFrom.coerceAtLeast(0), left.size)
             return Pcm(
-                left = if (left === mono) trimmed else left.copyOf(count),
-                right = if (right === mono) trimmed else right.copyOf(count),
+                left = if (left === mono) trimmed else left.copyOf(stereoFrames),
+                right = if (right === mono) trimmed else right.copyOf(stereoFrames),
                 mono = trimmed,
                 sampleRate = sampleRate,
-                offsetMs = offsetUs.coerceAtLeast(0L) / 1000L
+                offsetMs = offsetUs.coerceAtLeast(0L) / 1000L,
+                stereoFrom = stereoFrom.coerceAtLeast(0)
             )
         } finally {
             runCatching { codec?.release() }
             runCatching { extractor.release() }
+            runCatching { spans?.close() }
         }
     }
 }

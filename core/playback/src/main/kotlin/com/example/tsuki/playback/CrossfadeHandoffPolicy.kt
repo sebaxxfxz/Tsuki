@@ -28,6 +28,9 @@ fun isRecentCrossfadeHandoff(
     return (nowMs - handoffAtMs) <= graceMs
 }
 
+fun upcomingQueueIndex(ids: List<String>, trackId: String, expectedIndex: Int): Int? =
+    expectedIndex.takeIf { ids.getOrNull(it) == trackId } ?: ids.indexOf(trackId).takeIf { it >= 0 }
+
 fun shouldResetPositionOnTransition(
     reason: Int,
     isRecentCrossfadeHandoff: Boolean
