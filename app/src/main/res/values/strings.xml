@@ -1287,8 +1287,6 @@
     <string name="tsuki_player_bottom_layout_sub">Grouped in the center or spread across the full width</string>
     <string name="tsuki_player_bottom_compact">Compact (grouped)</string>
     <string name="tsuki_player_bottom_full">Full (full width)</string>
-    <string name="tsuki_app_icon_title">App icon</string>
-    <string name="tsuki_app_icon_sub">Customize home screen launcher icon</string>
     <string name="tsuki_player_loading">Loading…</string>
     <string name="tsuki_subtitle_customizer_title">Subtitle appearance</string>
     <string name="tsuki_subtitle_preview_sample">TSuki • Subtitle preview</string>

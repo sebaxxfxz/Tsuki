@@ -1403,4 +1403,12 @@
     <string name="widget_recognize">Reconocer música</string>
     <string name="auto_quick_picks">Para ti</string>
     <string name="auto_shuffle_all">Reproducir en aleatorio</string>
+    <string name="vid_sponsorblock_segments">SponsorBlock (%1$d segmentos)</string>
+    <string name="mini_player_expand">Abrir reproductor</string>
+    <string name="player_volume">Volumen</string>
+    <string name="tsuki_now_playing_style_title">Estilo del reproductor</string>
+    <string name="tsuki_now_playing_style_sub">Apariencia del reproductor expandido</string>
+    <string name="tsuki_player_style_modern">Moderno (predeterminado)</string>
+    <string name="tsuki_player_style_canvas">Video Canvas</string>
+    <string name="tsuki_player_style_aod">AOD minimalista</string>
 </resources>

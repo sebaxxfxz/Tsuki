@@ -1,19 +1,21 @@
-# Contribuir a TSuki
+# Contributing to TSuki
 
-Prepara el entorno con los pasos de [Compilación](README.md#compilacion).
+Set up your environment with the [Build](README.md#build) steps.
 
-## Antes de enviar un cambio
+## Before submitting a change
 
 ```bash
 ./gradlew :app:compileFullDebugKotlin :app:compileFossDebugKotlin
 ./gradlew :app:testFullDebugUnitTest :app:testFossDebugUnitTest
 ```
 
-El CI ejecuta estas mismas tareas. Indica siempre la variante: `:app:compileDebugKotlin` y `:app:testDebugUnitTest` son ambiguas y fallan.
+CI runs these same tasks. Always name the variant: `:app:compileDebugKotlin` and `:app:testDebugUnitTest` are ambiguous and fail.
 
-## Notas técnicas
+`README.md` and `README.es.md` have the same content. If you change one, update the other.
 
-1. **`mocharealm:lyrics-ui` declara `minSdk 29`:** se mantiene compatibilidad con Android 7.0 (`minSdk 24`) mediante `<uses-sdk tools:overrideLibrary="com.mocharealm.accompanist.lyrics.ui" />` en `app/src/main/AndroidManifest.xml`.
-2. **Ícono de notificación Media3:** `DefaultMediaNotificationProvider` no expone `setSmallIcon(...)`; el ícono se sobrescribe mediante el recurso `drawable/media3_notification_small_icon.xml`.
-3. **Playlists paginadas de YouTube Music:** `TSukiInnerTubeClient.fetchPlaylistTracks` recorre todas las continuaciones (`postBrowseContinuation`) para soportar listas de más de 100 canciones.
-4. **Sanitización de `dataSyncId`:** en peticiones `browse` y letras, `onBehalfOfUser` debe enviar solo el prefijo anterior a `||` para evitar respuestas `HTTP 500` en playlists públicas.
+## Technical notes
+
+1. **`mocharealm:lyrics-ui` declares `minSdk 29`:** Android 7.0 (`minSdk 24`) stays supported through `<uses-sdk tools:overrideLibrary="com.mocharealm.accompanist.lyrics.ui" />` in `app/src/main/AndroidManifest.xml`.
+2. **Media3 notification icon:** `DefaultMediaNotificationProvider` does not expose `setSmallIcon(...)`; the icon is overridden with the `drawable/media3_notification_small_icon.xml` resource.
+3. **Paginated YouTube Music playlists:** `TSukiInnerTubeClient.fetchPlaylistTracks` follows every continuation (`postBrowseContinuation`) to support lists of more than 100 songs.
+4. **`dataSyncId` sanitization:** in `browse` and lyrics requests, `onBehalfOfUser` must send only the part before `||` to avoid `HTTP 500` responses on public playlists.

@@ -3,35 +3,37 @@
 
   <h1>TSuki</h1>
 
+  <p><b>English</b> · <a href="README.es.md">Español</a></p>
+
   <p>
-    <strong>Cliente nativo de música y video para Android construido en Kotlin y Jetpack Compose.</strong><br />
-    <sub>Streaming sin anuncios, letras karaoke palabra por palabra, crossfade equal-power, multi-cuenta y Material 3 Expressive.</sub>
+    <strong>Native music and video client for Android, built with Kotlin and Jetpack Compose.</strong><br />
+    <sub>Ad-free streaming, word-by-word karaoke lyrics, equal-power crossfade, multiple accounts and Material 3 Expressive.</sub>
   </p>
 
   <p>
-    <a href="#capturas"><b>Capturas</b></a> ·
-    <a href="#descargar"><b>Descargar</b></a> ·
-    <a href="#caracteristicas"><b>Características</b></a> ·
-    <a href="#arquitectura"><b>Arquitectura</b></a> ·
-    <a href="#compilacion"><b>Compilación</b></a> ·
-    <a href="#creditos"><b>Créditos</b></a>
+    <a href="#screenshots"><b>Screenshots</b></a> ·
+    <a href="#download"><b>Download</b></a> ·
+    <a href="#features"><b>Features</b></a> ·
+    <a href="#architecture"><b>Architecture</b></a> ·
+    <a href="#build"><b>Build</b></a> ·
+    <a href="#credits"><b>Credits</b></a>
   </p>
 
   <p>
     <a href="https://github.com/sebaxxfxz/TSuki/releases/latest">
-      <img src="https://img.shields.io/github/v/release/sebaxxfxz/TSuki?style=for-the-badge&color=6366f1&labelColor=111318&logo=github" alt="Última versión" />
+      <img src="https://img.shields.io/github/v/release/sebaxxfxz/TSuki?style=for-the-badge&color=6366f1&labelColor=111318&logo=github" alt="Latest version" />
     </a>
     <a href="https://github.com/sebaxxfxz/TSuki/releases">
-      <img src="https://img.shields.io/github/downloads/sebaxxfxz/TSuki/total?style=for-the-badge&color=0ea5e9&labelColor=111318" alt="Descargas" />
+      <img src="https://img.shields.io/github/downloads/sebaxxfxz/TSuki/total?style=for-the-badge&color=0ea5e9&labelColor=111318" alt="Downloads" />
     </a>
     <a href="https://github.com/sebaxxfxz/TSuki/stargazers">
-      <img src="https://img.shields.io/github/stars/sebaxxfxz/TSuki?style=for-the-badge&color=eab308&labelColor=111318" alt="Estrellas" />
+      <img src="https://img.shields.io/github/stars/sebaxxfxz/TSuki?style=for-the-badge&color=eab308&labelColor=111318" alt="Stars" />
     </a>
     <a href="https://github.com/sebaxxfxz/TSuki/issues">
       <img src="https://img.shields.io/github/issues/sebaxxfxz/TSuki?style=for-the-badge&color=ef4444&labelColor=111318" alt="Issues" />
     </a>
     <a href="LICENSE">
-      <img src="https://img.shields.io/github/license/sebaxxfxz/TSuki?style=for-the-badge&color=22c55e&labelColor=111318" alt="Licencia GPL-3.0" />
+      <img src="https://img.shields.io/github/license/sebaxxfxz/TSuki?style=for-the-badge&color=22c55e&labelColor=111318" alt="GPL-3.0 license" />
     </a>
   </p>
 
@@ -46,117 +48,117 @@
 ---
 
 > [!IMPORTANT]
-> **Disponibilidad y aviso de uso:** TSuki es un cliente independiente de código abierto que se conecta a YouTube y YouTube Music. Si YouTube Music no está disponible en tu región, necesitarás una VPN o proxy en una región compatible. El uso con tu cuenta corre bajo tu responsabilidad.
+> **Availability and use:** TSuki is an independent open-source client that connects to YouTube and YouTube Music. If YouTube Music is not available in your region, you will need a VPN or proxy in a supported one. You use it with your account at your own risk.
 
 > [!TIP]
-> **Fuente oficial:** Descarga TSuki únicamente desde [GitHub Releases](https://github.com/sebaxxfxz/TSuki/releases/latest) o mediante [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sebaxxfxz/TSuki). No existe publicación oficial en Google Play.
+> **Official source:** Download TSuki only from [GitHub Releases](https://github.com/sebaxxfxz/TSuki/releases/latest) or through [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sebaxxfxz/TSuki). There is no official Google Play release.
 
 ---
 
-<a id="capturas"></a>
+<a id="screenshots"></a>
 
-## Capturas
+## Screenshots
 
 <table>
   <tr>
-    <td align="center" width="33%"><img src="docs/screenshots/reproductor.webp" width="250" alt="Reproductor con portada, barra de progreso y controles" /><br /><sub><b>Reproductor</b></sub></td>
-    <td align="center" width="33%"><img src="docs/screenshots/letras.webp" width="250" alt="Letras sincronizadas con la palabra actual resaltada" /><br /><sub><b>Letras karaoke</b></sub></td>
-    <td align="center" width="33%"><img src="docs/screenshots/cola.webp" width="250" alt="Cola de reproducción editable" /><br /><sub><b>Cola</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/reproductor.webp" width="250" alt="Player with artwork, progress bar and controls" /><br /><sub><b>Player</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/letras.webp" width="250" alt="Synced lyrics with the current word highlighted" /><br /><sub><b>Karaoke lyrics</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/cola.webp" width="250" alt="Editable playback queue" /><br /><sub><b>Queue</b></sub></td>
   </tr>
   <tr>
-    <td align="center" width="33%"><img src="docs/screenshots/biblioteca.webp" width="250" alt="Biblioteca con la pestaña de música local" /><br /><sub><b>Biblioteca</b></sub></td>
-    <td align="center" width="33%"><img src="docs/screenshots/sonido.webp" width="250" alt="Panel de sonido con velocidad, tono y ecualizador" /><br /><sub><b>Sonido</b></sub></td>
-    <td align="center" width="33%"><img src="docs/screenshots/ajustes.webp" width="250" alt="Pantalla de configuración" /><br /><sub><b>Ajustes</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/biblioteca.webp" width="250" alt="Library showing the local music tab" /><br /><sub><b>Library</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/sonido.webp" width="250" alt="Sound panel with speed, pitch and equalizer" /><br /><sub><b>Sound</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/ajustes.webp" width="250" alt="Settings screen" /><br /><sub><b>Settings</b></sub></td>
   </tr>
 </table>
 
-<sub>Las canciones, los artistas y las portadas de las capturas son ficticios.</sub>
+<sub>The app is available in English and Spanish; these screenshots show it in Spanish. The songs, artists and artwork are fictional.</sub>
 
 ---
 
-<a id="descargar"></a>
+<a id="download"></a>
 
-## Descargar
+## Download
 
 <div align="center">
   <p>
     <a href="https://github.com/sebaxxfxz/TSuki/releases/latest">
-      <img src="https://img.shields.io/badge/Descargar%20APK-GitHub%20Releases-6366f1?style=for-the-badge&logo=github&logoColor=white&labelColor=111318" alt="Descargar APK desde GitHub Releases" />
+      <img src="https://img.shields.io/badge/Download%20APK-GitHub%20Releases-6366f1?style=for-the-badge&logo=github&logoColor=white&labelColor=111318" alt="Download APK from GitHub Releases" />
     </a>
     <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sebaxxfxz/TSuki">
-      <img src="https://img.shields.io/badge/Seguir%20en-Obtainium-8b5cf6?style=for-the-badge&logo=android&logoColor=white&labelColor=111318" alt="Añadir a Obtainium" />
+      <img src="https://img.shields.io/badge/Get%20it%20on-Obtainium-8b5cf6?style=for-the-badge&logo=android&logoColor=white&labelColor=111318" alt="Add to Obtainium" />
     </a>
   </p>
 </div>
 
-Requiere Android 7.0 o superior. Elige el APK según tu dispositivo:
+Requires Android 7.0 or later. Pick the APK for your device:
 
-| Archivo | Dispositivos |
+| File | Devices |
 | :--- | :--- |
-| `app-arm64-v8a-release.apk` | **Recomendado.** Casi todos los teléfonos actuales (64 bits). |
-| `app-armeabi-v7a-release.apk` | Teléfonos antiguos de 32 bits. |
-| `app-x86_64-release.apk` | Emuladores y dispositivos x86_64. |
-| `app-universal-release.apk` | Cualquiera de los anteriores. Pesa más; úsalo si no sabes cuál elegir. |
+| `app-arm64-v8a-release.apk` | **Recommended.** Almost all current phones (64-bit). |
+| `app-armeabi-v7a-release.apk` | Older 32-bit phones. |
+| `app-x86_64-release.apk` | Emulators and x86_64 devices. |
+| `app-universal-release.apk` | Any of the above. Larger; use it if you are not sure which one to pick. |
 
 ---
 
-<a id="caracteristicas"></a>
+<a id="features"></a>
 
-## Características
+## Features
 
-### Reproducción
-- **Sin anuncios:** streaming desde YouTube Music, con NewPipeExtractor como respaldo.
-- **Crossfade y AutoMix:** mezcla equal-power o gapless. AutoMix analiza el ritmo y las voces en el propio dispositivo, con modelos que se descargan aparte.
-- **Música y video:** video hasta 1080p, subtítulos, SponsorBlock y Return YouTube Dislike.
-- **Cola editable:** reordena con gestos y deja que la radio continúe al terminar.
-- **Android Auto**, segundo plano, temporizador de apagado y descargas sin conexión.
+### Playback
+- **Ad-free:** streaming from YouTube Music, with NewPipeExtractor as a fallback.
+- **Crossfade and AutoMix:** equal-power or gapless transitions. AutoMix analyzes beats and vocals on the device, using models that are downloaded separately.
+- **Music and video:** video up to 1080p, subtitles, SponsorBlock and Return YouTube Dislike.
+- **Editable queue:** reorder with gestures and let radio continue when it ends.
+- **Android Auto**, background playback, sleep timer and offline downloads.
 
-### Letras y descubrimiento
-- **Karaoke palabra por palabra** con Enhanced LRC y TTML.
-- **Varias fuentes de letras**, entre ellas LRCLIB, BetterLyrics, KuGou y YouTube, además de un editor integrado.
-- **Reconocimiento de canciones** del entorno, con historial.
-- **Suscripciones, Shorts y comentarios** de YouTube sin salir de la app.
+### Lyrics and discovery
+- **Word-by-word karaoke** with Enhanced LRC and TTML.
+- **Several lyrics sources**, including LRCLIB, BetterLyrics, KuGou and YouTube, plus a built-in editor.
+- **Song recognition** for music playing around you, with history.
+- **YouTube subscriptions, Shorts and comments** without leaving the app.
 
-### Sonido
-- **Ecualizador** con perfiles, y AutoEQ por dispositivo de salida.
-- **Bass Boost, Virtualizer** y normalización de volumen.
-- **Velocidad y tono** en tiempo real.
+### Sound
+- **Equalizer** with profiles, and AutoEQ per output device.
+- **Bass Boost, Virtualizer** and volume normalization.
+- **Speed and pitch** in real time.
 
-### Biblioteca y copias de seguridad
-- **Varias cuentas de Google** con cambio rápido.
-- **Playlists, Me gusta y música local** en un solo lugar.
-- **Importación** desde Spotify (JSON, CSV, M3U) y respaldos ZIP de ArchiveTune.
-- **Copia de seguridad** selectiva en ZIP o JSON.
+### Library and backups
+- **Multiple Google accounts** with quick switching.
+- **Playlists, likes and local music** in one place.
+- **Import** from Spotify (JSON, CSV, M3U) and ArchiveTune ZIP backups.
+- **Selective backup** to ZIP or JSON.
 
-### Personalización
-- **Material 3 Expressive** con tema claro, oscuro y OLED.
-- **Reproductor configurable:** fondos animados, estilos, controles y portadas.
-- **Modo AOD**, widgets, íconos alternativos y tarjetas de estadísticas para compartir.
-- **Discord Rich Presence** opcional.
+### Customization
+- **Material 3 Expressive** with light, dark and OLED themes.
+- **Configurable player:** animated backgrounds, styles, controls and artwork.
+- **AOD mode**, widgets, alternative icons and shareable stats cards.
+- **Optional Discord Rich Presence.**
 
 ---
 
-<a id="arquitectura"></a>
+<a id="architecture"></a>
 
-## Arquitectura
+## Architecture
 
-Kotlin, Jetpack Compose, Media3, Ktor, Koin, Room y DataStore. Las versiones exactas están en [`libs.versions.toml`](gradle/libs.versions.toml).
+Kotlin, Jetpack Compose, Media3, Ktor, Koin, Room and DataStore. Exact versions are in [`libs.versions.toml`](gradle/libs.versions.toml).
 
-| Módulo | Responsabilidad |
+| Module | Responsibility |
 | :--- | :--- |
-| `:app` | Interfaz Compose, servicio de reproducción, letras, cuentas, widgets e importadores. |
-| `:core:domain` | Modelos de dominio. |
-| `:core:data` | Persistencia local con Room. |
-| `:core:network` | Cliente InnerTube, extractor de respaldo, SponsorBlock y Return YouTube Dislike. |
-| `:core:playback` | Políticas de cola y audio, crossfade y planificación de AutoMix. |
+| `:app` | Compose UI, playback service, lyrics, accounts, widgets and importers. |
+| `:core:domain` | Domain models. |
+| `:core:data` | Local persistence with Room. |
+| `:core:network` | InnerTube client, fallback extractor, SponsorBlock and Return YouTube Dislike. |
+| `:core:playback` | Queue and audio policies, crossfade and AutoMix planning. |
 
 ---
 
-<a id="compilacion"></a>
+<a id="build"></a>
 
-## Compilación
+## Build
 
-Necesitas **JDK 21**, el **Android SDK** (API 37) y un archivo `local.properties` en la raíz con `sdk.dir=/ruta/a/tu/Android/Sdk`.
+You need **JDK 21**, the **Android SDK** (API 37) and a `local.properties` file in the project root with `sdk.dir=/path/to/your/Android/Sdk`.
 
 ```bash
 git clone https://github.com/sebaxxfxz/TSuki.git
@@ -164,34 +166,34 @@ cd TSuki
 ./gradlew :app:assembleFullDebug
 ```
 
-El APK queda en `app/build/outputs/apk/full/debug/`, por ejemplo `app-full-arm64-v8a-debug.apk`.
+The APK is written to `app/build/outputs/apk/full/debug/`, for example `app-full-arm64-v8a-debug.apk`.
 
-| Variante | Diferencia |
+| Variant | Difference |
 | :--- | :--- |
-| `full` | Incluye Discord Rich Presence. |
-| `foss` | Sin Discord. Se instala junto a `full` como `com.example.tsuki.foss`. Compílala con `:app:assembleFossDebug`. |
+| `full` | Includes Discord Rich Presence. |
+| `foss` | No Discord. Installs alongside `full` as `com.example.tsuki.foss`. Build it with `:app:assembleFossDebug`. |
 
-Para pruebas y notas técnicas, consulta [CONTRIBUTING.md](CONTRIBUTING.md).
+For tests and technical notes, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
-<a id="creditos"></a>
+<a id="credits"></a>
 
-## Créditos
+## Credits
 
-| Proyecto | Aporte | Licencia |
+| Project | Contribution | License |
 | :--- | :--- | :--- |
-| [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor) | Extracción de streams y respaldo de comentarios | GPL-3.0 |
-| [Better Lyrics](https://github.com/better-lyrics/better-lyrics) | Mejora y sincronización de letras | GPL-3.0 |
-| [LRCLIB](https://lrclib.net) | Base abierta de letras sincronizadas | MIT / Pública |
-| [InnerTune](https://github.com/z-huang/InnerTune) | Referencia inicial de arquitectura e InnerTube | GPL-3.0 |
-| [Flow](https://github.com/Flow-Tube/Flow) | Base de la integración con NewPipe Extractor y sus utilidades | GPL-3.0 |
-| [Beat This!](https://github.com/CPJKU/beat_this) | Modelo de ritmo para AutoMix | MIT |
-| [Open-Unmix](https://github.com/sigsep/open-unmix-pytorch) | Modelo de separación de voces para AutoMix | MIT |
-| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Inferencia en el dispositivo | MIT |
+| [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor) | Stream extraction and comments fallback | GPL-3.0 |
+| [Better Lyrics](https://github.com/better-lyrics/better-lyrics) | Lyrics enhancement and sync | GPL-3.0 |
+| [LRCLIB](https://lrclib.net) | Open database of synced lyrics | MIT / Public |
+| [InnerTune](https://github.com/z-huang/InnerTune) | Initial reference for architecture and InnerTube | GPL-3.0 |
+| [Flow](https://github.com/Flow-Tube/Flow) | Basis for the NewPipe Extractor integration and its helpers | GPL-3.0 |
+| [Beat This!](https://github.com/CPJKU/beat_this) | Beat model for AutoMix | MIT |
+| [Open-Unmix](https://github.com/sigsep/open-unmix-pytorch) | Vocal separation model for AutoMix | MIT |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | On-device inference | MIT |
 
-Los avisos de AutoMix están en [NOTICE.md](NOTICE.md).
+AutoMix and Flow notices are in [NOTICE.md](NOTICE.md).
 
 ---
 
-Distribuido bajo la [GNU General Public License v3.0](LICENSE).
+Distributed under the [GNU General Public License v3.0](LICENSE).
