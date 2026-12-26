@@ -2,12 +2,13 @@ package com.example.tsuki.core.data.db
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.tsuki.core.data.db.dao.DownloadDao
 import com.example.tsuki.core.data.db.dao.FavoriteDao
 import com.example.tsuki.core.data.db.dao.LocalPlaylistDao
 import com.example.tsuki.core.data.db.dao.LyricsDao
 import com.example.tsuki.core.data.db.dao.RecognitionHistoryDao
-import com.example.tsuki.core.data.db.dao.ScrobbleDao
 import com.example.tsuki.core.data.db.dao.TrackTagDao
 import com.example.tsuki.core.data.db.dao.WatchHistoryDao
 import com.example.tsuki.core.data.db.entities.DownloadedTrackEntity
@@ -17,7 +18,6 @@ import com.example.tsuki.core.data.db.entities.LocalPlaylistSongEntity
 import com.example.tsuki.core.data.db.entities.LyricsEntity
 import com.example.tsuki.core.data.db.entities.LyricsSyncOffsetEntity
 import com.example.tsuki.core.data.db.entities.MonthlyRollupEntity
-import com.example.tsuki.core.data.db.entities.PendingScrobbleEntity
 import com.example.tsuki.core.data.db.entities.PlayEventEntity
 import com.example.tsuki.core.data.db.entities.RecognitionHistoryEntity
 import com.example.tsuki.core.data.db.entities.TrackTagEntity
@@ -35,10 +35,9 @@ import com.example.tsuki.core.data.db.entities.WatchHistoryEntity
         DownloadedTrackEntity::class,
         WatchHistoryEntity::class,
         PlayEventEntity::class,
-        MonthlyRollupEntity::class,
-        PendingScrobbleEntity::class
+        MonthlyRollupEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class TsukiDatabase : RoomDatabase() {
@@ -49,7 +48,6 @@ abstract class TsukiDatabase : RoomDatabase() {
     abstract fun recognitionHistoryDao(): RecognitionHistoryDao
     abstract fun downloadDao(): DownloadDao
     abstract fun watchHistoryDao(): WatchHistoryDao
-    abstract fun scrobbleDao(): ScrobbleDao
 
     fun checkpointAndVacuum() {
         runCatching {
@@ -61,5 +59,11 @@ abstract class TsukiDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "tsuki.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS pending_scrobbles")
+            }
+        }
     }
 }

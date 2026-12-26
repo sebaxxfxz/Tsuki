@@ -12,7 +12,6 @@ import com.example.tsuki.core.data.db.entities.LocalPlaylistSongEntity
 import com.example.tsuki.core.data.db.entities.LyricsEntity
 import com.example.tsuki.core.data.db.entities.LyricsSyncOffsetEntity
 import com.example.tsuki.core.data.db.entities.MonthlyRollupEntity
-import com.example.tsuki.core.data.db.entities.PendingScrobbleEntity
 import com.example.tsuki.core.data.db.entities.PlayEventEntity
 import com.example.tsuki.core.data.db.entities.RecognitionHistoryEntity
 import com.example.tsuki.core.data.db.entities.TrackTagEntity
@@ -245,23 +244,6 @@ class SupportSqliteMigrationTarget(private val db: SupportSQLiteDatabase) : Lega
                 put("updated_at_ms", row.updatedAtMs)
             }
             db.insert("monthly_rollups", SQLiteDatabase.CONFLICT_IGNORE, cv)
-        }
-    }
-
-    override fun insertPendingScrobblesIgnore(rows: List<PendingScrobbleEntity>) {
-        for (row in rows) {
-            val cv = ContentValues().apply {
-                if (row.id > 0L) put("id", row.id)
-                put("service", row.service)
-                put("title", row.title)
-                put("artist", row.artist)
-                put("album", row.album)
-                put("duration_seconds", row.durationSeconds)
-                put("timestamp_seconds", row.timestampSeconds)
-                put("retry_count", row.retryCount)
-                put("created_at_ms", row.createdAtMs)
-            }
-            db.insert("pending_scrobbles", SQLiteDatabase.CONFLICT_IGNORE, cv)
         }
     }
 }

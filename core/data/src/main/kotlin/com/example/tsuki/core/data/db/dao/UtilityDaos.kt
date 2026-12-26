@@ -9,7 +9,6 @@ import androidx.room.Transaction
 import com.example.tsuki.core.data.db.entities.DownloadedTrackEntity
 import com.example.tsuki.core.data.db.entities.LyricsEntity
 import com.example.tsuki.core.data.db.entities.LyricsSyncOffsetEntity
-import com.example.tsuki.core.data.db.entities.PendingScrobbleEntity
 import com.example.tsuki.core.data.db.entities.RecognitionHistoryEntity
 import com.example.tsuki.core.data.db.entities.TrackTagEntity
 
@@ -125,25 +124,4 @@ interface DownloadDao {
 
     @Query("SELECT file_path FROM downloaded_tracks WHERE video_id = :videoId")
     suspend fun getFilePaths(videoId: String): List<String>
-}
-
-@Dao
-interface ScrobbleDao {
-    @Insert
-    fun insertBlocking(entity: PendingScrobbleEntity): Long
-
-    @Query("SELECT * FROM pending_scrobbles ORDER BY id ASC LIMIT :limit")
-    fun fetchPendingBlocking(limit: Int): List<PendingScrobbleEntity>
-
-    @Query("DELETE FROM pending_scrobbles WHERE id = :id")
-    fun deleteByIdBlocking(id: Long): Int
-
-    @Query("UPDATE pending_scrobbles SET retry_count = retry_count + 1 WHERE id = :id")
-    fun incrementRetryBlocking(id: Long): Int
-
-    @Query("SELECT COUNT(*) FROM pending_scrobbles")
-    fun countBlocking(): Int
-
-    @Query("DELETE FROM pending_scrobbles")
-    fun clearBlocking()
 }

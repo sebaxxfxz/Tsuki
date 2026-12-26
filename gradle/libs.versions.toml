@@ -94,7 +94,7 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
 
-# NewPipe & helpers (ported from Flow)
+# NewPipe & helpers (ported from Flow, GPL-3.0: https://github.com/Flow-Tube/Flow)
 newpipe-extractor = { group = "com.github.TeamNewPipe", name = "NewPipeExtractor", version.ref = "newPipeExtractor" }
 brotli = { group = "org.brotli", name = "dec", version.ref = "brotli" }
 re2j = { group = "com.google.re2j", name = "re2j", version.ref = "re2j" }

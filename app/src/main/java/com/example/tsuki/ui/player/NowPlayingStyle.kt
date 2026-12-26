@@ -189,8 +189,8 @@ enum class PlayerBottomLayout(val id: String) {
         val KEY_PLAYER_BOTTOM_LAYOUT = stringPreferencesKey("player_bottom_layout")
 
         fun fromString(value: String?): PlayerBottomLayout = when (value?.uppercase()) {
-            "FULL_TWO_ROWS" -> FULL_TWO_ROWS
-            else -> COMPACT_ONE_ROW
+            "COMPACT_ONE_ROW" -> COMPACT_ONE_ROW
+            else -> FULL_TWO_ROWS
         }
     }
 }
@@ -209,7 +209,7 @@ data class PlayerCustomizationConfig(
     val showUtilityRow: Boolean = true,
     val immersiveHeroHeight: ImmersiveHeroHeight = ImmersiveHeroHeight.MEDIUM,
     val miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.FLOATING_PILL,
-    val bottomLayout: PlayerBottomLayout = PlayerBottomLayout.COMPACT_ONE_ROW,
+    val bottomLayout: PlayerBottomLayout = PlayerBottomLayout.FULL_TWO_ROWS,
     val miniPlayerMinimizedMode: MiniPlayerMinimizedMode = MiniPlayerMinimizedMode.NAV_BAR_DISC,
     val miniPlayerAutoMinimizeOnScroll: Boolean = true,
     val artworkTransitionEnabled: Boolean = true,

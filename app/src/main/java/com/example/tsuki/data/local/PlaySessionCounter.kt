@@ -20,9 +20,6 @@ internal object PlaySessionCounter {
         return sessionPlays + legacyPlays
     }
 
-    fun shouldScrobble(listenedMs: Long, durationMs: Long): Boolean =
-        com.example.tsuki.data.scrobble.ScrobbleRuleEvaluator.shouldScrobble(listenedMs, durationMs)
-
     fun sessions(chunks: List<PlayChunk>): List<Long> {
         if (chunks.isEmpty()) return emptyList()
         val sorted = chunks.sortedBy { it.timestampMs }

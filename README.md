@@ -9,9 +9,9 @@
   </p>
 
   <p>
+    <a href="#capturas"><b>Capturas</b></a> ·
     <a href="#descargar"><b>Descargar</b></a> ·
     <a href="#caracteristicas"><b>Características</b></a> ·
-    <a href="#personalizacion"><b>Personalización</b></a> ·
     <a href="#arquitectura"><b>Arquitectura</b></a> ·
     <a href="#compilacion"><b>Compilación</b></a> ·
     <a href="#creditos"><b>Créditos</b></a>
@@ -37,9 +37,9 @@
 
   <p>
     <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3ddc84?style=flat-square&logo=android&logoColor=white&labelColor=111318" alt="Android 7.0+" />
-    <img src="https://img.shields.io/badge/Kotlin-2.2.10-7f52ff?style=flat-square&logo=kotlin&logoColor=white&labelColor=111318" alt="Kotlin 2.2.10" />
+    <img src="https://img.shields.io/badge/Kotlin-2.2-7f52ff?style=flat-square&logo=kotlin&logoColor=white&labelColor=111318" alt="Kotlin 2.2" />
     <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285f4?style=flat-square&logo=jetpackcompose&logoColor=white&labelColor=111318" alt="Jetpack Compose Material 3" />
-    <img src="https://img.shields.io/badge/Media3-ExoPlayer%201.5.1-f97316?style=flat-square&labelColor=111318" alt="Media3 ExoPlayer" />
+    <img src="https://img.shields.io/badge/Media3-ExoPlayer-f97316?style=flat-square&labelColor=111318" alt="Media3 ExoPlayer" />
   </p>
 </div>
 
@@ -52,6 +52,29 @@
 > **Fuente oficial:** Descarga TSuki únicamente desde [GitHub Releases](https://github.com/sebaxxfxz/TSuki/releases/latest) o mediante [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sebaxxfxz/TSuki). No existe publicación oficial en Google Play.
 
 ---
+
+<a id="capturas"></a>
+
+## Capturas
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshots/reproductor.webp" width="250" alt="Reproductor con portada, barra de progreso y controles" /><br /><sub><b>Reproductor</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/letras.webp" width="250" alt="Letras sincronizadas con la palabra actual resaltada" /><br /><sub><b>Letras karaoke</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/cola.webp" width="250" alt="Cola de reproducción editable" /><br /><sub><b>Cola</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshots/biblioteca.webp" width="250" alt="Biblioteca con la pestaña de música local" /><br /><sub><b>Biblioteca</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/sonido.webp" width="250" alt="Panel de sonido con velocidad, tono y ecualizador" /><br /><sub><b>Sonido</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/ajustes.webp" width="250" alt="Pantalla de configuración" /><br /><sub><b>Ajustes</b></sub></td>
+  </tr>
+</table>
+
+<sub>Las canciones, los artistas y las portadas de las capturas son ficticios.</sub>
+
+---
+
+<a id="descargar"></a>
 
 ## Descargar
 
@@ -66,192 +89,109 @@
   </p>
 </div>
 
-TSuki genera APKs divididos por arquitectura para mantener el instalador liviano. Elige el que corresponde a tu dispositivo:
+Requiere Android 7.0 o superior. Elige el APK según tu dispositivo:
 
-| Archivo APK | Dispositivos compatibles |
+| Archivo | Dispositivos |
 | :--- | :--- |
-| `app-arm64-v8a-release.apk` | **Recomendado.** La gran mayoría de teléfonos Android modernos (64 bits). |
+| `app-arm64-v8a-release.apk` | **Recomendado.** Casi todos los teléfonos actuales (64 bits). |
 | `app-armeabi-v7a-release.apk` | Teléfonos antiguos de 32 bits. |
-| `app-x86_64-release.apk` | Emuladores Android y dispositivos x86_64. |
+| `app-x86_64-release.apk` | Emuladores y dispositivos x86_64. |
+| `app-universal-release.apk` | Cualquiera de los anteriores. Pesa más; úsalo si no sabes cuál elegir. |
 
 ---
+
+<a id="caracteristicas"></a>
 
 ## Características
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Reproducción y Video</h3>
-      <ul>
-        <li><b>Sin anuncios:</b> streaming continuo vía InnerTube (YouTube Music) con respaldo automático en NewPipeExtractor.</li>
-        <li><b>Crossfade real y AutoMix:</b> mezcla equal-power con doble motor ExoPlayer y opción gapless.</li>
-        <li><b>Audio y video integrados:</b> alterna a video hasta 1080p con selector de calidad, pistas de audio, subtítulos, <b>SponsorBlock</b> y <b>Return YouTube Dislike</b>.</li>
-        <li><b>Cola editable e infinita:</b> reordena con gestos y deja que la radio automática continúe al terminar.</li>
-        <li><b>Segundo plano y deep-links:</b> reproducción con pantalla apagada, temporizador de apagado y apertura directa de enlaces de YouTube con radio.</li>
-      </ul>
-    </td>
-    <td width="50%" valign="top">
-      <h3>Letras y Descubrimiento</h3>
-      <ul>
-        <li><b>Karaoke palabra por palabra:</b> soporte Enhanced LRC y TTML con resaltado dinámico y autoscroll con corrección de deriva.</li>
-        <li><b>Multi-proveedor resiliente:</b> más de 15 fuentes de letras (LRCLIB, BetterLyrics, KuGou, YouTube, YouLyPlus y más).</li>
-        <li><b>Editor de letras:</b> edita y ajusta letras directamente desde el reproductor.</li>
-        <li><b>Reconocimiento acústico:</b> identifica canciones del entorno mediante huella de audio estilo Shazam e historial guardado.</li>
-        <li><b>Song DNA y comentarios:</b> consulta contexto de la pista y lee o publica comentarios de YouTube.</li>
-      </ul>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Motor de Audio y Control</h3>
-      <ul>
-        <li><b>Ecualizador gráfico:</b> bandas personalizables y perfiles persistentes por sesión.</li>
-        <li><b>Efectos integrados:</b> Bass Boost, Virtualizer y ganancia de salida.</li>
-        <li><b>Velocidad y pitch:</b> ajuste fino de tempo y tono en tiempo real.</li>
-        <li><b>Salida de audio:</b> selector rápido de altavoz, auriculares o dispositivo Bluetooth desde el reproductor.</li>
-        <li><b>Ahorro de datos:</b> política de calidad adaptable para reducir consumo móvil.</li>
-      </ul>
-    </td>
-    <td width="50%" valign="top">
-      <h3>Biblioteca, Multi-cuenta y Backups</h3>
-      <ul>
-        <li><b>Multi-cuenta de Google / YouTube:</b> guarda varias cuentas y cambia al instante con recarga automática del feed.</li>
-        <li><b>Playlists y Me Gusta:</b> lectura paginada de listas largas, playlists de comunidad y creación de listas en YouTube Music.</li>
-        <li><b>Descargas offline:</b> guarda audio o video para escuchar sin conexión.</li>
-        <li><b>Importación flexible:</b> importa listas desde Spotify (JSON, CSV, M3U) y respaldos ZIP de ArchiveTune con emparejamiento difuso.</li>
-        <li><b>Backup universal ZIP/JSON:</b> exporta e importa selectivamente playlists, favoritos, historial, letras, tags, suscripciones y ajustes.</li>
-      </ul>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Social y Estadísticas</h3>
-      <ul>
-        <li><b>Discord Rich Presence:</b> muestra lo que escuchas en Discord con inicio de sesión web o token y estado configurable.</li>
-        <li><b>Estadísticas de escucha:</b> resúmenes por periodo, historial, perfil musical y tarjetas listas para compartir.</li>
-        <li><b>Feed de suscripciones y Shorts:</b> sigue canales y explora novedades sin salir de la app.</li>
-        <li><b>Playlists de la comunidad:</b> explora y reproduce listas curadas directamente desde el inicio de música.</li>
-      </ul>
-    </td>
-    <td width="50%" valign="top" id="personalizacion">
-      <h3>Personalización Material 3 Expressive</h3>
-      <ul>
-        <li><b>Fondos dinámicos del reproductor:</b> Mesh AGSL animado, Blur de carátula, Gradiente adaptativo o AMOLED puro, independientes del tema general.</li>
-        <li><b>Estilos de reproductor y Canvas:</b> diseños Modern, Full Art y Classic, controles configurables, seekbar wavy y portadas animadas.</li>
-        <li><b>Modo Always-On Display (AOD):</b> pantalla minimalista con reloj, letras y bloqueo por deslizamiento.</li>
-        <li><b>Interfaz cohesiva:</b> barra de navegación flotante, hojas modales M3 unificadas, tema claro/oscuro/OLED puro, selector de ícono de la app y widgets Glance.</li>
-      </ul>
-    </td>
-  </tr>
-</table>
+### Reproducción
+- **Sin anuncios:** streaming desde YouTube Music, con NewPipeExtractor como respaldo.
+- **Crossfade y AutoMix:** mezcla equal-power o gapless. AutoMix analiza el ritmo y las voces en el propio dispositivo, con modelos que se descargan aparte.
+- **Música y video:** video hasta 1080p, subtítulos, SponsorBlock y Return YouTube Dislike.
+- **Cola editable:** reordena con gestos y deja que la radio continúe al terminar.
+- **Android Auto**, segundo plano, temporizador de apagado y descargas sin conexión.
+
+### Letras y descubrimiento
+- **Karaoke palabra por palabra** con Enhanced LRC y TTML.
+- **Varias fuentes de letras**, entre ellas LRCLIB, BetterLyrics, KuGou y YouTube, además de un editor integrado.
+- **Reconocimiento de canciones** del entorno, con historial.
+- **Suscripciones, Shorts y comentarios** de YouTube sin salir de la app.
+
+### Sonido
+- **Ecualizador** con perfiles, y AutoEQ por dispositivo de salida.
+- **Bass Boost, Virtualizer** y normalización de volumen.
+- **Velocidad y tono** en tiempo real.
+
+### Biblioteca y copias de seguridad
+- **Varias cuentas de Google** con cambio rápido.
+- **Playlists, Me gusta y música local** en un solo lugar.
+- **Importación** desde Spotify (JSON, CSV, M3U) y respaldos ZIP de ArchiveTune.
+- **Copia de seguridad** selectiva en ZIP o JSON.
+
+### Personalización
+- **Material 3 Expressive** con tema claro, oscuro y OLED.
+- **Reproductor configurable:** fondos animados, estilos, controles y portadas.
+- **Modo AOD**, widgets, íconos alternativos y tarjetas de estadísticas para compartir.
+- **Discord Rich Presence** opcional.
 
 ---
 
-## Arquitectura y Desarrollo
+<a id="arquitectura"></a>
 
-<details id="arquitectura">
-<summary><b>Estructura del proyecto</b></summary>
-<br />
+## Arquitectura
 
-El código principal reside en `app/src/main/java/com/example/tsuki/` con separación por responsabilidad:
+Kotlin, Jetpack Compose, Media3, Ktor, Koin, Room y DataStore. Las versiones exactas están en [`libs.versions.toml`](gradle/libs.versions.toml).
 
-| Paquete | Responsabilidad |
+| Módulo | Responsabilidad |
 | :--- | :--- |
-| `ui/` | Pantallas Compose (`MusicScreen`, `HomeScreen`, `LibraryScreen`, `SettingsScreen`, `StatsScreen`), reproductor `MusicPlayerScreenV9`, hojas modales M3, temas y widgets Glance. |
-| `playback/` | `PlayerController`, servicio Media3, motor de crossfade equal-power, AutoMix, cola persistente y procesadores de audio. |
-| `lyrics/` | Proveedores multi-fuente, sanitización, caché y parsers Enhanced LRC / TTML. |
-| `network/` | Cliente `TSukiInnerTubeClient` (Ktor), extractor NewPipe de respaldo, SponsorBlock y Return YouTube Dislike. |
-| `auth/` | `YouTubeAuthManager` y selector multi-cuenta con persistencia independiente por perfil. |
-| `data/` | Repositorios locales, historial, favoritos, descargas, backups ZIP/JSON y preferencias DataStore / SQLite raw (sin Room). |
-| `domain/` | Modelos de dominio inmutables (`MediaTrack`, `LyricsEntry`). |
-| `shazam/` | Generación de firmas acústicas y reconocimiento de canciones. |
-| `spotify/` y `playlistimport/` | Parsers de exportación (JSON, CSV, M3U, ArchiveTune ZIP) y emparejamiento difuso. |
-| `appicon/` | Cambio dinámico de ícono de lanzador mediante aliases de actividad. |
+| `:app` | Interfaz Compose, servicio de reproducción, letras, cuentas, widgets e importadores. |
+| `:core:domain` | Modelos de dominio. |
+| `:core:data` | Persistencia local con Room. |
+| `:core:network` | Cliente InnerTube, extractor de respaldo, SponsorBlock y Return YouTube Dislike. |
+| `:core:playback` | Políticas de cola y audio, crossfade y planificación de AutoMix. |
 
-</details>
+---
 
-<details>
-<summary><b>Stack técnico</b></summary>
-<br />
+<a id="compilacion"></a>
 
-| Componente | Tecnología / Versión |
-| :--- | :--- |
-| Lenguaje | Kotlin `2.2.10` (JVM 17) |
-| Android Gradle Plugin | `9.3.1` (`minSdk 24` / `targetSdk 35` / `compileSdk 36`) |
-| UI | Jetpack Compose BOM `2026.06.01` · Material 3 Expressive · Glance |
-| Reproducción | AndroidX Media3 / ExoPlayer `1.5.1` |
-| Red y extracción | Ktor `3.1.0` · OkHttp · NewPipeExtractor (fallback) |
-| Imágenes | Coil `3.1.0` |
-| Persistencia | DataStore `1.1.1` + SQLite raw (sin Room, DI manual sin Hilt) |
-| Rendimiento | Baseline Profile (`app/src/main/baseline-prof.txt`) · R8 minify & resource shrinking en release |
+## Compilación
 
-</details>
-
-<details id="compilacion">
-<summary><b>Compilación desde código fuente</b></summary>
-<br />
-
-### Requisitos
-- **JDK 21** (recomendado para compatibilidad con AGP 9 y Kotlin 2.2)
-- **Android SDK** (API 36)
-- Archivo `local.properties` en la raíz con `sdk.dir=/ruta/a/tu/Android/Sdk`
-
-### Pasos
+Necesitas **JDK 21**, el **Android SDK** (API 37) y un archivo `local.properties` en la raíz con `sdk.dir=/ruta/a/tu/Android/Sdk`.
 
 ```bash
 git clone https://github.com/sebaxxfxz/TSuki.git
 cd TSuki
-
-# Verificación rápida de Kotlin sin empaquetar APK
-./gradlew :app:compileDebugKotlin
-
-# Generar APKs de depuración por arquitectura
-./gradlew :app:assembleDebug
-
-# Ejecutar pruebas unitarias
-./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleFullDebug
 ```
 
-Los APKs generados quedan en `app/build/outputs/apk/debug/` (por ejemplo `app-arm64-v8a-debug.apk`).
+El APK queda en `app/build/outputs/apk/full/debug/`, por ejemplo `app-full-arm64-v8a-debug.apk`.
 
-</details>
+| Variante | Diferencia |
+| :--- | :--- |
+| `full` | Incluye Discord Rich Presence. |
+| `foss` | Sin Discord. Se instala junto a `full` como `com.example.tsuki.foss`. Compílala con `:app:assembleFossDebug`. |
 
-<details>
-<summary><b>Notas técnicas para mantenedores</b></summary>
-<br />
-
-1. **`mocharealm:lyrics-ui` declara `minSdk 29`:** se mantiene compatibilidad con Android 7.0 (`minSdk 24`) mediante `<uses-sdk tools:overrideLibrary="com.mocharealm.accompanist.lyrics.ui" />` en `app/src/main/AndroidManifest.xml`.
-2. **Ícono de notificación Media3 1.5.1:** `DefaultMediaNotificationProvider` no expone `setSmallIcon(...)`; el ícono se sobrescribe mediante el recurso `drawable/media3_notification_small_icon.xml`.
-3. **Playlists paginadas de YouTube Music:** `TSukiInnerTubeClient.fetchPlaylistTracks` recorre todas las continuaciones (`postBrowseContinuation`) para soportar listas de más de 100 canciones.
-4. **Sanitización de `dataSyncId`:** en peticiones `browse` y letras, `onBehalfOfUser` debe enviar solo el prefijo anterior a `||` para evitar respuestas `HTTP 500` en playlists públicas.
-
-</details>
+Para pruebas y notas técnicas, consulta [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
+
+<a id="creditos"></a>
 
 ## Créditos
 
-TSuki se apoya en proyectos de código abierto de la comunidad:
-
-| Proyecto | Aporte / Referencia | Licencia |
+| Proyecto | Aporte | Licencia |
 | :--- | :--- | :--- |
-| [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor) | Extracción de streams y respaldo de comentarios de YouTube | GPL-3.0 |
+| [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor) | Extracción de streams y respaldo de comentarios | GPL-3.0 |
 | [Better Lyrics](https://github.com/better-lyrics/better-lyrics) | Mejora y sincronización de letras | GPL-3.0 |
 | [LRCLIB](https://lrclib.net) | Base abierta de letras sincronizadas | MIT / Pública |
 | [InnerTune](https://github.com/z-huang/InnerTune) | Referencia inicial de arquitectura e InnerTube | GPL-3.0 |
+| [Flow](https://github.com/Flow-Tube/Flow) | Base de la integración con NewPipe Extractor y sus utilidades | GPL-3.0 |
+| [Beat This!](https://github.com/CPJKU/beat_this) | Modelo de ritmo para AutoMix | MIT |
+| [Open-Unmix](https://github.com/sigsep/open-unmix-pytorch) | Modelo de separación de voces para AutoMix | MIT |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Inferencia en el dispositivo | MIT |
+
+Los avisos de AutoMix están en [NOTICE.md](NOTICE.md).
 
 ---
 
-## Estadísticas
-
-<div align="center">
-  <a href="https://star-history.com/#sebaxxfxz/TSuki&Date">
-    <img src="https://api.star-history.com/svg?repos=sebaxxfxz/TSuki&type=Date" alt="Star History de TSuki" width="680" />
-  </a>
-</div>
-
----
-
-<div align="center">
-  <p>Distribuido bajo licencia <a href="LICENSE"><b>GNU General Public License v3.0 (GPL-3.0)</b></a>.</p>
-</div>
+Distribuido bajo la [GNU General Public License v3.0](LICENSE).

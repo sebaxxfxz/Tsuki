@@ -26,7 +26,6 @@ class DataStoreBackupHelperTest {
         assertTrue(DataStoreBackupHelper.isSensitiveKey("discordToken"))
         assertTrue(DataStoreBackupHelper.isSensitiveKey("proxyPassword"))
         assertTrue(DataStoreBackupHelper.isSensitiveKey("spotify_sp_dc"))
-        assertTrue(DataStoreBackupHelper.isSensitiveKey("lastfmSession"))
     }
 
     @Test

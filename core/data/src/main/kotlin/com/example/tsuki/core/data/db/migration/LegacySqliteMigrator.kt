@@ -7,7 +7,6 @@ import com.example.tsuki.core.data.db.entities.LocalPlaylistSongEntity
 import com.example.tsuki.core.data.db.entities.LyricsEntity
 import com.example.tsuki.core.data.db.entities.LyricsSyncOffsetEntity
 import com.example.tsuki.core.data.db.entities.MonthlyRollupEntity
-import com.example.tsuki.core.data.db.entities.PendingScrobbleEntity
 import com.example.tsuki.core.data.db.entities.PlayEventEntity
 import com.example.tsuki.core.data.db.entities.RecognitionHistoryEntity
 import com.example.tsuki.core.data.db.entities.TrackTagEntity
@@ -36,7 +35,6 @@ interface LegacyMigrationTarget {
     fun insertWatchHistoryIgnore(rows: List<WatchHistoryEntity>)
     fun insertPlayEventsIgnore(rows: List<PlayEventEntity>)
     fun insertMonthlyRollupsIgnore(rows: List<MonthlyRollupEntity>)
-    fun insertPendingScrobblesIgnore(rows: List<PendingScrobbleEntity>)
 }
 
 data class LegacyMigrationReport(
@@ -54,7 +52,6 @@ object LegacySqliteMigrator {
     const val DB_RECOGNITION = "tsuki_recognition.db"
     const val DB_DOWNLOADS = "tsuki_downloads.db"
     const val DB_HISTORY = "tsuki_history.db"
-    const val DB_SCROBBLES = "tsuki_scrobbles.db"
 
     val ALL_LEGACY_DATABASES: List<String> = listOf(
         DB_FAVORITES,
@@ -63,8 +60,7 @@ object LegacySqliteMigrator {
         DB_LYRICS,
         DB_RECOGNITION,
         DB_DOWNLOADS,
-        DB_HISTORY,
-        DB_SCROBBLES
+        DB_HISTORY
     )
 
     @Volatile
@@ -282,24 +278,6 @@ object LegacySqliteMigrator {
                     target.insertMonthlyRollupsIgnore(rollupRows)
                 }
                 historyRows.size + playEventRows.size + rollupRows.size
-            }
-            DB_SCROBBLES -> {
-                val rows = source.readTable(dbName, "pending_scrobbles").mapNotNull { row ->
-                    val title = row.str("title")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    PendingScrobbleEntity(
-                        id = row.long("id", 0L),
-                        service = row.str("service").orEmpty().ifBlank { "LASTFM" },
-                        title = title,
-                        artist = row.str("artist").orEmpty(),
-                        album = row.str("album"),
-                        durationSeconds = row.long("duration_seconds", 0L),
-                        timestampSeconds = row.long("timestamp_seconds", 0L),
-                        retryCount = row.int("retry_count", 0),
-                        createdAtMs = row.long("created_at_ms", 0L)
-                    )
-                }
-                target.runInTransaction { target.insertPendingScrobblesIgnore(rows) }
-                rows.size
             }
             else -> 0
         }

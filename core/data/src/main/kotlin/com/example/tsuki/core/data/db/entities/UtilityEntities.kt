@@ -75,26 +75,3 @@ data class DownloadedTrackEntity(
     @ColumnInfo(name = "downloaded_at")
     val downloadedAt: Long
 )
-
-@Entity(tableName = "pending_scrobbles")
-data class PendingScrobbleEntity(
-    @PrimaryKey(autoGenerate = true)
-    @ColumnInfo(name = "id")
-    val id: Long = 0L,
-    @ColumnInfo(name = "service")
-    val service: String,
-    @ColumnInfo(name = "title")
-    val title: String,
-    @ColumnInfo(name = "artist")
-    val artist: String,
-    @ColumnInfo(name = "album")
-    val album: String? = null,
-    @ColumnInfo(name = "duration_seconds")
-    val durationSeconds: Long,
-    @ColumnInfo(name = "timestamp_seconds")
-    val timestampSeconds: Long,
-    @ColumnInfo(name = "retry_count", defaultValue = "0")
-    val retryCount: Int = 0,
-    @ColumnInfo(name = "created_at_ms")
-    val createdAtMs: Long
-)

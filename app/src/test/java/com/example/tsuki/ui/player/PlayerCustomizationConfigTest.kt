@@ -112,12 +112,12 @@ class PlayerCustomizationConfigTest {
     }
 
     @Test
-    fun bottomLayout_fromString_parsesCaseInsensitiveAndDefaultsToCompactOneRow() {
+    fun bottomLayout_fromString_parsesCaseInsensitiveAndDefaultsToFullTwoRows() {
         assertEquals(PlayerBottomLayout.COMPACT_ONE_ROW, PlayerBottomLayout.fromString("compact_one_row"))
         assertEquals(PlayerBottomLayout.FULL_TWO_ROWS, PlayerBottomLayout.fromString("FULL_TWO_ROWS"))
-        assertEquals(PlayerBottomLayout.COMPACT_ONE_ROW, PlayerBottomLayout.fromString(null))
-        assertEquals(PlayerBottomLayout.COMPACT_ONE_ROW, PlayerBottomLayout.fromString("UNKNOWN"))
-        assertEquals(PlayerBottomLayout.COMPACT_ONE_ROW, PlayerCustomizationConfig().bottomLayout)
+        assertEquals(PlayerBottomLayout.FULL_TWO_ROWS, PlayerBottomLayout.fromString(null))
+        assertEquals(PlayerBottomLayout.FULL_TWO_ROWS, PlayerBottomLayout.fromString("UNKNOWN"))
+        assertEquals(PlayerBottomLayout.FULL_TWO_ROWS, PlayerCustomizationConfig().bottomLayout)
     }
 
     @Test

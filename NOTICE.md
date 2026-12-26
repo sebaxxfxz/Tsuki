@@ -9,6 +9,14 @@ Model weights are not bundled in the APK.
 | Open-Unmix (UMX-HQ) | SigSep / Inria (Fabian-Robert Stöter, Antoine Liutkus) | Vocal separation model, input specification | https://github.com/sigsep/open-unmix-pytorch |
 | ONNX Runtime | Microsoft Corporation | On-device inference library | https://github.com/microsoft/onnxruntime |
 
+## GPL-3.0 projects
+
+| Project | Copyright holder | Use | Source |
+| --- | --- | --- | --- |
+| Flow | A-EDev | NewPipe Extractor integration and helpers, ported from Flow | https://github.com/Flow-Tube/Flow |
+
+TSuki is distributed under the same license; see `LICENSE`.
+
 ## MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated

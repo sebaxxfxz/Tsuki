@@ -7,7 +7,6 @@ import com.example.tsuki.core.data.db.entities.LocalPlaylistSongEntity
 import com.example.tsuki.core.data.db.entities.LyricsEntity
 import com.example.tsuki.core.data.db.entities.LyricsSyncOffsetEntity
 import com.example.tsuki.core.data.db.entities.MonthlyRollupEntity
-import com.example.tsuki.core.data.db.entities.PendingScrobbleEntity
 import com.example.tsuki.core.data.db.entities.PlayEventEntity
 import com.example.tsuki.core.data.db.entities.RecognitionHistoryEntity
 import com.example.tsuki.core.data.db.entities.TrackTagEntity
@@ -138,21 +137,6 @@ class LegacySqliteMigratorTest {
                             "updated_at_ms" to 7200L
                         )
                     )
-                ),
-                LegacySqliteMigrator.DB_SCROBBLES to mapOf(
-                    "pending_scrobbles" to listOf(
-                        mapOf(
-                            "id" to 3L,
-                            "service" to "LASTFM",
-                            "title" to "Song 1",
-                            "artist" to "Artist 1",
-                            "album" to null,
-                            "duration_seconds" to 180L,
-                            "timestamp_seconds" to 1700000000L,
-                            "retry_count" to 1L,
-                            "created_at_ms" to 8000L
-                        )
-                    )
                 )
             )
         )
@@ -161,9 +145,9 @@ class LegacySqliteMigratorTest {
 
         val report = LegacySqliteMigrator.migrateAll(source, target, stateStore)
 
-        assertEquals(8, report.migratedDatabases.size)
+        assertEquals(7, report.migratedDatabases.size)
         assertTrue(report.failedDatabases.isEmpty())
-        assertEquals(12, report.totalRowsImported)
+        assertEquals(11, report.totalRowsImported)
         assertEquals(1, target.favorites.size)
         assertEquals(1, target.playlists.size)
         assertEquals(1, target.playlistSongs.size)
@@ -177,11 +161,10 @@ class LegacySqliteMigratorTest {
         assertEquals("", target.playEvents.single().album)
         assertEquals(null, target.playEvents.single().sessionId)
         assertEquals(1, target.rollups.size)
-        assertEquals(1, target.scrobbles.size)
 
         val secondRun = LegacySqliteMigrator.migrateAll(source, target, stateStore)
         assertTrue(secondRun.migratedDatabases.isEmpty())
-        assertEquals(8, secondRun.skippedDatabases.size)
+        assertEquals(7, secondRun.skippedDatabases.size)
         assertEquals(0, secondRun.totalRowsImported)
     }
 
@@ -262,7 +245,6 @@ class LegacySqliteMigratorTest {
         val watchHistory = mutableListOf<WatchHistoryEntity>()
         val playEvents = mutableListOf<PlayEventEntity>()
         val rollups = mutableListOf<MonthlyRollupEntity>()
-        val scrobbles = mutableListOf<PendingScrobbleEntity>()
 
         override fun runInTransaction(block: () -> Unit) = block()
         override fun insertFavoritesIgnore(rows: List<FavoriteEntity>) { favorites.addAll(rows) }
@@ -276,6 +258,5 @@ class LegacySqliteMigratorTest {
         override fun insertWatchHistoryIgnore(rows: List<WatchHistoryEntity>) { watchHistory.addAll(rows) }
         override fun insertPlayEventsIgnore(rows: List<PlayEventEntity>) { playEvents.addAll(rows) }
         override fun insertMonthlyRollupsIgnore(rows: List<MonthlyRollupEntity>) { rollups.addAll(rows) }
-        override fun insertPendingScrobblesIgnore(rows: List<PendingScrobbleEntity>) { scrobbles.addAll(rows) }
     }
 }

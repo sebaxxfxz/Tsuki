@@ -30,9 +30,6 @@ import com.example.tsuki.data.local.searchHistoryDataStore
 import com.example.tsuki.data.recommendation.MusicTasteRepository
 import com.example.tsuki.data.recommendation.TSukiNeuroEngine
 import com.example.tsuki.data.repository.TSukiFeedRepository
-import com.example.tsuki.data.scrobble.ScrobbleCoordinator
-import com.example.tsuki.data.scrobble.ScrobbleCredentialsStore
-import com.example.tsuki.data.scrobble.ScrobbleDatabaseHelper
 import com.example.tsuki.data.shorts.TSukiShortsDiscoveryEngine
 import com.example.tsuki.data.shorts.TSukiShortsRepository
 import com.example.tsuki.discord.DiscordAuthStore
@@ -54,7 +51,6 @@ val dataModule = module {
     single { get<TsukiDatabase>().recognitionHistoryDao() }
     single { get<TsukiDatabase>().downloadDao() }
     single { get<TsukiDatabase>().watchHistoryDao() }
-    single { get<TsukiDatabase>().scrobbleDao() }
 
     single<LibraryRepository> { RoomLibraryRepository(get(), get(), get()) }
     single { LocalLibraryPager(get(), get(), get()) }
@@ -88,10 +84,7 @@ val dataModule = module {
     single { TrackTagsManager(get()) }
     single { TSukiSubscriptionRepository(androidContext(), get(), get()) }
     single { VideoWatchProgressStore(androidContext()) }
-    single { ScrobbleDatabaseHelper(get()) }
-    single { ScrobbleCredentialsStore(androidContext()) }
-    single { ScrobbleCoordinator(androidContext(), get(), get()) }
-    single { WatchHistoryManager(androidContext(), get(), get()) }
+    single { WatchHistoryManager(androidContext(), get()) }
 
     single { MusicTasteRepository(androidContext()) }
     single { TSukiNeuroEngine(androidContext()) }

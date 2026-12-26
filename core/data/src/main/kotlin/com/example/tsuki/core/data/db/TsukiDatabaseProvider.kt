@@ -8,6 +8,7 @@ import com.example.tsuki.core.data.db.migration.AndroidLegacyTableSource
 import com.example.tsuki.core.data.db.migration.LegacySqliteMigrator
 import com.example.tsuki.core.data.db.migration.SharedPrefsLegacyMigrationStateStore
 import com.example.tsuki.core.data.db.migration.SupportSqliteMigrationTarget
+import java.io.File
 
 object TsukiDatabaseProvider {
     @Volatile
@@ -20,12 +21,15 @@ object TsukiDatabaseProvider {
     }
 
     private fun buildDatabase(appContext: Context): TsukiDatabase {
+        appContext.deleteDatabase("tsuki_scrobbles.db")
+        File(appContext.filesDir, "tsuki_scrobble_secure.json").delete()
         return Room.databaseBuilder(
             appContext,
             TsukiDatabase::class.java,
             TsukiDatabase.DATABASE_NAME
         )
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+            .addMigrations(TsukiDatabase.MIGRATION_1_2)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onOpen(db: SupportSQLiteDatabase) {
                     super.onOpen(db)

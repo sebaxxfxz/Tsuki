@@ -39,8 +39,7 @@ data class WatchHistoryEntry(
 
 class WatchHistoryManager(
     context: Context,
-    private val db: TsukiDatabase,
-    private val scrobbleCoordinator: com.example.tsuki.data.scrobble.ScrobbleCoordinator
+    private val db: TsukiDatabase
 ) {
 
     private val appContext = context.applicationContext
@@ -135,18 +134,6 @@ class WatchHistoryManager(
                 watchDurationMs = watchDurationMs
             )
             _historyVersion.value = now
-            try {
-                if (watchDurationMs > 0 && !privateMode) {
-                    scrobbleCoordinator
-                        .onPlaybackProgress(
-                            title = track.title,
-                            artist = track.artist,
-                            album = null,
-                            listenedMs = watchDurationMs,
-                            durationMs = track.durationMs
-                        )
-                }
-            } catch (_: Exception) {}
         } catch (e: Exception) {
             e.printStackTrace()
         }
