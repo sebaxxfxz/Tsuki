@@ -10,29 +10,33 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.GlanceTheme
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionStartActivity
-import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
-import androidx.glance.background
 import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
+import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
@@ -50,7 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val TOP_COUNT = 5
-private const val THUMBNAIL_PX = 128
+private const val THUMBNAIL_PX = 256
 
 private data class InsightRow(val name: String, val minutes: Long, val plays: Int, val thumbnail: Bitmap?)
 
@@ -66,7 +70,7 @@ class ListeningInsightsGlanceWidget : GlanceAppWidget() {
             LaunchedEffect(snapshot?.state?.mediaId) {
                 rows = withContext(Dispatchers.IO) { loadRows(context) }
             }
-            Content(context, rows)
+            snapshot?.let { WidgetTheme(it.palette) { Content(context, rows) } }
         }
     }
 
@@ -75,12 +79,12 @@ class ListeningInsightsGlanceWidget : GlanceAppWidget() {
             .getStatsSnapshot(StatsPeriod.DAYS_30)
             .topArtists
             .take(TOP_COUNT)
-            .map {
-                InsightRow(it.title, it.timeListenedMs / 60_000L, it.plays, loadThumbnail(context, it.artworkUrl))
+            .mapIndexed { index, it ->
+                InsightRow(it.title, it.timeListenedMs / 60_000L, it.plays, loadThumbnail(context, it.artworkUrl, index == 0))
             }
     }.getOrDefault(emptyList())
 
-    private suspend fun loadThumbnail(context: Context, url: String?): Bitmap? {
+    private suspend fun loadThumbnail(context: Context, url: String?, hero: Boolean): Bitmap? {
         if (url.isNullOrBlank()) return null
         val request = ImageRequest.Builder(context)
             .data(url)
@@ -93,11 +97,16 @@ class ListeningInsightsGlanceWidget : GlanceAppWidget() {
             is coil3.DrawableImage -> runCatching { image.drawable.toBitmap() }.getOrNull()
             else -> null
         } ?: return null
-        return TSukiWidgetArtRenderer.renderCircle(bitmap, THUMBNAIL_PX)
+        return if (hero) {
+            TSukiWidgetArtRenderer.renderExpressiveArtwork(bitmap, THUMBNAIL_PX, true)
+        } else {
+            TSukiWidgetArtRenderer.renderCircle(bitmap, THUMBNAIL_PX / 2)
+        }
     }
 
     @Composable
     private fun Content(context: Context, rows: List<InsightRow>?) {
+        val size = LocalSize.current
         val openStats = Intent(context, MainActivity::class.java)
             .setAction("com.example.tsuki.action.OPEN_STATS")
             .putExtra("destination", "STATS")
@@ -105,44 +114,50 @@ class ListeningInsightsGlanceWidget : GlanceAppWidget() {
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
-                .background(Color(0xFF12131B))
-                .cornerRadius(24.dp)
-                .padding(12.dp)
+                .widgetContainer(GlanceTheme.colors.surface, 28.dp)
+                .padding(8.dp)
                 .clickable(actionStartActivity(openStats))
         ) {
             Text(
                 text = context.getString(R.string.widget_insights_header),
-                style = TextStyle(color = ColorProvider(Color.White), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                maxLines = 1,
+                style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                modifier = GlanceModifier.padding(start = 8.dp, bottom = 6.dp)
             )
-            if (rows != null && rows.isEmpty()) {
-                Text(
-                    text = context.getString(R.string.widget_insights_empty),
-                    style = TextStyle(color = ColorProvider(Color.White.copy(alpha = 0.7f)), fontSize = 12.sp),
-                    modifier = GlanceModifier.padding(top = 8.dp)
-                )
-            }
-            Row(modifier = GlanceModifier.fillMaxWidth().padding(top = 8.dp)) {
-                rows.orEmpty().forEach { row ->
-                    Column(
-                        modifier = GlanceModifier.defaultWeight(),
-                        horizontalAlignment = Alignment.CenterHorizontally
+            val top = rows?.firstOrNull()
+            Row(modifier = GlanceModifier.defaultWeight().fillMaxWidth()) {
+                if (top != null) {
+                    val bodyHeight = size.height - 40.dp
+                    val others = rows.drop(1).take((bodyHeight.value / 48f).toInt().coerceAtLeast(1))
+                    HeroCard(context, top, bodyHeight >= 130.dp, GlanceModifier.defaultWeight().fillMaxHeight())
+                    if (others.isNotEmpty()) {
+                        Spacer(GlanceModifier.width(6.dp))
+                        Column(modifier = GlanceModifier.defaultWeight().fillMaxHeight()) {
+                            others.forEachIndexed { index, row ->
+                                Box(
+                                    modifier = GlanceModifier
+                                        .defaultWeight()
+                                        .fillMaxWidth()
+                                        .padding(top = if (index == 0) 0.dp else 4.dp)
+                                ) {
+                                    SmallCard(context, row, index == 0)
+                                }
+                            }
+                        }
+                    }
+                } else if (rows != null) {
+                    Box(
+                        modifier = GlanceModifier
+                            .fillMaxSize()
+                            .widgetContainer(GlanceTheme.colors.primaryContainer, 20.dp)
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Image(
-                            provider = row.thumbnail?.let { ImageProvider(it) } ?: ImageProvider(R.drawable.ic_tsuki_kanji),
-                            contentDescription = row.name,
-                            modifier = GlanceModifier.size(40.dp)
-                        )
                         Text(
-                            text = row.name,
-                            maxLines = 1,
-                            style = TextStyle(color = ColorProvider(Color.White), fontSize = 11.sp, textAlign = TextAlign.Center)
-                        )
-                        Text(
-                            text = context.getString(R.string.widget_insights_stat, row.minutes, row.plays),
-                            maxLines = 1,
+                            text = context.getString(R.string.widget_insights_empty),
                             style = TextStyle(
-                                color = ColorProvider(Color.White.copy(alpha = 0.7f)),
-                                fontSize = 10.sp,
+                                color = GlanceTheme.colors.onPrimaryContainer,
+                                fontSize = 14.sp,
                                 textAlign = TextAlign.Center
                             )
                         )
@@ -151,8 +166,63 @@ class ListeningInsightsGlanceWidget : GlanceAppWidget() {
             }
         }
     }
-}
 
-class ListeningInsightsGlanceWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget: GlanceAppWidget = ListeningInsightsGlanceWidget()
+    @Composable
+    private fun HeroCard(context: Context, row: InsightRow, tall: Boolean, modifier: GlanceModifier) {
+        val card = modifier.widgetContainer(GlanceTheme.colors.primaryContainer, 20.dp).padding(8.dp)
+        if (tall) {
+            Column(modifier = card) {
+                Photo(row, GlanceModifier.defaultWeight().fillMaxWidth())
+                Spacer(GlanceModifier.height(4.dp))
+                Labels(context, row, GlanceTheme.colors.onPrimaryContainer, 16.sp)
+            }
+        } else {
+            Row(modifier = card, verticalAlignment = Alignment.CenterVertically) {
+                Photo(row, GlanceModifier.size(48.dp))
+                Spacer(GlanceModifier.width(8.dp))
+                Column(modifier = GlanceModifier.defaultWeight()) {
+                    Labels(context, row, GlanceTheme.colors.onPrimaryContainer, 14.sp)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SmallCard(context: Context, row: InsightRow, accent: Boolean) {
+        val container = if (accent) GlanceTheme.colors.tertiaryContainer else GlanceTheme.colors.secondaryContainer
+        val content = if (accent) GlanceTheme.colors.onTertiaryContainer else GlanceTheme.colors.onSecondaryContainer
+        Row(
+            modifier = GlanceModifier.fillMaxSize().widgetContainer(container, 20.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Photo(row, GlanceModifier.size(32.dp))
+            Spacer(GlanceModifier.width(8.dp))
+            Column(modifier = GlanceModifier.defaultWeight()) {
+                Labels(context, row, content, 12.sp)
+            }
+        }
+    }
+
+    @Composable
+    private fun Photo(row: InsightRow, modifier: GlanceModifier) {
+        Image(
+            provider = row.thumbnail?.let { ImageProvider(it) } ?: ImageProvider(R.drawable.ic_tsuki_kanji),
+            contentDescription = null,
+            modifier = modifier
+        )
+    }
+
+    @Composable
+    private fun Labels(context: Context, row: InsightRow, color: ColorProvider, fontSize: TextUnit) {
+        Text(
+            text = row.name,
+            maxLines = 1,
+            style = TextStyle(color = color, fontSize = fontSize, fontWeight = FontWeight.Bold)
+        )
+        Text(
+            text = context.getString(R.string.widget_insights_stat, row.minutes, row.plays),
+            maxLines = 1,
+            style = TextStyle(color = color, fontSize = 11.sp)
+        )
+    }
 }

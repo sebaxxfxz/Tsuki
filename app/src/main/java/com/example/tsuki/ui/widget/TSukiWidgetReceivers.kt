@@ -1,10 +1,11 @@
 package com.example.tsuki.ui.widget
 
 import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.playback.PlayerController
@@ -14,23 +15,23 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-abstract class BaseTSukiWidgetProvider : AppWidgetProvider() {
+abstract class BaseTSukiWidgetReceiver(override val glanceAppWidget: GlanceAppWidget) : GlanceAppWidgetReceiver() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
         val appContext = context.applicationContext
-        TSukiWidgetManager.renderFromSavedState(appContext)
-        scope.launch {
-            TSukiWidgetManager.pushCurrentState(appContext)
-        }
+        scope.launch { TSukiWidgetManager.pushCurrentState(appContext) }
     }
 }
 
-class TSukiCapsuleWidgetReceiver : BaseTSukiWidgetProvider()
-class TSukiSpotlightWidgetReceiver : BaseTSukiWidgetProvider()
-class TSukiNowPlayingWidgetReceiver : BaseTSukiWidgetProvider()
-class TSukiVinylWidgetReceiver : BaseTSukiWidgetProvider()
+class TSukiCapsuleWidgetReceiver : BaseTSukiWidgetReceiver(CapsuleGlanceWidget())
+class TSukiSpotlightWidgetReceiver : BaseTSukiWidgetReceiver(SpotlightGlanceWidget())
+class TSukiNowPlayingWidgetReceiver : BaseTSukiWidgetReceiver(NowPlayingGlanceWidget())
+class TSukiVinylWidgetReceiver : BaseTSukiWidgetReceiver(VinylGlanceWidget())
+class TurntableGlanceWidgetReceiver : BaseTSukiWidgetReceiver(TurntableGlanceWidget())
+class ExpressivePlayerGlanceWidgetReceiver : BaseTSukiWidgetReceiver(ExpressivePlayerGlanceWidget())
+class ListeningInsightsGlanceWidgetReceiver : BaseTSukiWidgetReceiver(ListeningInsightsGlanceWidget())
 
 class TSukiWidgetActionReceiver : BroadcastReceiver() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

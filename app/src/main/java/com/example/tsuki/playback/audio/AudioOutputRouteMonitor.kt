@@ -30,6 +30,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.example.tsuki.R
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.transformLatest
 
 enum class AudioOutputKind {
     SPEAKER,
@@ -342,6 +351,63 @@ fun resolveCurrentAudioOutput(
     }
 }
 
+private fun observeAudioRoute(context: Context, onChange: () -> Unit): () -> Unit {
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    val callback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            onChange()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            onChange()
+        }
+    }
+    val receiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            onChange()
+        }
+    }
+    val filter = IntentFilter().apply {
+        addAction(Intent.ACTION_HEADSET_PLUG)
+        addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+        addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED")
+        addAction("android.bluetooth.action.LE_AUDIO_ACTIVE_DEVICE_CHANGED")
+    }
+
+    runCatching { audioManager?.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper())) }
+    runCatching {
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+    }.onFailure {
+        runCatching { context.registerReceiver(receiver, filter) }
+    }
+    return {
+        runCatching { audioManager?.unregisterAudioDeviceCallback(callback) }
+        runCatching { context.unregisterReceiver(receiver) }
+    }
+}
+
+private const val ROUTE_SETTLE_MS = 600L
+
+@OptIn(ExperimentalCoroutinesApi::class)
+fun activeAudioOutputFlow(
+    context: Context,
+    preferred: Flow<AudioOutputPreference?>
+): Flow<AudioOutputDevice> {
+    val routeChanges = callbackFlow {
+        val stopObserving = observeAudioRoute(context) { trySend(Unit) }
+        trySend(Unit)
+        awaitClose { stopObserving() }
+    }.conflate()
+    return combine(preferred.distinctUntilChanged(), routeChanges) { preference, _ -> preference }
+        .transformLatest { preference ->
+            emit(resolveCurrentAudioOutput(context, preference))
+            delay(ROUTE_SETTLE_MS)
+            emit(resolveCurrentAudioOutput(context, preference))
+        }
+        .distinctUntilChanged()
+}
+
 @Composable
 fun rememberAudioOutputDevice(
     preferred: AudioOutputPreference? = null
@@ -360,48 +426,19 @@ fun rememberAudioOutputState(
 
     DisposableEffect(context, preferred) {
         val mainHandler = Handler(Looper.getMainLooper())
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val refresh = {
             mainHandler.post {
                 current = resolveCurrentAudioOutput(context, preferred)
                 available = listAvailableAudioOutputs(context, preferred)
             }
         }
-        val callback = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                refresh()
-            }
-
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                refresh()
-            }
-        }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                refresh()
-            }
-        }
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_HEADSET_PLUG)
-            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
-            addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED")
-            addAction("android.bluetooth.action.LE_AUDIO_ACTIVE_DEVICE_CHANGED")
-        }
-
-        runCatching { audioManager?.registerAudioDeviceCallback(callback, mainHandler) }
-        runCatching {
-            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
-        }.onFailure {
-            runCatching { context.registerReceiver(receiver, filter) }
-        }
+        val stopObserving = observeAudioRoute(context) { refresh() }
 
         current = resolveCurrentAudioOutput(context, preferred)
         available = listAvailableAudioOutputs(context, preferred)
 
         onDispose {
-            runCatching { audioManager?.unregisterAudioDeviceCallback(callback) }
-            runCatching { context.unregisterReceiver(receiver) }
+            stopObserving()
         }
     }
 

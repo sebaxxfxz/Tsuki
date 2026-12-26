@@ -1,6 +1,5 @@
 package com.example.tsuki.ui.player
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,9 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -45,23 +42,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ToggleButtonShapes
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
-import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.rememberHiResImageModel
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerTrackMenuV9(
     track: MediaTrack,
     isDownloaded: Boolean,
+    isDownloading: Boolean,
+    downloadProgress: Float?,
     onDismiss: () -> Unit,
     onPlayRadio: () -> Unit,
     onAddToPlaylist: () -> Unit,
@@ -74,16 +85,10 @@ fun PlayerTrackMenuV9(
     modifier: Modifier = Modifier
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val reducedMotion = rememberReducedMotion()
-    var hasAppeared by remember { mutableStateOf(reducedMotion) }
     var dnaExpanded by remember { mutableStateOf(false) }
 
     var dnaRecord by remember(track.id) { mutableStateOf<SongDnaRecord?>(SongDnaCache.get(track.id)) }
     var isDnaLoading by remember(track.id) { mutableStateOf(dnaRecord == null) }
-
-    LaunchedEffect(Unit) {
-        hasAppeared = true
-    }
 
     LaunchedEffect(track.id) {
         if (dnaRecord == null) {
@@ -97,12 +102,6 @@ fun PlayerTrackMenuV9(
         }
     }
 
-    val entrance by animateFloatAsState(
-        targetValue = if (hasAppeared) 1f else 0f,
-        animationSpec = M3MotionTokens.effectsSlow(),
-        label = "menuEntrance"
-    )
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -112,35 +111,27 @@ fun PlayerTrackMenuV9(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)
-                .graphicsLayer {
-                    alpha = entrance
-                    translationY = (1f - entrance) * 24.dp.toPx()
-                }
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 AsyncImage(
                     model = rememberHiResImageModel(track.artworkUrl, compact = true),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(52.dp)
-                        .clip(MaterialTheme.shapes.small)
+                        .size(56.dp)
+                        .clip(MaterialTheme.shapes.medium)
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleLargeEmphasized,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -155,64 +146,107 @@ fun PlayerTrackMenuV9(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
+            Spacer(Modifier.height(20.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                M3QuickTileButton(
-                    icon = Icons.Rounded.Radio,
+                TrackMenuAction(
                     label = stringResource(R.string.artist_action_radio),
-                    onClick = onPlayRadio,
-                    modifier = Modifier.weight(1f)
-                )
-                M3QuickTileButton(
-                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                    onClick = onPlayRadio
+                ) {
+                    Icon(Icons.Rounded.Radio, contentDescription = null, modifier = Modifier.size(24.dp))
+                }
+                TrackMenuAction(
                     label = stringResource(R.string.pld_playlist_word),
-                    onClick = onAddToPlaylist,
-                    modifier = Modifier.weight(1f)
-                )
-                M3QuickTileButton(
-                    icon = Icons.Rounded.Share,
-                    label = stringResource(R.string.common_share),
-                    onClick = onShare,
-                    modifier = Modifier.weight(1f)
-                )
-                M3QuickTileButton(
-                    icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                    label = if (isDownloaded) stringResource(R.string.common_downloaded) else stringResource(R.string.common_download),
-                    active = isDownloaded,
-                    onClick = onDownload,
-                    modifier = Modifier.weight(1f)
-                )
+                    shapes = ButtonGroupDefaults.connectedMiddleButtonShapes(),
+                    onClick = onAddToPlaylist
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, modifier = Modifier.size(24.dp))
+                }
+                TrackMenuAction(
+                    label = stringResource(if (isDownloaded) R.string.common_downloaded else R.string.common_download),
+                    shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                    enabled = !isDownloading,
+                    onClick = onDownload
+                ) {
+                    val downloadingLabel = stringResource(R.string.pld_downloading_track)
+                    val progressModifier = Modifier
+                        .size(24.dp)
+                        .semantics { contentDescription = downloadingLabel }
+                    when {
+                        isDownloading && downloadProgress != null -> CircularWavyProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = progressModifier
+                        )
+                        isDownloading -> CircularWavyProgressIndicator(modifier = progressModifier)
+                        else -> Icon(
+                            imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            M3SegmentedCardItem(
-                index = 0,
-                count = 1,
-                icon = Icons.Rounded.AutoAwesome,
-                title = stringResource(R.string.tsuki_song_dna_title),
-                subtitle = stringResource(R.string.tsuki_song_dna_sub),
-                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                onClick = { dnaExpanded = !dnaExpanded },
-                trailing = { M3ExpandChevron(dnaExpanded) },
-                contentBelow = {
-                    M3SheetExpandable(visible = dnaExpanded) {
+            Spacer(Modifier.height(16.dp))
+            val rowCount = if (dnaExpanded) 7 else 6
+            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                TrackMenuRow(
+                    index = 0,
+                    count = rowCount,
+                    icon = Icons.Rounded.Share,
+                    title = stringResource(R.string.common_share),
+                    onClick = onShare
+                )
+                TrackMenuRow(
+                    index = 1,
+                    count = rowCount,
+                    icon = Icons.Rounded.ContentCopy,
+                    title = stringResource(R.string.player_link_only),
+                    onClick = onCopyLink
+                )
+                TrackMenuRow(
+                    index = 2,
+                    count = rowCount,
+                    icon = Icons.AutoMirrored.Rounded.Label,
+                    title = stringResource(R.string.tag_title),
+                    onClick = onShowTagSheet
+                )
+                TrackMenuRow(
+                    index = 3,
+                    count = rowCount,
+                    icon = Icons.Rounded.GraphicEq,
+                    title = stringResource(R.string.player_sound),
+                    onClick = onOpenSound
+                )
+                TrackMenuRow(
+                    index = 4,
+                    count = rowCount,
+                    icon = Icons.Rounded.DarkMode,
+                    title = stringResource(R.string.player_aod),
+                    onClick = onShowAod
+                )
+                TrackMenuRow(
+                    index = 5,
+                    count = rowCount,
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = stringResource(R.string.tsuki_song_dna_title),
+                    subtitle = stringResource(R.string.tsuki_song_dna_sub),
+                    onClick = { dnaExpanded = !dnaExpanded },
+                    trailing = { M3ExpandChevron(dnaExpanded) }
+                )
+                M3SheetExpandable(visible = dnaExpanded) {
+                    Surface(
+                        shape = ListItemDefaults.segmentedShapes(index = 6, count = 7).shape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                            modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant
-                            )
-
                             if (isDnaLoading) {
                                 Box(
                                     modifier = Modifier
@@ -220,11 +254,7 @@ fun PlayerTrackMenuV9(
                                         .padding(vertical = 20.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(28.dp),
-                                        strokeWidth = 2.5.dp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    LoadingIndicator()
                                 }
                             } else {
                                 val record = dnaRecord
@@ -258,8 +288,7 @@ fun PlayerTrackMenuV9(
                                                 )
                                                 Text(
                                                     text = stringResource(R.string.tsuki_song_dna_story),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
+                                                    style = MaterialTheme.typography.labelLargeEmphasized,
                                                     color = MaterialTheme.colorScheme.primary
                                                 )
                                             }
@@ -275,8 +304,7 @@ fun PlayerTrackMenuV9(
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(
                                                 text = stringResource(R.string.tsuki_song_dna_credits),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
+                                                style = MaterialTheme.typography.labelLargeEmphasized,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                             record.credits.forEach { credit ->
@@ -291,8 +319,7 @@ fun PlayerTrackMenuV9(
                                                     )
                                                     Text(
                                                         text = credit.names.joinToString(", "),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        fontWeight = FontWeight.Medium,
+                                                        style = MaterialTheme.typography.bodySmallEmphasized,
                                                         color = MaterialTheme.colorScheme.onSurface
                                                     )
                                                 }
@@ -314,8 +341,7 @@ fun PlayerTrackMenuV9(
                                                 )
                                                 Text(
                                                     text = stringResource(R.string.tsuki_song_dna_about_artist),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
+                                                    style = MaterialTheme.typography.labelLargeEmphasized,
                                                     color = MaterialTheme.colorScheme.secondary
                                                 )
                                             }
@@ -338,68 +364,77 @@ fun PlayerTrackMenuV9(
                         }
                     }
                 }
-            )
-
-            M3SheetSectionHeader(stringResource(R.string.menu_section_actions))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                M3SegmentedCardItem(
-                    index = 0,
-                    count = 2,
-                    icon = Icons.Rounded.ContentCopy,
-                    title = stringResource(R.string.player_link_only),
-                    onClick = onCopyLink,
-                    trailing = { M3SheetChevron() }
-                )
-                M3SegmentedCardItem(
-                    index = 1,
-                    count = 2,
-                    icon = Icons.AutoMirrored.Rounded.Label,
-                    title = stringResource(R.string.tag_title),
-                    onClick = onShowTagSheet,
-                    trailing = { M3SheetChevron() }
-                )
-            }
-
-            M3SheetSectionHeader(stringResource(R.string.menu_section_modes))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                M3SegmentedCardItem(
-                    index = 0,
-                    count = 2,
-                    icon = Icons.Rounded.GraphicEq,
-                    title = stringResource(R.string.player_sound),
-                    onClick = onOpenSound,
-                    trailing = { M3SheetChevron() }
-                )
-                M3SegmentedCardItem(
-                    index = 1,
-                    count = 2,
-                    icon = Icons.Rounded.DarkMode,
-                    title = stringResource(R.string.player_aod),
-                    onClick = onShowAod,
-                    trailing = { M3SheetChevron() }
-                )
             }
         }
     }
 }
 
 @Composable
+private fun RowScope.TrackMenuAction(
+    label: String,
+    shapes: ToggleButtonShapes,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    icon: @Composable () -> Unit
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        shapes = ButtonDefaults.shapes(shape = shapes.shape, pressedShape = shapes.pressedShape),
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
+        modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 72.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            icon()
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun TrackMenuRow(
+    index: Int,
+    count: Int,
+    icon: ImageVector,
+    title: String,
+    onClick: () -> Unit,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    SegmentedListItem(
+        onClick = onClick,
+        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
+        colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        leadingContent = { Icon(icon, contentDescription = null) },
+        supportingContent = subtitle?.let { { Text(it) } },
+        trailingContent = trailing,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(title)
+    }
+}
+
+@Composable
 private fun DnaInfoBadge(text: String, modifier: Modifier = Modifier) {
     Surface(
-        shape = MaterialTheme.shapes.extraSmall,
+        shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = modifier
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )

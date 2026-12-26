@@ -35,9 +35,13 @@ import com.example.tsuki.ui.screens.MusicHomeMemory
 import com.example.tsuki.ui.screens.MusicRefreshBus
 import com.example.tsuki.ui.screens.TSukiPersonalizedCache
 import com.example.tsuki.ui.screens.buildMusicAdaptiveSections
+import com.example.tsuki.ui.screens.creditedArtistKeys
 import com.example.tsuki.ui.screens.dedupeFeedSections
 import com.example.tsuki.ui.screens.diversifyCommunityPlaylists
+import com.example.tsuki.ui.screens.feedDayStamp
+import com.example.tsuki.ui.screens.localEpochDay
 import com.example.tsuki.ui.screens.normalizeFeedKey
+import com.example.tsuki.ui.screens.rankCommunityPlaylists
 import com.example.tsuki.util.ConnectivityObserver
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -49,14 +53,31 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Random
+
+enum class FeedShelfKind { FORGOTTEN, KEEP_LISTENING, SECTION, TRENDING }
+
+@Immutable
+data class FeedShelf(
+    val key: String,
+    val kind: FeedShelfKind,
+    val title: String,
+    val tracks: List<MediaTrack>,
+    val asList: Boolean
+)
+
+private val MediaTrack.feedKey: String get() = videoId ?: id
 
 @Immutable
 data class MusicFeedUiState(
@@ -69,6 +90,7 @@ data class MusicFeedUiState(
     val likedTracks: List<MediaTrack> = MusicHomeMemory.likedTracks,
     val isSessionExpired: Boolean = false,
     val localHistorySnapshot: List<MediaTrack> = MusicHomeMemory.localHistorySnapshot,
+    val liveHistoryTracks: List<MediaTrack> = emptyList(),
     val cloudHistoryTracks: List<MediaTrack> = MusicHomeMemory.history,
     val quickPicksTracks: List<MediaTrack> = MusicHomeMemory.quickPicks,
     val adaptiveSections: List<TSukiFeedSection> = MusicAdaptiveMemory.sections,
@@ -83,7 +105,6 @@ data class MusicFeedUiState(
     val cacheHydrated: Boolean = false,
     val diskCacheValidForSaver: Boolean = false,
     val headerWeeklyReport: WrappedPeriodReport? = MusicHomeMemory.headerWeeklyReport,
-    val weeklySongsCount: Int = MusicHomeMemory.weeklySongsCount,
     val sessionRotationSeed: Long = MusicHomeMemory.sessionSeed,
     val errorMessage: String? = null
 ) {
@@ -92,12 +113,6 @@ data class MusicFeedUiState(
 
     val hasQuickPicks: Boolean
         get() = quickPicksTracks.isNotEmpty() || effectiveHistoryTracks.isNotEmpty()
-
-    val restSections: List<TSukiFeedSection>
-        get() = personalizedSections.take(2)
-
-    val extraPersonalized: List<TSukiFeedSection>
-        get() = personalizedSections.drop(2).take(2)
 
     fun hasAnyFeedContent(trendingMusic: List<MediaTrack>): Boolean =
         personalizedSections.isNotEmpty() ||
@@ -113,16 +128,43 @@ data class MusicFeedUiState(
         else -> trendingMusic.take(20)
     }
 
-    fun rediscoverTracks(heroTracks: List<MediaTrack>, refreshSignal: Int): List<MediaTrack> {
-        val heroTopIds = heroTracks.take(8).map { it.id }.toSet()
-        val rng = Random(sessionRotationSeed * 29L + refreshSignal * 617L)
+    fun recentTracks(heroTracks: List<MediaTrack>): List<MediaTrack> =
+        recentFrom(heroTracks, (liveHistoryTracks + effectiveHistoryTracks).distinctBy { it.feedKey })
+
+    fun rediscoverTracks(heroTracks: List<MediaTrack>): List<MediaTrack> {
+        val shownIds = (heroTracks.take(8) + recentFrom(heroTracks, effectiveHistoryTracks)).map { it.id }.toSet()
+        val rng = Random(sessionRotationSeed * 29L)
         return (
             forgottenTracks.shuffled(rng) +
                 (effectiveHistoryTracks + likedTracks)
                     .distinctBy { it.id }
-                    .filterNot { it.id in heroTopIds }
+                    .filterNot { it.id in shownIds }
                     .shuffled(rng)
             ).distinctBy { it.id }.take(12)
+    }
+
+    fun trackShelves(heroTracks: List<MediaTrack>, trendingMusic: List<MediaTrack>): List<FeedShelf> {
+        val seen = (heroTracks + recentFrom(heroTracks, effectiveHistoryTracks)).mapTo(mutableSetOf()) { it.feedKey }
+        val candidates = buildList {
+            val forgottenKind = if (forgottenTracks.isNotEmpty()) FeedShelfKind.FORGOTTEN else FeedShelfKind.KEEP_LISTENING
+            add(FeedShelf("forgotten", forgottenKind, "", rediscoverTracks(heroTracks), asList = true))
+            adaptiveSections.forEachIndexed { i, s -> add(FeedShelf("adaptive_$i", FeedShelfKind.SECTION, s.title, s.tracks, asList = i % 2 == 1)) }
+            similarSections.firstOrNull()?.let { add(FeedShelf("similar", FeedShelfKind.SECTION, it.title, it.tracks, asList = true)) }
+            personalizedSections.take(4).forEachIndexed { i, s -> add(FeedShelf("personal_$i", FeedShelfKind.SECTION, s.title, s.tracks, asList = i % 2 == 1)) }
+            add(FeedShelf("trending", FeedShelfKind.TRENDING, "", trendingMusic.take(20), asList = false))
+        }
+        return candidates.mapNotNull { shelf ->
+            val fresh = shelf.tracks.filter { it.feedKey !in seen }.distinctBy { it.feedKey }
+            if (fresh.size < 3) return@mapNotNull null
+            fresh.mapTo(seen) { it.feedKey }
+            shelf.copy(tracks = fresh)
+        }
+    }
+
+    private fun recentFrom(heroTracks: List<MediaTrack>, history: List<MediaTrack>): List<MediaTrack> {
+        if (quickPicksTracks.isEmpty()) return emptyList()
+        val heroTopIds = heroTracks.take(8).map { it.feedKey }.toSet()
+        return history.filterNot { it.feedKey in heroTopIds }.take(4)
     }
 }
 
@@ -140,6 +182,7 @@ class MusicFeedViewModel(
 ) : AndroidViewModel(application) {
 
     private val personalCacheFile = File(application.cacheDir, "tsuki_music_personalized.json")
+    private val cacheMutex = Mutex()
     private val personalCacheJson = Json { ignoreUnknownKeys = true }
 
     val accounts: StateFlow<List<YouTubeAccount>> = authManager.accounts
@@ -157,6 +200,28 @@ class MusicFeedViewModel(
 
     private val _uiState = MutableStateFlow(initialState())
     val uiState: StateFlow<MusicFeedUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            historyManager.recentTracksFlow(limit = 20, audioOnly = true)
+                .distinctUntilChanged()
+                .catch { }
+                .collect { tracks -> _uiState.update { it.copy(liveHistoryTracks = tracks) } }
+        }
+    }
+
+    fun refreshIfNewDay(currentAccountId: String, dataSaverActive: Boolean) {
+        val loaded = MusicHomeMemory.quickPicksStamp
+        if (loaded.isEmpty() || dataSaverActive || !connectivity.isCurrentlyOnline()) return
+        if (MusicHomeMemory.quickPicksLoadedAccountId != currentAccountId || loaded == feedDayStamp(currentAccountId)) return
+        rotateSeed(localEpochDay(System.currentTimeMillis()))
+        MusicRefreshBus.trigger()
+    }
+
+    private fun rotateSeed(seed: Long) {
+        MusicHomeMemory.sessionSeed = seed
+        _uiState.update { it.copy(sessionRotationSeed = seed) }
+    }
 
     private fun initialState(): MusicFeedUiState {
         val accountId = authManager.activeAccount.value?.id.orEmpty()
@@ -249,10 +314,10 @@ class MusicFeedViewModel(
                         MusicHomeMemory.featuredAlbums = cached.featuredAlbums
                         cached.featuredAlbums
                     } else cur.featuredAlbums
-                    val discoveryAge = System.currentTimeMillis() - (if (cached.discoverySavedAt > 0L) cached.discoverySavedAt else cached.savedAt)
-                    if (discoveryAge < MusicHomeMemory.DISCOVERY_MAX_AGE_MS && MusicHomeMemory.discoverySavedAt == 0L) {
-                        MusicHomeMemory.discoverySavedAt = if (cached.discoverySavedAt > 0L) cached.discoverySavedAt else cached.savedAt
-                    }
+                    if (MusicHomeMemory.sectionsStamp.isEmpty()) MusicHomeMemory.sectionsStamp = cached.sectionsStamp
+                    if (MusicHomeMemory.quickPicksStamp.isEmpty()) MusicHomeMemory.quickPicksStamp = cached.quickPicksStamp
+                    if (MusicHomeMemory.similarStamp.isEmpty()) MusicHomeMemory.similarStamp = cached.similarStamp
+                    if (MusicHomeMemory.discoveryStamp.isEmpty()) MusicHomeMemory.discoveryStamp = cached.discoveryStamp
                     cur.copy(
                         personalizedSections = if (cur.personalizedSections.isEmpty() && cached.sections.isNotEmpty()) cached.sections else cur.personalizedSections,
                         userPlaylists = cleanedPlaylists,
@@ -290,6 +355,13 @@ class MusicFeedViewModel(
             }
             return
         }
+        val stamp = feedDayStamp(currentAccountId)
+        if (state.quickPicksTracks.isNotEmpty() && MusicHomeMemory.quickPicksStamp == stamp) {
+            MusicHomeMemory.quickPicks = state.quickPicksTracks
+            MusicHomeMemory.quickPicksLoadedAccountId = currentAccountId
+            MusicHomeMemory.quickPicksLoadedSignal = refreshSignalVal
+            return
+        }
         viewModelScope.launch {
             val cur = _uiState.value
             val provider = TsukiQuickPicksProvider(getApplication(), if (dataSaverActive) null else innerTubeClient)
@@ -311,6 +383,10 @@ class MusicFeedViewModel(
             }
             MusicHomeMemory.quickPicksLoadedAccountId = currentAccountId
             MusicHomeMemory.quickPicksLoadedSignal = refreshSignalVal
+            if (picks.isNotEmpty() && !dataSaverActive) {
+                MusicHomeMemory.quickPicksStamp = stamp
+                persistHomeCache(currentAccountId)
+            }
         }
     }
 
@@ -326,22 +402,15 @@ class MusicFeedViewModel(
         ) {
             _uiState.update { cur ->
                 cur.copy(
-                    headerWeeklyReport = cur.headerWeeklyReport ?: MusicHomeMemory.headerWeeklyReport,
-                    weeklySongsCount = if (cur.weeklySongsCount == 0 && MusicHomeMemory.weeklySongsCount > 0) MusicHomeMemory.weeklySongsCount else cur.weeklySongsCount
+                    headerWeeklyReport = cur.headerWeeklyReport ?: MusicHomeMemory.headerWeeklyReport
                 )
             }
             return
         }
         viewModelScope.launch {
-            val (closedWeek, currentWeek) = withContext(Dispatchers.IO) {
-                val closed = historyManager.getWeeklyWrappedReport(inProgress = false)
-                val current = historyManager.getWeeklyWrappedReport(inProgress = true)
-                closed to current
-            }
-            val count = currentWeek?.plays ?: closedWeek?.plays ?: 0
-            _uiState.update { it.copy(headerWeeklyReport = closedWeek, weeklySongsCount = count) }
+            val closedWeek = withContext(Dispatchers.IO) { historyManager.getWeeklyWrappedReport(inProgress = false) }
+            _uiState.update { it.copy(headerWeeklyReport = closedWeek) }
             MusicHomeMemory.headerWeeklyReport = closedWeek
-            MusicHomeMemory.weeklySongsCount = count
             MusicHomeMemory.weeklyLoadedAccountId = currentAccountId
             MusicHomeMemory.weeklyLoadedSignal = refreshSignalVal
         }
@@ -391,11 +460,11 @@ class MusicFeedViewModel(
             )
         ) return
 
-        val discoverySeedKey = "${cur.cloudHistoryTracks.firstOrNull()?.id.orEmpty()}_${cur.likedTracks.firstOrNull()?.id.orEmpty()}"
-        val discoveryStale = !MusicHomeMemory.isDiscoveryFresh(discoverySeedKey)
-        val needCommunity = refreshSignalVal > 0 || discoveryStale || cur.communityPlaylists.size < 6 || cur.communityPlaylists.none { it.previewTracks.size >= 3 }
-        val needArtists = refreshSignalVal > 0 || discoveryStale || cur.featuredArtists.isEmpty()
-        val needAlbums = refreshSignalVal > 0 || discoveryStale || cur.featuredAlbums.isEmpty()
+        val stamp = feedDayStamp(currentAccountId)
+        val discoveryStale = MusicHomeMemory.discoveryStamp != stamp
+        val needCommunity = discoveryStale || cur.communityPlaylists.isEmpty()
+        val needArtists = discoveryStale || cur.featuredArtists.isEmpty()
+        val needAlbums = discoveryStale || cur.featuredAlbums.isEmpty()
         if (!needCommunity && !needArtists && !needAlbums) {
             MusicHomeMemory.discoveryLoadedAccountId = currentAccountId
             MusicHomeMemory.discoveryLoadedSignal = refreshSignalVal
@@ -404,7 +473,7 @@ class MusicFeedViewModel(
 
         viewModelScope.launch {
             val rotationRng = Random(cur.sessionRotationSeed * 31L + refreshSignalVal * 997L)
-            val seedArtists = withContext(Dispatchers.IO) {
+            val (seedArtists, knownArtists) = withContext(Dispatchers.IO) {
                 val nowMs = System.currentTimeMillis()
                 val tasteArtists = runCatching {
                     MusicTasteEngine.artistCandidates(tasteRepository.snapshot(), nowMs).map { it.artist.trim() }.filter { it.isNotBlank() }
@@ -429,110 +498,113 @@ class MusicFeedViewModel(
                         key.isNotBlank() && (userPool.any { normalizeFeedKey(it) == key } || seen.add(key))
                     }.distinctBy { normalizeFeedKey(it) }
                 }
-                (fullPool.take(2) + fullPool.drop(2).shuffled(rotationRng)).take(6)
+                val fromLiked = cur.likedTracks.map { ArtistNameNormalizer.extractPrimaryArtist(it.artist, it.album) }
+                val known = (tasteArtists + fromHistory + fromLiked).flatMap { creditedArtistKeys(it) }.toSet()
+                (fullPool.take(2) + fullPool.drop(2).shuffled(rotationRng)).take(6) to known
             }
 
-            if (needCommunity) {
-                val userPlaylistIds = _uiState.value.userPlaylists.map { it.id }.toSet()
-                val fromHome = _uiState.value.homeCommunityPlaylists.filter { it.id.isNotBlank() && it.id !in userPlaylistIds }.distinctBy { it.id }.shuffled(rotationRng)
-                val queryModifiers = listOf("", " mix", " playlist", " radio")
-                val seedBuckets = if (seedArtists.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        coroutineScope {
-                            val jobs: List<Deferred<Pair<String, List<TSukiPlaylist>>>> = seedArtists.take(5).mapIndexed { idx, seed ->
-                                async {
-                                    val suffix = queryModifiers[Math.floorMod(idx + refreshSignalVal + cur.sessionRotationSeed.toInt(), queryModifiers.size)]
-                                    val list = runCatching {
-                                        innerTubeClient.searchCommunityPlaylists((seed + suffix).trim(), visitorDataVal, cookieVal)
-                                    }.getOrDefault(emptyList()).shuffled(rotationRng)
-                                    seed to list
+            coroutineScope {
+                if (needCommunity) launch {
+                    val userPlaylistIds = _uiState.value.userPlaylists.map { it.id }.toSet()
+                    val fromHome = _uiState.value.homeCommunityPlaylists.filter { it.id.isNotBlank() && it.id !in userPlaylistIds }.distinctBy { it.id }.shuffled(rotationRng)
+                    val seedBuckets = if (seedArtists.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val jobs: List<Deferred<Pair<String, List<TSukiPlaylist>>>> = seedArtists.take(5).mapIndexed { idx, seed ->
+                                    async {
+                                        val partner = seedArtists[(idx + 1) % seedArtists.size]
+                                        val query = if (idx % 2 == 0 && partner != seed) "$seed $partner" else "$seed mix"
+                                        val list = runCatching {
+                                            innerTubeClient.searchCommunityPlaylists(query, visitorDataVal, cookieVal)
+                                        }.getOrDefault(emptyList()).shuffled(rotationRng)
+                                        seed to list
+                                    }
                                 }
+                                jobs.awaitAll()
                             }
-                            jobs.awaitAll()
+                        }
+                    } else emptyList()
+                    val foundPlaylists = withContext(Dispatchers.Default) {
+                        diversifyCommunityPlaylists(fromHome, seedBuckets, userPlaylistIds, 21)
+                    }
+                    if (foundPlaylists.isNotEmpty()) {
+                        if (_uiState.value.communityPlaylists.isEmpty()) {
+                            _uiState.update { it.copy(communityPlaylists = foundPlaylists.map { pl -> CommunityPlaylistEntry(playlist = pl) }) }
+                        }
+                        val ck = cookieVal.orEmpty()
+                        val enrichable = foundPlaylists.filterNot { it.id.startsWith("RDCLAK") || it.id.startsWith("RDTMAK") }
+                        if (AudioQualityPolicy.isActive()) {
+                            val lite = foundPlaylists.map { CommunityPlaylistEntry(playlist = it, previewTracks = emptyList()) }
+                            _uiState.update { it.copy(communityPlaylists = lite) }
+                            MusicHomeMemory.communityPlaylists = lite
+                        } else {
+                            val enriched = enrichable.chunked(7).flatMap { enrichPlaylistsBatch(it, ck, visitorDataVal, dataSyncIdVal) }
+                            val ranked = withContext(Dispatchers.Default) {
+                                rankCommunityPlaylists(enriched, knownArtists, { ArtistNameNormalizer.extractPrimaryArtist(it.artist, it.album) })
+                            }
+                            if (ranked.isNotEmpty()) {
+                                _uiState.update { it.copy(communityPlaylists = ranked) }
+                                MusicHomeMemory.communityPlaylists = ranked
+                            }
                         }
                     }
-                } else emptyList()
-                val foundPlaylists = withContext(Dispatchers.Default) {
-                    diversifyCommunityPlaylists(fromHome, seedBuckets, userPlaylistIds, 9)
                 }
-                if (foundPlaylists.isNotEmpty()) {
-                    if (_uiState.value.communityPlaylists.isEmpty()) {
-                        _uiState.update { it.copy(communityPlaylists = foundPlaylists.map { pl -> CommunityPlaylistEntry(playlist = pl) }) }
-                    }
-                    val ck = cookieVal.orEmpty()
-                    val enrichable = foundPlaylists.filterNot { it.id.startsWith("RDCLAK") || it.id.startsWith("RDTMAK") }
-                    if (AudioQualityPolicy.isActive()) {
-                        val lite = foundPlaylists.map { CommunityPlaylistEntry(playlist = it, previewTracks = emptyList()) }
-                        _uiState.update { it.copy(communityPlaylists = lite) }
-                        MusicHomeMemory.communityPlaylists = lite
-                    } else {
-                        val firstEnriched = enrichPlaylistsBatch(enrichable.take(4), ck, visitorDataVal, dataSyncIdVal)
-                        val firstWithTracks = firstEnriched.filter { it.previewTracks.isNotEmpty() }
-                        if (firstWithTracks.isNotEmpty()) _uiState.update { it.copy(communityPlaylists = firstWithTracks) }
-                        val secondEnriched = enrichPlaylistsBatch(enrichable.drop(4), ck, visitorDataVal, dataSyncIdVal)
-                        val allEnriched = firstEnriched + secondEnriched
-                        val finalEntries = allEnriched.filter { it.previewTracks.isNotEmpty() }.ifEmpty { allEnriched }
-                        _uiState.update { it.copy(communityPlaylists = finalEntries) }
-                        MusicHomeMemory.communityPlaylists = finalEntries
-                    }
-                }
-            }
 
-            if (needArtists) {
-                val searchedArtists = if (seedArtists.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        coroutineScope {
-                            val jobs: List<Deferred<List<MusicArtistItem>>> = seedArtists.take(5).map { seed ->
-                                async { runCatching { innerTubeClient.searchArtists(seed, visitorDataVal, cookieVal).take(3) }.getOrDefault(emptyList()) }
+                if (needArtists) launch {
+                    val searchedArtists = if (seedArtists.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val jobs: List<Deferred<List<MusicArtistItem>>> = seedArtists.take(5).map { seed ->
+                                    async { runCatching { innerTubeClient.searchArtists(seed, visitorDataVal, cookieVal).take(3) }.getOrDefault(emptyList()) }
+                                }
+                                jobs.awaitAll().flatten()
                             }
-                            jobs.awaitAll().flatten()
                         }
+                    } else emptyList()
+                    val seenIds = mutableSetOf<String>()
+                    val seenNames = mutableSetOf<String>()
+                    val combined = (searchedArtists.shuffled(rotationRng) + _uiState.value.homeArtists.shuffled(rotationRng)).filter { a ->
+                        a.browseId.isNotBlank() && a.name.isNotBlank() && seenIds.add(a.browseId) && seenNames.add(normalizeFeedKey(a.name))
+                    }.take(12)
+                    if (combined.isNotEmpty()) {
+                        _uiState.update { it.copy(featuredArtists = combined) }
+                        MusicHomeMemory.featuredArtists = combined
                     }
-                } else emptyList()
-                val seenIds = mutableSetOf<String>()
-                val seenNames = mutableSetOf<String>()
-                val combined = (searchedArtists.shuffled(rotationRng) + _uiState.value.homeArtists.shuffled(rotationRng)).filter { a ->
-                    a.browseId.isNotBlank() && a.name.isNotBlank() && seenIds.add(a.browseId) && seenNames.add(normalizeFeedKey(a.name))
-                }.take(12)
-                if (combined.isNotEmpty()) {
-                    _uiState.update { it.copy(featuredArtists = combined) }
-                    MusicHomeMemory.featuredArtists = combined
                 }
-            }
 
-            if (needAlbums) {
-                val albumBuckets = if (seedArtists.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        coroutineScope {
-                            val jobs: List<Deferred<List<MusicAlbumItem>>> = seedArtists.take(5).map { seed ->
-                                async { runCatching { innerTubeClient.searchAlbums(seed, visitorDataVal, cookieVal).take(6).shuffled(rotationRng) }.getOrDefault(emptyList()) }
+                if (needAlbums) launch {
+                    val albumBuckets = if (seedArtists.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val jobs: List<Deferred<List<MusicAlbumItem>>> = seedArtists.take(5).map { seed ->
+                                    async { runCatching { innerTubeClient.searchAlbums(seed, visitorDataVal, cookieVal).take(6).shuffled(rotationRng) }.getOrDefault(emptyList()) }
+                                }
+                                jobs.awaitAll()
                             }
-                            jobs.awaitAll()
                         }
-                    }
-                } else emptyList()
-                val seenIds = mutableSetOf<String>()
-                val merged = mutableListOf<MusicAlbumItem>()
-                for (round in 0 until 2) {
-                    if (merged.size >= 12) break
-                    for (bucket in albumBuckets) {
+                    } else emptyList()
+                    val seenIds = mutableSetOf<String>()
+                    val merged = mutableListOf<MusicAlbumItem>()
+                    for (round in 0 until 2) {
                         if (merged.size >= 12) break
-                        val pick = bucket.getOrNull(round) ?: continue
-                        if (pick.browseId.isNotBlank() && pick.title.isNotBlank() && seenIds.add(pick.browseId)) merged.add(pick)
+                        for (bucket in albumBuckets) {
+                            if (merged.size >= 12) break
+                            val pick = bucket.getOrNull(round) ?: continue
+                            if (pick.browseId.isNotBlank() && pick.title.isNotBlank() && seenIds.add(pick.browseId)) merged.add(pick)
+                        }
                     }
-                }
-                for (album in _uiState.value.homeAlbums.shuffled(rotationRng)) {
-                    if (merged.size >= 12) break
-                    if (album.browseId.isNotBlank() && album.title.isNotBlank() && seenIds.add(album.browseId)) merged.add(album)
-                }
-                if (merged.isNotEmpty()) {
-                    _uiState.update { it.copy(featuredAlbums = merged) }
-                    MusicHomeMemory.featuredAlbums = merged
+                    for (album in _uiState.value.homeAlbums.shuffled(rotationRng)) {
+                        if (merged.size >= 12) break
+                        if (album.browseId.isNotBlank() && album.title.isNotBlank() && seenIds.add(album.browseId)) merged.add(album)
+                    }
+                    if (merged.isNotEmpty()) {
+                        _uiState.update { it.copy(featuredAlbums = merged) }
+                        MusicHomeMemory.featuredAlbums = merged
+                    }
                 }
             }
 
-            MusicHomeMemory.discoverySavedAt = System.currentTimeMillis()
-            MusicHomeMemory.discoverySeedKey = discoverySeedKey
+            if (_uiState.value.communityPlaylists.any { it.previewTracks.isNotEmpty() }) MusicHomeMemory.discoveryStamp = stamp
             MusicHomeMemory.discoveryLoadedAccountId = currentAccountId
             MusicHomeMemory.discoveryLoadedSignal = refreshSignalVal
             persistHomeCache(currentAccountId)
@@ -551,7 +623,7 @@ class MusicFeedViewModel(
                 val jobs: List<Deferred<CommunityPlaylistEntry>> = batch.map { pl ->
                     async {
                         val tracks = runCatching {
-                            innerTubeClient.fetchPlaylistTracks(pl.id, ck, visitorDataVal, dataSyncIdVal, maxTracks = 5).take(5)
+                            innerTubeClient.fetchPlaylistTracks(pl.id, ck, visitorDataVal, dataSyncIdVal, maxTracks = 20).take(20)
                         }.getOrDefault(emptyList())
                         CommunityPlaylistEntry(
                             playlist = pl.copy(thumbnailUrl = pl.thumbnailUrl ?: tracks.firstOrNull()?.artworkUrl),
@@ -614,6 +686,12 @@ class MusicFeedViewModel(
                 refreshSignal = refreshSignalVal
             )
         ) return
+        val stamp = feedDayStamp(currentAccountId)
+        if (cur.similarSections.isNotEmpty() && MusicHomeMemory.similarStamp == stamp) {
+            MusicHomeMemory.similarLoadedAccountId = currentAccountId
+            MusicHomeMemory.similarLoadedSignal = refreshSignalVal
+            return
+        }
         viewModelScope.launch {
             val rng = Random(cur.sessionRotationSeed * 19L + refreshSignalVal * 313L)
             val seeds = withContext(Dispatchers.IO) {
@@ -647,6 +725,7 @@ class MusicFeedViewModel(
                 }
                 if (mapped.isNotEmpty()) {
                     _uiState.update { it.copy(similarSections = mapped) }
+                    MusicHomeMemory.similarStamp = stamp
                     val updated = _uiState.value
                     MusicHomeMemory.storeAdvanced(updated.personalizedSections, updated.userPlaylists, updated.cloudHistoryTracks, updated.personalizedContinuation, mapped)
                     persistHomeCache(currentAccountId)
@@ -717,6 +796,8 @@ class MusicFeedViewModel(
                     _uiState.update { it.copy(isPersonalizedLoading = true) }
                 }
                 val loadedSignature = (snap.personalizedSections.flatMap { it.tracks } + snap.similarSections.flatMap { it.tracks }).joinToString(",") { it.id }
+                val stamp = feedDayStamp(currentAccountId)
+                val keepSections = snap.personalizedSections.isNotEmpty() && MusicHomeMemory.sectionsStamp == stamp
                 var fetchSucceeded = false
                 try {
                     if (dataSaverActive) {
@@ -731,8 +812,12 @@ class MusicFeedViewModel(
                         val feed = withContext(Dispatchers.IO) { innerTubeClient.fetchMusicPersonalizedFeed(cookieVal, visitorDataVal, dataSyncIdVal, null) }
                         applyFeedDiscoveryMetadata(feed.communityPlaylists, feed.artists, feed.albums)
                         if (feed.sections.isNotEmpty()) {
-                            val deduped = withContext(Dispatchers.Default) { dedupeFeedSections(feed.sections) }
-                            _uiState.update { it.copy(personalizedSections = deduped, personalizedContinuation = feed.continuation, diskCacheValidForSaver = true) }
+                            if (!keepSections) {
+                                val deduped = withContext(Dispatchers.Default) { dedupeFeedSections(feed.sections) }
+                                _uiState.update { it.copy(personalizedSections = deduped, personalizedContinuation = feed.continuation) }
+                                MusicHomeMemory.sectionsStamp = stamp
+                            }
+                            _uiState.update { it.copy(diskCacheValidForSaver = true) }
                             fetchSucceeded = true
                         }
                         _uiState.update { it.copy(isSessionExpired = false) }
@@ -769,10 +854,13 @@ class MusicFeedViewModel(
                             val feed = feedDeferred.await()
                             applyFeedDiscoveryMetadata(feed.communityPlaylists, feed.artists, feed.albums)
                             if (feed.sections.isNotEmpty()) {
-                                val deduped = withContext(Dispatchers.Default) { dedupeFeedSections(feed.sections) }
-                                _uiState.update { it.copy(personalizedSections = deduped, personalizedContinuation = feed.continuation) }
+                                if (!keepSections) {
+                                    val deduped = withContext(Dispatchers.Default) { dedupeFeedSections(feed.sections) }
+                                    _uiState.update { it.copy(personalizedSections = deduped, personalizedContinuation = feed.continuation) }
+                                    MusicHomeMemory.sectionsStamp = stamp
+                                }
                                 fetchSucceeded = true
-                            } else {
+                            } else if (!keepSections) {
                                 val fallback = innerTubeClient.fetchPersonalizedHomeFeed(cookieVal, visitorDataVal, dataSyncIdVal)
                                 if (fallback.sections.isNotEmpty()) {
                                     val deduped = withContext(Dispatchers.Default) { dedupeFeedSections(fallback.sections) }
@@ -871,6 +959,7 @@ class MusicFeedViewModel(
         }
         _uiState.update { it.copy(isPullRefreshing = true) }
         MusicHomeMemory.prepareForManualRefresh()
+        rotateSeed(MusicHomeMemory.sessionSeed)
         MusicAdaptiveMemory.cacheKey = ""
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
@@ -919,7 +1008,7 @@ class MusicFeedViewModel(
         MusicRefreshBus.trigger()
     }
 
-    private suspend fun persistHomeCache(currentAccountId: String) {
+    private suspend fun persistHomeCache(currentAccountId: String) = cacheMutex.withLock {
         val state = _uiState.value
         withContext(Dispatchers.IO) {
             try {
@@ -931,7 +1020,10 @@ class MusicFeedViewModel(
                             accountId = currentAccountId,
                             version = 6,
                             savedAt = System.currentTimeMillis(),
-                            discoverySavedAt = MusicHomeMemory.discoverySavedAt,
+                            sectionsStamp = MusicHomeMemory.sectionsStamp,
+                            quickPicksStamp = MusicHomeMemory.quickPicksStamp,
+                            similarStamp = MusicHomeMemory.similarStamp,
+                            discoveryStamp = MusicHomeMemory.discoveryStamp,
                             sections = state.personalizedSections,
                             playlists = state.userPlaylists,
                             history = state.cloudHistoryTracks.take(40),

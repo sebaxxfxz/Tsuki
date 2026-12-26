@@ -6,12 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.example.tsuki.data.local.PlayerPreferences
 import com.example.tsuki.playback.AudioEqualizerHelper
 import com.example.tsuki.playback.EqCapabilities
+import com.example.tsuki.playback.audio.AudioOutputDevice
+import com.example.tsuki.playback.audio.DeviceEqProfile
+import com.example.tsuki.playback.audio.buildDeviceEqKey
+import com.example.tsuki.playback.audio.resolveDeviceEqProfile
 import com.example.tsuki.playback.clampBandLevel
 import com.example.tsuki.playback.interpolateEqBands
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -55,11 +60,16 @@ data class EqualizerUiState(
     val outputGain: Int = 0,
     val selectedPreset: String = "custom",
     val bandLevels: List<Int> = emptyList(),
-    val capabilities: EqCapabilities = AudioEqualizerHelper.capabilities
+    val capabilities: EqCapabilities = AudioEqualizerHelper.capabilities,
+    val currentDevice: AudioOutputDevice? = null,
+    val hasSavedDeviceProfile: Boolean = false,
+    val autoEqPerDeviceEnabled: Boolean = true,
+    val savedProfiles: List<DeviceEqProfile> = emptyList()
 )
 
 class EqualizerViewModel(
-    private val prefs: PlayerPreferences
+    private val prefs: PlayerPreferences,
+    audioOutput: Flow<AudioOutputDevice>
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EqualizerUiState())
@@ -67,34 +77,86 @@ class EqualizerViewModel(
 
     init {
         viewModelScope.launch {
-            val enabled = prefs.eqEnabled.first()
-            val bass = prefs.eqBassBoost.first()
-            val virt = prefs.eqVirtualizer.first()
-            val gain = prefs.eqOutputGainMb.first()
-            val preset = EqualizerPresets.normalizePresetKey(prefs.eqPreset.first())
-            _uiState.update {
-                it.copy(
-                    eqEnabled = enabled,
-                    bassBoost = bass,
-                    virtualizer = virt,
-                    outputGain = gain,
-                    selectedPreset = preset
-                )
-            }
+            combine(
+                audioOutput,
+                prefs.autoEqPerDeviceEnabled,
+                prefs.deviceEqProfiles,
+                prefs.globalEqProfile,
+                AudioEqualizerHelper.sessionState
+            ) { device, autoEnabled, profiles, global, _ ->
+                syncState(device, autoEnabled, profiles, global)
+            }.collect {}
         }
-        viewModelScope.launch {
-            AudioEqualizerHelper.sessionState.collect {
-                val caps = AudioEqualizerHelper.capabilities
-                val count = if (caps.bandCount > 0) caps.bandCount else 5
-                val currentLevels = _uiState.value.bandLevels
-                val levels = if (currentLevels.size != count) {
-                    val saved = prefs.eqBandLevels.first()
-                    List(count) { index ->
-                        clampBandLevel(saved.getOrNull(index) ?: 0, caps.minLevelMb, caps.maxLevelMb)
-                    }
-                } else currentLevels
-                _uiState.update { it.copy(capabilities = caps, bandLevels = levels) }
-            }
+    }
+
+    private fun syncState(
+        device: AudioOutputDevice,
+        autoEnabled: Boolean,
+        profiles: Map<String, DeviceEqProfile>,
+        global: DeviceEqProfile
+    ) {
+        val key = buildDeviceEqKey(device)
+        val source = resolveDeviceEqProfile(key, autoEnabled, profiles, global)
+        val caps = AudioEqualizerHelper.capabilities
+        val count = if (caps.bandCount > 0) caps.bandCount else source.bandLevels.size.takeIf { it > 0 } ?: 5
+        _uiState.update { state ->
+            val reload = state.currentDevice?.let(::buildDeviceEqKey) != key ||
+                state.autoEqPerDeviceEnabled != autoEnabled ||
+                (state.hasSavedDeviceProfile && key !in profiles)
+            val levels = if (reload || state.bandLevels.size != count) {
+                List(count) { clampBandLevel(source.bandLevels.getOrNull(it) ?: 0, caps.minLevelMb, caps.maxLevelMb) }
+            } else state.bandLevels
+            val synced = state.copy(
+                capabilities = caps,
+                bandLevels = levels,
+                currentDevice = device,
+                hasSavedDeviceProfile = key in profiles,
+                autoEqPerDeviceEnabled = autoEnabled,
+                savedProfiles = profiles.values.toList()
+            )
+            if (reload) {
+                synced.copy(
+                    eqEnabled = source.eqEnabled,
+                    bassBoost = source.bassBoost,
+                    virtualizer = source.virtualizer,
+                    outputGain = source.outputGainMb,
+                    selectedPreset = EqualizerPresets.normalizePresetKey(source.preset)
+                )
+            } else synced
+        }
+    }
+
+    fun toggleAutoEqPerDevice(enabled: Boolean) {
+        viewModelScope.launch { prefs.setAutoEqPerDeviceEnabled(enabled) }
+    }
+
+    fun saveCurrentForDevice() {
+        val snap = _uiState.value
+        val device = snap.currentDevice ?: return
+        val profile = DeviceEqProfile(
+            deviceKey = buildDeviceEqKey(device),
+            displayName = device.name,
+            kind = device.kind.name,
+            eqEnabled = snap.eqEnabled,
+            preset = snap.selectedPreset,
+            bandLevels = snap.bandLevels,
+            bassBoost = snap.bassBoost,
+            virtualizer = snap.virtualizer,
+            outputGainMb = snap.outputGain
+        )
+        viewModelScope.launch { prefs.saveDeviceEqProfile(profile) }
+    }
+
+    fun clearDeviceProfile(deviceKey: String) {
+        viewModelScope.launch { prefs.removeDeviceEqProfile(deviceKey) }
+    }
+
+    private fun persist(saveGlobal: suspend (EqualizerUiState) -> Unit) {
+        val snap = _uiState.value
+        if (snap.currentDevice != null && snap.autoEqPerDeviceEnabled) {
+            saveCurrentForDevice()
+        } else {
+            viewModelScope.launch { saveGlobal(snap) }
         }
     }
 
@@ -106,7 +168,7 @@ class EqualizerViewModel(
         AudioEqualizerHelper.setVirtualizerStrength(state.virtualizer)
         AudioEqualizerHelper.setOutputGainMb(state.outputGain)
         AudioEqualizerHelper.setEnabled(enabled)
-        viewModelScope.launch { prefs.setEqEnabled(enabled) }
+        persist { prefs.setEqEnabled(enabled) }
     }
 
     fun selectPreset(name: String) {
@@ -136,8 +198,7 @@ class EqualizerViewModel(
     }
 
     fun persistBandsAndPreset() {
-        val snap = _uiState.value
-        viewModelScope.launch {
+        persist { snap ->
             prefs.setEqBandLevels(snap.bandLevels)
             prefs.setEqPreset(snap.selectedPreset)
         }
@@ -149,8 +210,7 @@ class EqualizerViewModel(
     }
 
     fun persistBassBoost() {
-        val v = _uiState.value.bassBoost
-        viewModelScope.launch { prefs.setEqBassBoost(v) }
+        persist { prefs.setEqBassBoost(it.bassBoost) }
     }
 
     fun setVirtualizer(value: Int) {
@@ -159,8 +219,7 @@ class EqualizerViewModel(
     }
 
     fun persistVirtualizer() {
-        val v = _uiState.value.virtualizer
-        viewModelScope.launch { prefs.setEqVirtualizer(v) }
+        persist { prefs.setEqVirtualizer(it.virtualizer) }
     }
 
     fun setOutputGain(value: Int) {
@@ -170,8 +229,7 @@ class EqualizerViewModel(
     }
 
     fun persistOutputGain() {
-        val v = _uiState.value.outputGain
-        viewModelScope.launch { prefs.setEqOutputGainMb(v) }
+        persist { prefs.setEqOutputGainMb(it.outputGain) }
     }
 
     fun resetAll() {
@@ -189,7 +247,7 @@ class EqualizerViewModel(
                 selectedPreset = "flat"
             )
         }
-        viewModelScope.launch {
+        persist {
             prefs.setEqBandLevels(zeroed)
             prefs.setEqPreset("flat")
             prefs.setEqBassBoost(0)

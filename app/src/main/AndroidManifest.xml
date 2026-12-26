@@ -220,6 +220,18 @@
         </receiver>
 
         <receiver
+            android:name=".ui.widget.ExpressivePlayerGlanceWidgetReceiver"
+            android:label="@string/widget_expressive_name"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_expressive_player_info" />
+        </receiver>
+
+        <receiver
             android:name=".ui.widget.ListeningInsightsGlanceWidgetReceiver"
             android:label="@string/widget_insights"
             android:exported="true">

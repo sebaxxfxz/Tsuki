@@ -93,17 +93,30 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import com.example.tsuki.R
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.M3WavySlider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.FilledTonalToggleButton
+import androidx.compose.material3.FilledTonalToggleButtonDefaults
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButtonColors
+import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.OutlinedIconToggleButton
+import androidx.compose.material3.ToggleButtonShapes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 
 internal enum class V9PlaybackButtonType { NONE, PREVIOUS, PLAY_PAUSE, NEXT }
 
@@ -210,6 +223,169 @@ fun PlayerStyledActionButton(
         }
     }
 }
+
+@Composable
+internal fun V9TonalIconButton(
+    onClick: () -> Unit,
+    chrome: PlayerChromeButtonColors,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val shapes = IconButtonDefaults.shapes()
+    val colors = IconButtonDefaults.filledTonalIconButtonColors(
+        containerColor = chrome.container,
+        contentColor = chrome.content
+    )
+    if (chrome.border == null) {
+        FilledTonalIconButton(onClick = onClick, shapes = shapes, modifier = modifier, colors = colors, content = content)
+    } else {
+        OutlinedIconButton(
+            onClick = onClick,
+            shapes = shapes,
+            modifier = modifier,
+            colors = colors,
+            border = BorderStroke(1.dp, chrome.border),
+            content = content
+        )
+    }
+}
+
+@Composable
+internal fun V9TonalIconToggleButton(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    colors: IconToggleButtonColors,
+    borderColor: Color?,
+    stateLabel: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val shapes = IconButtonDefaults.toggleableShapes()
+    val toggleModifier = modifier.semantics { stateDescription = stateLabel }
+    if (borderColor == null) {
+        FilledTonalIconToggleButton(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            shapes = shapes,
+            modifier = toggleModifier,
+            colors = colors,
+            content = content
+        )
+    } else {
+        OutlinedIconToggleButton(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            shapes = shapes,
+            modifier = toggleModifier,
+            colors = colors,
+            border = BorderStroke(1.dp, borderColor),
+            content = content
+        )
+    }
+}
+
+@Composable
+internal fun v9IconToggleColors(
+    controlsStyle: PlayerControlsStyle,
+    accentColor: Color
+): IconToggleButtonColors {
+    val glass = controlsStyle == PlayerControlsStyle.GLASS
+    val idle = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
+    val active = rememberPlayerChromeColors(controlsStyle, accentColor, active = true)
+    val scheme = MaterialTheme.colorScheme
+    return IconButtonDefaults.filledTonalIconToggleButtonColors(
+        containerColor = if (glass) idle.container else scheme.surfaceContainerHigh.copy(alpha = 0.85f),
+        contentColor = if (glass) idle.content else scheme.onSurface,
+        checkedContainerColor = if (glass) active.container else scheme.primaryContainer,
+        checkedContentColor = if (glass) active.content else scheme.onPrimaryContainer
+    )
+}
+
+@Composable
+internal fun V9TonalToggleButton(
+    checked: Boolean,
+    onClick: () -> Unit,
+    shapes: ToggleButtonShapes,
+    controlsStyle: PlayerControlsStyle,
+    accentColor: Color,
+    stateLabel: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val glass = controlsStyle == PlayerControlsStyle.GLASS
+    val idle = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
+    val active = rememberPlayerChromeColors(controlsStyle, accentColor, active = true)
+    val scheme = MaterialTheme.colorScheme
+    val container = when (controlsStyle) {
+        PlayerControlsStyle.GLASS -> idle.container
+        PlayerControlsStyle.CIRCULAR -> Color.Transparent
+        PlayerControlsStyle.PILL -> scheme.surfaceContainerHigh.copy(alpha = 0.85f)
+    }
+    val contentColor = if (glass) idle.content else scheme.onSurface
+    FilledTonalToggleButton(
+        checked = checked,
+        onCheckedChange = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        modifier = modifier.semantics {
+            role = Role.Checkbox
+            stateDescription = stateLabel
+        },
+        enabled = enabled,
+        shapes = shapes,
+        colors = FilledTonalToggleButtonDefaults.colors(
+            containerColor = container,
+            contentColor = contentColor,
+            disabledContainerColor = container,
+            disabledContentColor = contentColor,
+            checkedContainerColor = if (glass) active.container else scheme.primaryContainer,
+            checkedContentColor = if (glass) active.content else scheme.onPrimaryContainer
+        ),
+        border = (if (checked) active.border else idle.border)?.let { BorderStroke(1.dp, it) },
+        contentPadding = PaddingValues(0.dp)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun v9CircleToggleShapes(): ToggleButtonShapes = ButtonGroupDefaults.connectedMiddleButtonShapes(
+    shape = CircleShape,
+    pressedShape = RoundedCornerShape(14.dp),
+    checkedShape = CircleShape
+)
+
+@Composable
+internal fun Modifier.v9CircularPanel(circular: Boolean): Modifier =
+    if (circular) {
+        background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f), RoundedCornerShape(28.dp))
+    } else {
+        this
+    }
+
+@Composable
+internal fun v9ConnectedShapes(index: Int, count: Int, circular: Boolean): ToggleButtonShapes = when {
+    circular -> v9CircleToggleShapes()
+    index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+    index == count - 1 -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+}
+
+@Composable
+internal fun v9ToggleStateLabel(on: Boolean): String =
+    stringResource(if (on) R.string.player_state_on else R.string.player_state_off)
+
+@Composable
+internal fun v9RepeatStateLabel(repeatMode: Int): String = stringResource(
+    when (repeatMode) {
+        androidx.media3.common.Player.REPEAT_MODE_ONE -> R.string.player_repeat_one
+        androidx.media3.common.Player.REPEAT_MODE_ALL -> R.string.player_repeat_all
+        else -> R.string.player_state_off
+    }
+)
 
 @Composable
 private fun FadingMarqueeText(
@@ -321,17 +497,14 @@ fun PlayerTopActionsV9(
                 ) {
                     FadingMarqueeText(
                         text = shownTitle,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.3).sp
-                        ),
+                        style = MaterialTheme.typography.headlineSmallEmphasized,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     FadingMarqueeText(
                         text = shownArtist,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                 }
@@ -342,16 +515,17 @@ fun PlayerTopActionsV9(
             ) {
                 if (onAddToPlaylist != null) {
                     val addChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
-                    PlayerStyledActionButton(
-                        controlsStyle = controlsStyle,
-                        accentColor = accentColor,
-                        onClick = onAddToPlaylist,
+                    V9TonalIconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onAddToPlaylist()
+                        },
+                        chrome = addChrome,
                         modifier = Modifier.size(42.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                             contentDescription = stringResource(R.string.player_add_to_playlist),
-                            tint = addChrome.content,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -360,11 +534,8 @@ fun PlayerTopActionsV9(
                 V9FavoriteButton(
                     isFavorite = isFavorite,
                     onToggle = onToggleFavorite,
-                    activeColor = if (controlsStyle == PlayerControlsStyle.GLASS) accentColor else favChrome.content,
                     inactiveColor = favChrome.content,
-                    containerColor = favChrome.container,
-                    borderColor = favChrome.border,
-                    shape = favChrome.compactShape
+                    borderColor = favChrome.border
                 )
             }
         }
@@ -446,26 +617,20 @@ fun PlayerTopActionsV9(
                 FadingMarqueeText(
                     text = shownTitle,
                     style = if (showMiniArtwork || compact) {
-                        MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.2).sp
-                        )
+                        MaterialTheme.typography.titleLargeEmphasized
                     } else {
-                        MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.3).sp
-                        )
+                        MaterialTheme.typography.headlineSmallEmphasized
                     },
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 FadingMarqueeText(
                     text = shownArtist,
                     style = if (showMiniArtwork || compact) {
-                        MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                        MaterialTheme.typography.bodyMedium
                     } else {
-                        MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium)
+                        MaterialTheme.typography.bodyLarge
                     },
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -533,16 +698,17 @@ fun PlayerTopActionsV9(
                 exit = slotExit
             ) {
                 val addChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
-                PlayerStyledActionButton(
-                    controlsStyle = controlsStyle,
-                    accentColor = accentColor,
-                    onClick = { onAddToPlaylist?.invoke() },
+                V9TonalIconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAddToPlaylist?.invoke()
+                    },
+                    chrome = addChrome,
                     modifier = Modifier.padding(start = 8.dp).size(actionBtnSize)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                         contentDescription = stringResource(R.string.player_add_to_playlist),
-                        tint = addChrome.content,
                         modifier = Modifier.size(actionIconSize)
                     )
                 }
@@ -557,11 +723,8 @@ fun PlayerTopActionsV9(
                     V9FavoriteButton(
                         isFavorite = isFavorite,
                         onToggle = onToggleFavorite,
-                        activeColor = if (controlsStyle == PlayerControlsStyle.GLASS) accentColor else favChrome.content,
                         inactiveColor = favChrome.content,
-                        containerColor = favChrome.container,
                         borderColor = favChrome.border,
-                        shape = favChrome.compactShape,
                         buttonSize = actionBtnSize,
                         iconSize = actionIconSize
                     )

@@ -4,9 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
@@ -15,7 +15,10 @@ import android.graphics.Shader
 import android.graphics.SweepGradient
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.pow
+import kotlin.math.sin
 
 data class WidgetPalette(
     val baseDark: Int,
@@ -99,10 +102,6 @@ object TSukiWidgetArtRenderer {
         return if (c < 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
     }
 
-    fun renderSquareSharp(source: Bitmap, sizePx: Int): Bitmap {
-        return centerCrop(source, sizePx, sizePx)
-    }
-
     fun renderRoundedSquare(source: Bitmap, sizePx: Int, radiusPx: Float): Bitmap {
         val cropped = centerCrop(source, sizePx, sizePx)
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
@@ -145,87 +144,43 @@ object TSukiWidgetArtRenderer {
         return out
     }
 
-    fun renderGradientBackdrop(
-        palette: WidgetPalette,
-        widthPx: Int,
-        heightPx: Int
-    ): Bitmap {
-        val out = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+    fun renderExpressiveArtwork(source: Bitmap, sizePx: Int, isPlaying: Boolean): Bitmap {
+        if (!isPlaying) return renderRoundedSquare(source, sizePx, sizePx * 0.22f)
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        val w = widthPx.toFloat()
-        val h = heightPx.toFloat()
-
-        val deeperBase = ColorUtils.blendARGB(palette.baseDark, 0xFF08090D.toInt(), 0.45f)
-        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-            shader = LinearGradient(
-                0f,
-                0f,
-                w,
-                h,
-                palette.baseDark,
-                deeperBase,
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, w, h, basePaint)
-
-        val primaryColor = ColorUtils.setAlphaComponent(palette.primaryGlow, 0x78)
-        val primaryMid = ColorUtils.setAlphaComponent(palette.primaryGlow, 0x28)
-        val primaryClear = ColorUtils.setAlphaComponent(palette.primaryGlow, 0x00)
-        val glow1Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-            shader = RadialGradient(
-                w * 0.16f,
-                h * 0.12f,
-                maxOf(w, h) * 0.85f,
-                intArrayOf(primaryColor, primaryMid, primaryClear),
-                floatArrayOf(0f, 0.48f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, w, h, glow1Paint)
-
-        val secondaryColor = ColorUtils.setAlphaComponent(palette.secondaryGlow, 0x66)
-        val secondaryMid = ColorUtils.setAlphaComponent(palette.secondaryGlow, 0x1F)
-        val secondaryClear = ColorUtils.setAlphaComponent(palette.secondaryGlow, 0x00)
-        val glow2Paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-            shader = RadialGradient(
-                w * 0.88f,
-                h * 0.92f,
-                maxOf(w, h) * 0.75f,
-                intArrayOf(secondaryColor, secondaryMid, secondaryClear),
-                floatArrayOf(0f, 0.50f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, w, h, glow2Paint)
-
-        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-            shader = LinearGradient(
-                0f,
-                0f,
-                0f,
-                h * 0.35f,
-                0x1CFFFFFF,
-                0x00FFFFFF,
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, w, h * 0.35f, sheenPaint)
-
-        val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-            shader = LinearGradient(
-                0f,
-                h * 0.45f,
-                0f,
-                h,
-                0x00000000,
-                0x38000000,
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, h * 0.45f, w, h, vignettePaint)
-
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        canvas.drawPath(scallopedPath(sizePx), paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(centerCrop(source, sizePx, sizePx), 0f, 0f, paint)
         return out
+    }
+
+    fun renderPlaceholderExpressive(sizePx: Int, bgColor: Int, fgColor: Int): Bitmap {
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+        canvas.drawPath(scallopedPath(sizePx), paint)
+        paint.color = fgColor
+        val s = sizePx.toFloat()
+        canvas.drawCircle(s * 0.42f, s * 0.64f, s * 0.09f, paint)
+        canvas.drawRect(s * 0.47f, s * 0.32f, s * 0.51f, s * 0.64f, paint)
+        canvas.drawRoundRect(RectF(s * 0.47f, s * 0.30f, s * 0.65f, s * 0.40f), s * 0.03f, s * 0.03f, paint)
+        return out
+    }
+
+    private fun scallopedPath(sizePx: Int): Path {
+        val center = sizePx / 2f
+        val maxRadius = center - 2f
+        val path = Path()
+        for (degree in 0 until 360) {
+            val angle = degree * PI / 180.0
+            val radius = maxRadius * (0.96 + 0.04 * cos(12 * angle))
+            val x = (center + radius * cos(angle)).toFloat()
+            val y = (center + radius * sin(angle)).toFloat()
+            if (degree == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        return path
     }
 
     fun renderVinylDisc(source: Bitmap?, sizePx: Int, accentColor: Int): Bitmap {

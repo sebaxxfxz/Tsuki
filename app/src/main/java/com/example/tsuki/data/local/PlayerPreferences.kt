@@ -10,7 +10,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.tsuki.playback.audio.AudioOutputPreference
+import com.example.tsuki.playback.audio.DeviceEqProfile
+import com.example.tsuki.playback.audio.decodeDeviceEqProfiles
+import com.example.tsuki.playback.audio.encodeDeviceEqProfiles
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
 enum class ProgressBarStyle {
@@ -52,6 +56,8 @@ class PlayerPreferences(private val context: Context) {
         private val KEY_EQ_BASS_BOOST = intPreferencesKey("eq_bass_boost")
         private val KEY_EQ_VIRTUALIZER = intPreferencesKey("eq_virtualizer")
         private val KEY_EQ_OUTPUT_GAIN = intPreferencesKey("eq_output_gain")
+        private val KEY_AUTO_EQ_PER_DEVICE = booleanPreferencesKey("auto_eq_per_device_enabled")
+        private val KEY_DEVICE_EQ_PROFILES = stringPreferencesKey("device_eq_profiles_json")
         private val KEY_LYRICS_TEXT_SIZE = intPreferencesKey("lyrics_text_size")
         private val KEY_LYRICS_LINE_BLUR = stringPreferencesKey("lyrics_line_blur")
         private val KEY_PROGRESS_BAR_STYLE = stringPreferencesKey("progress_bar_style")
@@ -161,6 +167,22 @@ class PlayerPreferences(private val context: Context) {
     val eqVirtualizer: Flow<Int> = context.playerDataStore.data.map { it[KEY_EQ_VIRTUALIZER] ?: 0 }
 
     val eqOutputGainMb: Flow<Int> = context.playerDataStore.data.map { it[KEY_EQ_OUTPUT_GAIN] ?: 0 }
+
+    val globalEqProfile: Flow<DeviceEqProfile> = combine(
+        combine(eqEnabled, eqPreset, ::Pair),
+        eqBandLevels,
+        eqBassBoost,
+        eqVirtualizer,
+        eqOutputGainMb
+    ) { (enabled, preset), bands, bass, virt, gain ->
+        DeviceEqProfile("", "", "", enabled, preset, bands, bass, virt, gain)
+    }
+
+    val autoEqPerDeviceEnabled: Flow<Boolean> = context.playerDataStore.data.map { it[KEY_AUTO_EQ_PER_DEVICE] ?: true }
+
+    val deviceEqProfiles: Flow<Map<String, DeviceEqProfile>> = context.playerDataStore.data.map {
+        decodeDeviceEqProfiles(it[KEY_DEVICE_EQ_PROFILES])
+    }
 
     val lyricsTextSize: Flow<Int> = context.playerDataStore.data.map {
         (it[KEY_LYRICS_TEXT_SIZE] ?: LYRICS_TEXT_SIZE_DEFAULT).coerceIn(LYRICS_TEXT_SIZE_MIN, LYRICS_TEXT_SIZE_MAX)
@@ -274,6 +296,24 @@ class PlayerPreferences(private val context: Context) {
 
     suspend fun setPreferredVideoAudioLanguage(lang: String) {
         context.playerDataStore.edit { it[KEY_PREFERRED_VIDEO_AUDIO_LANG] = lang }
+    }
+
+    suspend fun setAutoEqPerDeviceEnabled(enabled: Boolean) {
+        context.playerDataStore.edit { it[KEY_AUTO_EQ_PER_DEVICE] = enabled }
+    }
+
+    suspend fun saveDeviceEqProfile(profile: DeviceEqProfile) {
+        context.playerDataStore.edit {
+            it[KEY_DEVICE_EQ_PROFILES] =
+                encodeDeviceEqProfiles(decodeDeviceEqProfiles(it[KEY_DEVICE_EQ_PROFILES]) + (profile.deviceKey to profile))
+        }
+    }
+
+    suspend fun removeDeviceEqProfile(deviceKey: String) {
+        context.playerDataStore.edit {
+            it[KEY_DEVICE_EQ_PROFILES] =
+                encodeDeviceEqProfiles(decodeDeviceEqProfiles(it[KEY_DEVICE_EQ_PROFILES]) - deviceKey)
+        }
     }
 
     suspend fun setEqEnabled(enabled: Boolean) {

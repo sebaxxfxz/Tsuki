@@ -22,7 +22,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.material3.ripple
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,16 +64,12 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.List
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -154,6 +149,7 @@ import com.example.tsuki.playback.audio.rememberAudioOutputDevice
 import com.example.tsuki.ui.theme.PlayerColorManager
 import com.example.tsuki.ui.theme.extractPlayerColors
 import kotlinx.coroutines.launch
+import androidx.compose.material3.ButtonGroupDefaults
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi::class)
 
@@ -171,20 +167,6 @@ internal fun TopBarV9(
     modifier: Modifier = Modifier
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val dismissInteraction = remember { MutableInteractionSource() }
-    val isDismissPressed by dismissInteraction.collectIsPressedAsState()
-    val dismissScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isDismissPressed) 0.88f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-        label = "dismissScale"
-    )
-    val menuInteraction = remember { MutableInteractionSource() }
-    val isMenuPressed by menuInteraction.collectIsPressedAsState()
-    val menuScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isMenuPressed) 0.88f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-        label = "topMenuScale"
-    )
     val chrome = rememberPlayerChromeColors(
         controlsStyle = controlsStyle,
         accentColor = accentColor,
@@ -215,8 +197,8 @@ internal fun TopBarV9(
         }
     }
 
-    val barHeight = if (compact) 36.dp else 44.dp
-    val btnSize = if (compact) 36.dp else 42.dp
+    val barHeight = if (compact) 40.dp else 48.dp
+    val btnSize = if (compact) 40.dp else 48.dp
     val dismissIconSize = if (compact) 20.dp else 24.dp
     val menuIconSize = if (compact) 20.dp else 22.dp
     val pillVertPad = if (compact) 5.dp else 7.dp
@@ -226,39 +208,21 @@ internal fun TopBarV9(
             .fillMaxWidth()
             .height(barHeight)
     ) {
-        Surface(
-            shape = chrome.compactShape,
-            color = chrome.container,
-            border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
+        V9TonalIconButton(
+            onClick = {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onDismiss()
+            },
+            chrome = chrome,
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .size(btnSize)
-                .clip(chrome.compactShape)
-                .graphicsLayer {
-                    scaleX = dismissScale
-                    scaleY = dismissScale
-                }
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = dismissInteraction,
-                        indication = ripple(),
-                        onClick = {
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                            onDismiss()
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = stringResource(R.string.common_close),
-                    tint = chrome.content,
-                    modifier = Modifier.size(dismissIconSize)
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.common_close),
+                modifier = Modifier.size(dismissIconSize)
+            )
         }
 
         if (selectedTab == 0 || mixTitle != null) {
@@ -330,39 +294,21 @@ internal fun TopBarV9(
             )
         }
 
-        Surface(
-            shape = chrome.compactShape,
-            color = chrome.container,
-            border = chrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
+        V9TonalIconButton(
+            onClick = {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onTrackMenu()
+            },
+            chrome = chrome,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .size(btnSize)
-                .clip(chrome.compactShape)
-                .graphicsLayer {
-                    scaleX = menuScale
-                    scaleY = menuScale
-                }
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = menuInteraction,
-                        indication = ripple(),
-                        onClick = {
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                            onTrackMenu()
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = stringResource(R.string.common_more_options),
-                    tint = chrome.content,
-                    modifier = Modifier.size(menuIconSize)
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.common_more_options),
+                modifier = Modifier.size(menuIconSize)
+            )
         }
     }
 }
@@ -445,168 +391,110 @@ internal fun AnimatedToggleIconV9(
 }
 
 @Composable
-internal fun V9FullTwoRowBottomBar(
+internal fun V9FullBottomBar(
     selectedTab: Int,
     shuffleEnabled: Boolean,
     repeatMode: Int,
     sleepActive: Boolean,
-    isDownloaded: Boolean,
-    isDownloading: Boolean,
-    downloadProgress: Float?,
-    showUtilityRow: Boolean,
+    showSoundButton: Boolean,
     accentColor: Color,
     controlsStyle: PlayerControlsStyle,
     onQueue: () -> Unit,
     onShuffle: () -> Unit,
     onRepeat: () -> Unit,
     onLyrics: () -> Unit,
-    onSound: () -> Unit,
-    onDownload: () -> Unit,
-    onShare: () -> Unit,
-    onTrackMenu: () -> Unit
+    onSound: () -> Unit
 ) {
-    val queueChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 2)
-    val shuffleChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = shuffleEnabled)
     val repeatActive = repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF
-    val repeatChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = repeatActive)
-    val lyricsChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 1)
-    val soundChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = sleepActive)
-    val dlChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = isDownloaded)
-    val neutralChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
-
     val isCircular = controlsStyle == PlayerControlsStyle.CIRCULAR
+    val count = if (showSoundButton) 5 else 4
 
-    @Composable
-    fun androidx.compose.foundation.layout.RowScope.ActionSlot(
-        active: Boolean,
-        enabled: Boolean = true,
-        onClick: () -> Unit,
-        content: @Composable () -> Unit
-    ) {
-        val slotModifier = if (isCircular) {
-            Modifier.size(46.dp)
-        } else {
-            Modifier.weight(1f).height(44.dp)
-        }
-        PlayerStyledActionButton(
-            controlsStyle = controlsStyle,
-            accentColor = accentColor,
-            active = active,
-            wide = !isCircular,
-            enabled = enabled,
-            onClick = onClick,
-            modifier = slotModifier,
-            content = content
-        )
-    }
-
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(top = 2.dp)
+            .v9CircularPanel(isCircular)
+            .padding(vertical = if (isCircular) 4.dp else 0.dp),
+        horizontalArrangement = if (isCircular) Arrangement.SpaceEvenly else Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = if (isCircular) Arrangement.SpaceEvenly else Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+        val slotModifier = if (isCircular) Modifier.size(48.dp) else Modifier.weight(1f).height(48.dp)
+        V9TonalToggleButton(
+            checked = selectedTab == 2,
+            onClick = onQueue,
+            shapes = v9ConnectedShapes(0, count, isCircular),
+            controlsStyle = controlsStyle,
+            accentColor = accentColor,
+            stateLabel = v9ToggleStateLabel(selectedTab == 2),
+            modifier = slotModifier
         ) {
-            ActionSlot(active = selectedTab == 2, onClick = onQueue) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                contentDescription = stringResource(R.string.common_queue),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        V9TonalToggleButton(
+            checked = shuffleEnabled,
+            onClick = onShuffle,
+            shapes = v9ConnectedShapes(1, count, isCircular),
+            controlsStyle = controlsStyle,
+            accentColor = accentColor,
+            stateLabel = v9ToggleStateLabel(shuffleEnabled),
+            modifier = slotModifier
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Shuffle,
+                contentDescription = stringResource(R.string.common_shuffle),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        if (showSoundButton) {
+            V9TonalToggleButton(
+                checked = sleepActive,
+                onClick = onSound,
+                shapes = v9ConnectedShapes(2, count, isCircular),
+                controlsStyle = controlsStyle,
+                accentColor = accentColor,
+                stateLabel = if (sleepActive) stringResource(R.string.player_timer_active) else v9ToggleStateLabel(false),
+                modifier = slotModifier
+            ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = stringResource(R.string.common_queue),
-                    tint = queueChrome.content,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            ActionSlot(active = shuffleEnabled, onClick = onShuffle) {
-                Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = stringResource(R.string.common_shuffle),
-                    tint = shuffleChrome.content,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            ActionSlot(active = repeatActive, onClick = onRepeat) {
-                Icon(
-                    imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    contentDescription = stringResource(R.string.player_repeat),
-                    tint = repeatChrome.content,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            ActionSlot(active = selectedTab == 1, onClick = onLyrics) {
-                Icon(
-                    imageVector = Icons.Rounded.Lyrics,
-                    contentDescription = stringResource(R.string.player_lyrics_label),
-                    tint = lyricsChrome.content,
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = stringResource(R.string.player_sound),
                     modifier = Modifier.size(20.dp)
                 )
             }
         }
-
-        if (showUtilityRow) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = if (isCircular) Arrangement.SpaceEvenly else Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ActionSlot(active = sleepActive, onClick = onSound) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = stringResource(R.string.player_sound),
-                        tint = soundChrome.content,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                ActionSlot(active = isDownloaded, enabled = !isDownloading, onClick = onDownload) {
-                    if (isDownloading) {
-                        val target = downloadProgress
-                        val smooth by androidx.compose.animation.core.animateFloatAsState(
-                            targetValue = target ?: 0f,
-                            animationSpec = com.example.tsuki.ui.components.M3MotionTokens.expressiveDefault(),
-                            label = "M3DownloadProgress"
-                        )
-                        if (target != null) {
-                            CircularProgressIndicator(
-                                progress = { smooth },
-                                modifier = Modifier.size(18.dp),
-                                color = accentColor,
-                                strokeWidth = 2.5.dp
-                            )
-                        } else {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = accentColor,
-                                strokeWidth = 2.5.dp
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                            contentDescription = if (isDownloaded) stringResource(R.string.player_downloaded_tap) else stringResource(R.string.common_download),
-                            tint = dlChrome.content,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                ActionSlot(active = false, onClick = onShare) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = stringResource(R.string.common_share),
-                        tint = neutralChrome.content,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                ActionSlot(active = false, onClick = onTrackMenu) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = stringResource(R.string.common_more_options),
-                        tint = neutralChrome.content,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+        V9TonalToggleButton(
+            checked = repeatActive,
+            onClick = onRepeat,
+            shapes = v9ConnectedShapes(count - 2, count, isCircular),
+            controlsStyle = controlsStyle,
+            accentColor = accentColor,
+            stateLabel = v9RepeatStateLabel(repeatMode),
+            modifier = slotModifier
+        ) {
+            Icon(
+                imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                contentDescription = stringResource(R.string.player_repeat),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        V9TonalToggleButton(
+            checked = selectedTab == 1,
+            onClick = onLyrics,
+            shapes = v9ConnectedShapes(count - 1, count, isCircular),
+            controlsStyle = controlsStyle,
+            accentColor = accentColor,
+            stateLabel = v9ToggleStateLabel(selectedTab == 1),
+            modifier = slotModifier
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Lyrics,
+                contentDescription = stringResource(R.string.player_lyrics_label),
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

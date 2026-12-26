@@ -426,11 +426,13 @@ fun TSukiMainScreen(playerController: PlayerController) {
         }
     }
     var activeUpdateInfo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.example.tsuki.util.UpdateInfo?>(null) }
+    var availableUpdate by remember { mutableStateOf<com.example.tsuki.util.UpdateInfo?>(null) }
     var shownUpdateVersion by remember { mutableStateOf<String?>(null) }
     val updateLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.LaunchedEffect(updateLifecycle) {
         updateLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             val info = com.example.tsuki.util.UpdateChecker.checkForUpdates(context).getOrNull()
+            if (info != null) availableUpdate = info.takeIf { it.isUpdateAvailable }
             if (info != null && info.isUpdateAvailable && info.latestVersion != shownUpdateVersion &&
                 !com.example.tsuki.util.UpdateChecker.isDismissed(context, info.latestVersion)
             ) {
@@ -918,6 +920,8 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                 playerController = playerController,
                                 onExpandPlayer = { playerSheetState.expandSoft(); videoDisplayMode = VideoDisplayMode.HIDDEN },
                                 onLoginClick = { navigateTo(Screen.Login) },
+                                updateAvailable = availableUpdate != null,
+                                onOpenUpdate = { activeUpdateInfo = availableUpdate },
                                 onTrackClick = { track ->
                                     val queue = when {
                                         trendingMusic.any { it.id == track.id } -> trendingMusic

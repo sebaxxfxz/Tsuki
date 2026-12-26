@@ -34,6 +34,7 @@ fun SearchScaffold(
     onClear: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    fieldModifier: Modifier = Modifier,
     autoFocus: Boolean = true,
     onFieldFocusChange: (Boolean) -> Unit = {},
     filterChips: (@Composable () -> Unit)? = null,
@@ -79,7 +80,7 @@ fun SearchScaffold(
                         onClear = onClear,
                         autoFocus = autoFocus,
                         onFocusChange = onFieldFocusChange,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).then(fieldModifier)
                     )
                 }
                 if (filterChips != null) {

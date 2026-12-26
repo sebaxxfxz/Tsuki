@@ -1,9 +1,5 @@
 package com.example.tsuki.ui.player
 
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import android.os.Build
 import androidx.lifecycle.repeatOnLifecycle
 
@@ -27,7 +23,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,7 +39,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -90,7 +84,6 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -109,6 +102,7 @@ import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.M3WavySlider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.material3.IconButtonDefaults
 
 
 @Composable
@@ -116,99 +110,58 @@ fun V9FavoriteButton(
     isFavorite: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
-    activeColor: Color = MaterialTheme.colorScheme.primary,
     inactiveColor: Color = MaterialTheme.colorScheme.onSurface,
-    containerColor: Color = Color.Transparent,
     borderColor: Color? = null,
-    shape: Shape = CircleShape,
     buttonSize: Dp = 42.dp,
     iconSize: Dp = 22.dp
 ) {
     val haptic = LocalHapticFeedback.current
     val heartScale = remember { Animatable(1f) }
-    val ringProgress = remember { Animatable(1f) }
     val reducedMotion = rememberReducedMotion()
     val coroutineScope = rememberCoroutineScope()
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val heartSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
 
-    val baseScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.82f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-        label = "FavBaseScale"
-    )
-
-    fun triggerBurst() {
+    fun bounceHeart(from: Float) {
         if (reducedMotion) return
         coroutineScope.launch {
-            val popSpring = spring<Float>(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
-            heartScale.animateTo(1.24f, popSpring)
-            heartScale.animateTo(1f, popSpring)
-        }
-        coroutineScope.launch {
-            ringProgress.snapTo(0f)
-            ringProgress.animateTo(1f, tween(durationMillis = 220, easing = LinearOutSlowInEasing))
+            heartScale.snapTo(from)
+            heartScale.animateTo(1f, heartSpec)
         }
     }
 
-    fun triggerDeflate() {
-        if (reducedMotion) return
-        coroutineScope.launch {
-            heartScale.snapTo(0.85f)
-            heartScale.animateTo(
-                targetValue = 1.0f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 450f)
-            )
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .size(buttonSize)
-            .clip(shape)
-            .background(containerColor, shape)
-            .drawBehind {
-                val progress = ringProgress.value
-                if (progress < 1f) {
-                    drawCircle(
-                        color = activeColor,
-                        radius = size.minDimension / 2f * (0.55f + 0.45f * progress),
-                        alpha = 0.6f * (1f - progress),
-                        style = Stroke(width = 2.dp.toPx())
-                    )
-                }
+    V9TonalIconToggleButton(
+        checked = isFavorite,
+        onCheckedChange = {
+            if (!isFavorite) {
+                haptic.performHapticFeedback(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackType.Confirm
+                    else HapticFeedbackType.LongPress
+                )
+                bounceHeart(0.7f)
+            } else {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                bounceHeart(0.85f)
             }
-            .then(if (borderColor != null) Modifier.border(1.dp, borderColor, shape) else Modifier)
-            .toggleable(
-                value = isFavorite,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Checkbox,
-                onValueChange = {
-                    if (!isFavorite) {
-                        haptic.performHapticFeedback(
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackType.Confirm
-                            else HapticFeedbackType.LongPress
-                        )
-                        triggerBurst()
-                    } else {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        triggerDeflate()
-                    }
-                    onToggle()
-                }
-            ),
-        contentAlignment = Alignment.Center
+            onToggle()
+        },
+        colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+            contentColor = inactiveColor,
+            checkedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+            checkedContentColor = MaterialTheme.colorScheme.onTertiaryContainer
+        ),
+        borderColor = borderColor,
+        stateLabel = v9ToggleStateLabel(isFavorite),
+        modifier = modifier.size(buttonSize)
     ) {
         Icon(
             imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
             contentDescription = if (isFavorite) stringResource(R.string.player_remove_fav) else stringResource(R.string.player_add_fav),
-            tint = if (isFavorite) activeColor else inactiveColor.copy(alpha = 0.85f),
             modifier = Modifier
                 .size(iconSize)
                 .graphicsLayer {
-                    scaleX = baseScale * heartScale.value
-                    scaleY = baseScale * heartScale.value
+                    scaleX = heartScale.value
+                    scaleY = heartScale.value
                 }
         )
     }

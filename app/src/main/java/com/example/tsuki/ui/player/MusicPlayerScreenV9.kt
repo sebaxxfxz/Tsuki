@@ -803,25 +803,19 @@ fun MusicPlayerScreenV9(
                                     compact = isCompactHeightLandscape
                                 )
                             } else {
-                                V9FullTwoRowBottomBar(
+                                V9FullBottomBar(
                                     selectedTab = selectedTab,
                                     shuffleEnabled = shuffleEnabled,
                                     repeatMode = repeatMode,
                                     sleepActive = controllerState.sleepTimerActive,
-                                    isDownloaded = isDownloaded,
-                                    isDownloading = isDownloading,
-                                    downloadProgress = downloadProgress,
-                                    showUtilityRow = playerCustom.showUtilityRow,
+                                    showSoundButton = playerCustom.showUtilityRow,
                                     accentColor = accentColor,
                                     controlsStyle = playerCustom.controlsStyle,
                                     onQueue = { toggleInlineStage(2) },
                                     onShuffle = { playerController.toggleShuffle() },
                                     onRepeat = { playerController.toggleRepeat() },
                                     onLyrics = { toggleInlineStage(1) },
-                                    onSound = { showSoundSheet = true },
-                                    onDownload = downloadTrack,
-                                    onShare = shareTrack,
-                                    onTrackMenu = { showTrackMenu = true }
+                                    onSound = { showSoundSheet = true }
                                 )
                             }
                         }
@@ -919,11 +913,7 @@ fun MusicPlayerScreenV9(
 
                         Spacer(modifier = Modifier.height(if (areStageControlsHidden) 8.dp else 12.dp))
 
-                        val controlsSpacing = when {
-                            playerCustom.showVolumeSlider && playerCustom.bottomLayout == PlayerBottomLayout.FULL_TWO_ROWS -> 8.dp
-                            playerCustom.bottomLayout == PlayerBottomLayout.COMPACT_ONE_ROW -> 12.dp
-                            else -> 10.dp
-                        }
+                        val controlsSpacing = 12.dp
 
                         Column(
                             modifier = Modifier
@@ -1017,25 +1007,19 @@ fun MusicPlayerScreenV9(
                                             onSound = { showSoundSheet = true }
                                         )
                                     } else {
-                                        V9FullTwoRowBottomBar(
+                                        V9FullBottomBar(
                                             selectedTab = selectedTab,
                                             shuffleEnabled = shuffleEnabled,
                                             repeatMode = repeatMode,
                                             sleepActive = controllerState.sleepTimerActive,
-                                            isDownloaded = isDownloaded,
-                                            isDownloading = isDownloading,
-                                            downloadProgress = downloadProgress,
-                                            showUtilityRow = playerCustom.showUtilityRow,
+                                            showSoundButton = playerCustom.showUtilityRow,
                                             accentColor = accentColor,
                                             controlsStyle = playerCustom.controlsStyle,
                                             onQueue = { toggleInlineStage(2) },
                                             onShuffle = { playerController.toggleShuffle() },
                                             onRepeat = { playerController.toggleRepeat() },
                                             onLyrics = { toggleInlineStage(1) },
-                                            onSound = { showSoundSheet = true },
-                                            onDownload = downloadTrack,
-                                            onShare = shareTrack,
-                                            onTrackMenu = { showTrackMenu = true }
+                                            onSound = { showSoundSheet = true }
                                         )
                                     }
                                 }
@@ -1070,6 +1054,8 @@ fun MusicPlayerScreenV9(
             PlayerTrackMenuV9(
                 track = track,
                 isDownloaded = isDownloaded,
+                isDownloading = isDownloading,
+                downloadProgress = downloadProgress,
                 onDismiss = { showTrackMenu = false },
                 onPlayRadio = {
                     showTrackMenu = false

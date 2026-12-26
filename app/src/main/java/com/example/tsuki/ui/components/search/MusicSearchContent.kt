@@ -1,5 +1,6 @@
 package com.example.tsuki.ui.components.search
 
+import com.example.tsuki.ui.components.tsukiSharedBounds
 import androidx.compose.foundation.background
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -155,6 +156,7 @@ fun MusicSearchContent(
         onClear = onClear,
         onBack = onBack,
         modifier = modifier,
+        fieldModifier = Modifier.tsukiSharedBounds("music_search_field", CircleShape),
         filterChips = if (state.hasSearched) {
             {
                 SearchFilterChipsRow(

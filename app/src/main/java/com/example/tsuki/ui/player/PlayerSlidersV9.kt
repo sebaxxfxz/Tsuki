@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -90,7 +91,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import com.example.tsuki.R
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -205,6 +205,7 @@ fun PlayerSliderV9(
     val hasValidDuration = duration > 0L
     val max = if (hasValidDuration) duration.toFloat() else 1f
     var dragValue by remember { mutableStateOf<Float?>(null) }
+    val isScrubbing by remember { androidx.compose.runtime.derivedStateOf { dragValue != null } }
     var optimisticProgress by remember { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(currentPosition) {
@@ -276,20 +277,21 @@ fun PlayerSliderV9(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .offset(y = (-8).dp)
                 .padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = formatTimeV9(displaySeconds * 1000L),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold).tabularNums(),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                style = (if (isScrubbing) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium).tabularNums(),
+                color = if (isScrubbing) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
             )
             centerBadge?.invoke()
             Text(
                 text = if (duration > 0L) formatTimeV9(duration) else "--:--",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold).tabularNums(),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                style = MaterialTheme.typography.labelMedium.tabularNums(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

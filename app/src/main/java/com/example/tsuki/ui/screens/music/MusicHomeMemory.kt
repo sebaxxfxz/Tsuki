@@ -11,6 +11,7 @@ import com.example.tsuki.ui.components.CommunityPlaylistEntry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+import java.util.TimeZone
 
 @Serializable
 internal data class TSukiPersonalizedCache(
@@ -18,7 +19,10 @@ internal data class TSukiPersonalizedCache(
     val accountId: String = "",
     val version: Int = 6,
     val savedAt: Long = 0L,
-    val discoverySavedAt: Long = 0L,
+    val sectionsStamp: String = "",
+    val quickPicksStamp: String = "",
+    val similarStamp: String = "",
+    val discoveryStamp: String = "",
     val sections: List<TSukiFeedSection> = emptyList(),
     val playlists: List<TSukiPlaylist> = emptyList(),
     val history: List<MediaTrack> = emptyList(),
@@ -55,9 +59,13 @@ internal object MusicFeedReloadPolicy {
     }
 }
 
-internal object MusicHomeMemory {
-    const val DISCOVERY_MAX_AGE_MS = 30 * 60_000L
+internal fun localEpochDay(nowMs: Long, zone: TimeZone = TimeZone.getDefault()): Long =
+    Math.floorDiv(nowMs + zone.getOffset(nowMs), 24L * 60L * 60_000L)
 
+internal fun feedDayStamp(accountId: String, nowMs: Long = System.currentTimeMillis()): String =
+    "$accountId|${TSukiContentLocale.hl()}|${localEpochDay(nowMs)}"
+
+internal object MusicHomeMemory {
     @Volatile var savedAt = 0L
     @Volatile var accountId = ""
     @Volatile var sessionLoadedAccountId: String? = null
@@ -76,10 +84,11 @@ internal object MusicHomeMemory {
     @Volatile var weeklyLoadedAccountId: String? = null
     @Volatile var weeklyLoadedSignal: Int = -1
     @Volatile var headerWeeklyReport: com.example.tsuki.data.local.WrappedPeriodReport? = null
-    @Volatile var weeklySongsCount: Int = 0
-    @Volatile var sessionSeed: Long = System.currentTimeMillis() / (15L * 60_000L)
-    @Volatile var discoverySavedAt = 0L
-    @Volatile var discoverySeedKey = ""
+    @Volatile var sessionSeed: Long = localEpochDay(System.currentTimeMillis())
+    @Volatile var sectionsStamp = ""
+    @Volatile var quickPicksStamp = ""
+    @Volatile var similarStamp = ""
+    @Volatile var discoveryStamp = ""
     @Volatile var sections: List<TSukiFeedSection> = emptyList()
     @Volatile var playlists: List<TSukiPlaylist> = emptyList()
     @Volatile var history: List<MediaTrack> = emptyList()
@@ -104,17 +113,11 @@ internal object MusicHomeMemory {
             refreshSignal = MusicRefreshBus.refreshFlow.value
         )
 
-    fun isDiscoveryFresh(seedKey: String): Boolean =
-        System.currentTimeMillis() - discoverySavedAt < DISCOVERY_MAX_AGE_MS &&
-            discoverySeedKey == seedKey &&
-            communityPlaylists.size >= 6 &&
-            communityPlaylists.any { it.previewTracks.size >= 3 } &&
-            featuredArtists.isNotEmpty() &&
-            featuredAlbums.isNotEmpty()
-
-    fun invalidateDiscovery() {
-        discoverySavedAt = 0L
-        discoverySeedKey = ""
+    private fun clearStamps() {
+        sectionsStamp = ""
+        quickPicksStamp = ""
+        similarStamp = ""
+        discoveryStamp = ""
     }
 
     fun prepareForManualRefresh() {
@@ -126,9 +129,8 @@ internal object MusicHomeMemory {
         similarLoadedSignal = -1
         forgottenLoadedSignal = -1
         weeklyLoadedSignal = -1
-        discoverySavedAt = 0L
-        discoverySeedKey = ""
-        sessionSeed = System.currentTimeMillis() / (15L * 60_000L)
+        clearStamps()
+        sessionSeed = System.currentTimeMillis()
     }
 
     fun store(s: List<TSukiFeedSection>, p: List<TSukiPlaylist>, h: List<MediaTrack>) {
@@ -164,10 +166,8 @@ internal object MusicHomeMemory {
         weeklyLoadedAccountId = null
         weeklyLoadedSignal = -1
         headerWeeklyReport = null
-        weeklySongsCount = 0
-        sessionSeed = System.currentTimeMillis() / (15L * 60_000L)
-        discoverySavedAt = 0L
-        discoverySeedKey = ""
+        sessionSeed = System.currentTimeMillis()
+        clearStamps()
         sections = emptyList()
         playlists = emptyList()
         history = emptyList()
@@ -216,6 +216,37 @@ private val normalizeFeedKeyRegex = Regex("[^\\p{L}\\p{N}]+")
 internal fun normalizeFeedKey(text: String): String =
     text.lowercase().replace(normalizeFeedKeyRegex, " ").trim()
 
+private val videoTitleRegex = Regex("\\b(video|audio|lyrics?) (official|oficial|video)\\b|\\b(official|oficial) (music )?(video|audio)\\b")
+private val emptyPlaylistTitles = setOf(
+    "playlist", "mi playlist", "my playlist", "nueva playlist", "new playlist", "lista", "mi lista",
+    "sin titulo", "sin título", "untitled", "musica", "música", "music", "canciones", "songs",
+    "raras", "varias", "varios", "random", "cosas", "prueba", "test"
+)
+
+internal fun isJunkPlaylistTitle(title: String): Boolean {
+    val key = normalizeFeedKey(title)
+    return key.none { it.isLetter() } ||
+        key.filter { it.isLetterOrDigit() }.toSet().size < 2 ||
+        key in emptyPlaylistTitles ||
+        videoTitleRegex.containsMatchIn(key)
+}
+
+internal fun areSimilarPlaylistTitles(a: String, b: String): Boolean {
+    val first = normalizeFeedKey(a).split(' ').toSet()
+    val second = normalizeFeedKey(b).split(' ').toSet()
+    if (first == second) return true
+    if (first.size < 2 || second.size < 2) return false
+    return first.intersect(second).size.toDouble() / first.union(second).size >= 0.6
+}
+
+private fun areSimilarPlaylists(a: CommunityPlaylistEntry, b: CommunityPlaylistEntry): Boolean {
+    if (areSimilarPlaylistTitles(a.playlist.title, b.playlist.title)) return true
+    val first = a.previewTracks.map { it.videoId ?: it.id }.toSet()
+    val second = b.previewTracks.map { it.videoId ?: it.id }.toSet()
+    val smallest = minOf(first.size, second.size)
+    return smallest > 0 && first.intersect(second).size * 2 >= smallest
+}
+
 internal fun diversifyCommunityPlaylists(
     homePlaylists: List<TSukiPlaylist>,
     seedBuckets: List<Pair<String, List<TSukiPlaylist>>>,
@@ -231,13 +262,12 @@ internal fun diversifyCommunityPlaylists(
         if (pl.id.isBlank() || pl.id in excludedIds) return false
         if (pl.id.startsWith("OLAK") || pl.id.startsWith("MPRE")) return false
         if (pl.id in seenIds) return false
-        val titleKey = normalizeFeedKey(pl.title)
-        if (titleKey.isNotBlank() && titleKey in seenTitles) return false
+        if (isJunkPlaylistTitle(pl.title) || seenTitles.any { areSimilarPlaylistTitles(it, pl.title) }) return false
         val authorKey = normalizeFeedKey(pl.subtitle.substringBefore("•"))
         if (authorKey.isNotBlank() && (perAuthor[authorKey] ?: 0) >= maxPerAuthor) return false
 
         seenIds.add(pl.id)
-        if (titleKey.isNotBlank()) seenTitles.add(titleKey)
+        seenTitles.add(pl.title)
         if (authorKey.isNotBlank()) perAuthor[authorKey] = (perAuthor[authorKey] ?: 0) + 1
         result.add(pl)
         return true
@@ -270,4 +300,37 @@ internal fun diversifyCommunityPlaylists(
     }
 
     return result
+}
+
+private const val COMMUNITY_MIN_TRACKS = 8
+private const val COMMUNITY_MAX_ARTIST_SHARE = 0.6
+private const val COMMUNITY_KNOWN_TARGET = 0.6
+
+internal fun creditedArtistKeys(artist: String): List<String> =
+    (listOf(artist) + artist.split(',')).map { normalizeFeedKey(it) }.filter { it.isNotBlank() }.distinct()
+
+internal fun rankCommunityPlaylists(
+    entries: List<CommunityPlaylistEntry>,
+    knownArtists: Set<String>,
+    artistOf: (MediaTrack) -> String,
+    limit: Int = 8
+): List<CommunityPlaylistEntry> {
+    val withTracks = entries.filter { it.previewTracks.isNotEmpty() && !isJunkPlaylistTitle(it.playlist.title) }
+    val scored = withTracks.mapNotNull { entry ->
+        val credits = entry.previewTracks.map { creditedArtistKeys(artistOf(it)) }.filter { it.isNotEmpty() }
+        if (credits.size < COMMUNITY_MIN_TRACKS) return@mapNotNull null
+        val perArtist = credits.flatten().groupingBy { it }.eachCount()
+        val topShare = perArtist.values.max().toDouble() / credits.size
+        if (topShare > COMMUNITY_MAX_ARTIST_SHARE) return@mapNotNull null
+        val known = credits.count { keys -> keys.any { it in knownArtists } }.toDouble() / credits.size
+        val variety = credits.map { it.last() }.distinct().size.toDouble() / credits.size
+        entry to known.coerceAtMost(COMMUNITY_KNOWN_TARGET) + variety * 0.3
+    }
+    val ordered = if (scored.isEmpty()) withTracks else scored.sortedByDescending { it.second }.map { it.first }
+    val unique = mutableListOf<CommunityPlaylistEntry>()
+    for (entry in ordered) {
+        if (unique.size >= limit) break
+        if (unique.none { areSimilarPlaylists(it, entry) }) unique.add(entry)
+    }
+    return unique
 }

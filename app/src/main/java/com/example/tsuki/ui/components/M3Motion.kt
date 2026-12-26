@@ -251,7 +251,22 @@ fun M3WavySlider(
     var dragProgress by remember { androidx.compose.runtime.mutableFloatStateOf(value) }
     val wavePath = remember { androidx.compose.ui.graphics.Path() }
 
-    val isWaveActive = (isPlaying || isBuffering) && waveAmplitude > 0.dp
+    val targetAmp = when {
+        !isPlaying && !isBuffering -> 0f
+        isDragging -> with(density) { (waveAmplitude * 0.35f).toPx() }
+        isBuffering -> with(density) { (waveAmplitude * 0.4f).toPx() }
+        else -> with(density) { waveAmplitude.toPx() }
+    }
+
+    val amplitudeState = animateFloatAsState(
+        targetValue = targetAmp,
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "M3WaveAmplitude"
+    )
+    val animatedAmplitude by amplitudeState
+    val isWaveSettling by remember { androidx.compose.runtime.derivedStateOf { kotlin.math.abs(amplitudeState.value) > 0.1f } }
+
+    val isWaveActive = (isPlaying || isBuffering || isWaveSettling) && waveAmplitude > 0.dp
     val phaseState: androidx.compose.runtime.State<Float>? = if (isWaveActive) {
         val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "M3WaveAnimation")
         infiniteTransition.animateFloat(
@@ -265,22 +280,18 @@ fun M3WavySlider(
         )
     } else null
 
-    val targetAmp = when {
-        isBuffering && !isPlaying -> with(density) { (waveAmplitude * 0.4f).toPx() }
-        isPlaying && !isDragging -> with(density) { waveAmplitude.toPx() }
-        isPlaying -> with(density) { (waveAmplitude * 0.5f).toPx() }
-        else -> with(density) { (waveAmplitude * 0.3f).toPx() }
-    }
-
-    val animatedAmplitude by animateFloatAsState(
-        targetValue = targetAmp,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 300f),
-        label = "M3WaveAmplitude"
-    )
-
     val waveLengthPx = with(density) { waveLength.toPx() }
     val strokeWidthPx = with(density) { trackHeight.toPx() }
-    val thumbRadiusPx = with(density) { if (isDragging) 8.dp.toPx() else 6.5.dp.toPx() }
+    val thumbWidth by animateFloatAsState(
+        targetValue = with(density) { if (isDragging) 2.5.dp.toPx() else 4.dp.toPx() },
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "M3ThumbWidth"
+    )
+    val thumbHeight by animateFloatAsState(
+        targetValue = with(density) { if (isDragging) 28.dp.toPx() else 24.dp.toPx() },
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "M3ThumbHeight"
+    )
 
     androidx.compose.foundation.layout.Box(
         modifier = modifier
@@ -344,10 +355,14 @@ fun M3WavySlider(
             val effectiveProgress = if (isDragging) dragProgress else (valueProvider?.invoke() ?: value).coerceIn(0f, 1f)
             val progressX = (effectiveProgress * width).coerceIn(0f, width)
 
-            if (progressX < width) {
+            val gapPx = if (showThumb) 6.dp.toPx() + (thumbWidth + strokeWidthPx) / 2f else 0f
+            val activeEnd = (progressX - gapPx).coerceAtLeast(0f)
+            val inactiveStart = (progressX + gapPx).coerceAtMost(width)
+
+            if (inactiveStart < width) {
                 drawLine(
                     color = inactiveTrackColor,
-                    start = androidx.compose.ui.geometry.Offset(x = progressX.coerceAtLeast(0f), y = centerY),
+                    start = androidx.compose.ui.geometry.Offset(x = inactiveStart, y = centerY),
                     end = androidx.compose.ui.geometry.Offset(x = width, y = centerY),
                     strokeWidth = strokeWidthPx,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round
@@ -357,28 +372,41 @@ fun M3WavySlider(
             if (mixWindowStart != null) {
                 val mixX = mixWindowStart.coerceIn(0f, 1f) * width
                 val mixColor = activeTrackColor.copy(alpha = if (isMixing) 0.65f else 0.32f)
-                drawLine(
-                    color = mixColor,
-                    start = androidx.compose.ui.geometry.Offset(x = mixX, y = centerY),
-                    end = androidx.compose.ui.geometry.Offset(x = width, y = centerY),
-                    strokeWidth = strokeWidthPx,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round
-                )
+                val mixLineStart = maxOf(mixX, inactiveStart)
+                if (mixLineStart < width) {
+                    drawLine(
+                        color = mixColor,
+                        start = Offset(x = mixLineStart, y = centerY),
+                        end = Offset(x = width, y = centerY),
+                        strokeWidth = strokeWidthPx,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+                }
+                if (kotlin.math.abs(mixX - progressX) >= gapPx) {
+                    drawCircle(
+                        color = mixColor,
+                        radius = strokeWidthPx,
+                        center = Offset(mixX, centerY)
+                    )
+                }
+            }
+
+            if (width - inactiveStart > strokeWidthPx * 2f) {
                 drawCircle(
-                    color = mixColor,
-                    radius = strokeWidthPx,
-                    center = androidx.compose.ui.geometry.Offset(mixX, centerY)
+                    color = activeTrackColor,
+                    radius = strokeWidthPx / 2f,
+                    center = Offset(width - strokeWidthPx / 2f, centerY)
                 )
             }
 
-            if (progressX > 0f) {
+            if (activeEnd > 0f) {
                 val phase = phaseState?.value ?: 0f
                 wavePath.reset()
                 val stepPx = 4f
                 var x = 0f
                 var isFirst = true
 
-                while (x <= progressX) {
+                while (x <= activeEnd) {
                     val angle = (2 * Math.PI * (x / waveLengthPx) - phase).toFloat()
                     val y = centerY + animatedAmplitude * kotlin.math.sin(angle)
 
@@ -391,9 +419,9 @@ fun M3WavySlider(
                     x += stepPx
                 }
 
-                val endAngle = (2 * Math.PI * (progressX / waveLengthPx) - phase).toFloat()
+                val endAngle = (2 * Math.PI * (activeEnd / waveLengthPx) - phase).toFloat()
                 val endY = centerY + animatedAmplitude * kotlin.math.sin(endAngle)
-                wavePath.lineTo(progressX, endY)
+                wavePath.lineTo(activeEnd, endY)
 
                 drawPath(
                     path = wavePath,
@@ -404,24 +432,15 @@ fun M3WavySlider(
                         join = androidx.compose.ui.graphics.StrokeJoin.Round
                     )
                 )
+            }
 
-                if (showThumb) {
-                    drawCircle(
-                        color = activeTrackColor.copy(alpha = 0.25f),
-                        radius = thumbRadiusPx * 1.8f,
-                        center = androidx.compose.ui.geometry.Offset(progressX, endY)
-                    )
-                    drawCircle(
-                        color = thumbColor,
-                        radius = thumbRadiusPx,
-                        center = androidx.compose.ui.geometry.Offset(progressX, endY)
-                    )
-                    drawCircle(
-                        color = androidx.compose.ui.graphics.Color.White,
-                        radius = thumbRadiusPx * 0.45f,
-                        center = androidx.compose.ui.geometry.Offset(progressX, endY)
-                    )
-                }
+            if (showThumb) {
+                drawRoundRect(
+                    color = thumbColor,
+                    topLeft = Offset(progressX - thumbWidth / 2f, centerY - thumbHeight / 2f),
+                    size = Size(thumbWidth, thumbHeight),
+                    cornerRadius = CornerRadius(thumbWidth / 2f)
+                )
             }
         }
     }

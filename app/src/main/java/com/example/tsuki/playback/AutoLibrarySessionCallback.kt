@@ -11,8 +11,11 @@ import android.view.KeyEvent
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
@@ -22,11 +25,15 @@ import com.example.tsuki.playback.audio.AudioOutputPreference
 import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.LocalAudioScanner
 import com.example.tsuki.data.local.LocalPlaylistManager
+import com.example.tsuki.data.local.LocalPlaylistWithTracks
+import com.example.tsuki.data.local.TsukiQuickPicksProvider
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.MusicSearchFilter
 import com.example.tsuki.network.TSukiInnerTubeClient
 import com.example.tsuki.network.YouTubeExtractor
+import com.example.tsuki.ui.components.upgradeImageUrl
+import com.example.tsuki.util.ConnectivityObserver
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -37,6 +44,40 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal val AUTO_ROOT_ORDER = listOf(
+    AutoLibrarySessionCallback.QUICK_PICKS_ID,
+    AutoLibrarySessionCallback.FAVORITES_ID,
+    AutoLibrarySessionCallback.PLAYLISTS_ID,
+    AutoLibrarySessionCallback.DOWNLOADS_ID,
+    AutoLibrarySessionCallback.RECENT_ID,
+    AutoLibrarySessionCallback.MOST_PLAYED_ID,
+    AutoLibrarySessionCallback.LOCAL_ID
+)
+
+internal fun autoShuffleIdFor(parentId: String): String? = when {
+    parentId == AutoLibrarySessionCallback.FAVORITES_ID -> AutoLibrarySessionCallback.SHUFFLE_FAVORITES_ID
+    parentId == AutoLibrarySessionCallback.DOWNLOADS_ID -> AutoLibrarySessionCallback.SHUFFLE_DOWNLOADS_ID
+    parentId.startsWith(AutoLibrarySessionCallback.PLAYLIST_PREFIX) ->
+        AutoLibrarySessionCallback.SHUFFLE_PLAYLIST_PREFIX + parentId.removePrefix(AutoLibrarySessionCallback.PLAYLIST_PREFIX)
+    else -> null
+}
+
+internal fun autoShuffleSource(mediaId: String): String? = when {
+    mediaId == AutoLibrarySessionCallback.SHUFFLE_FAVORITES_ID -> AutoLibrarySessionCallback.FAVORITES_ID
+    mediaId == AutoLibrarySessionCallback.SHUFFLE_DOWNLOADS_ID -> AutoLibrarySessionCallback.DOWNLOADS_ID
+    mediaId.startsWith(AutoLibrarySessionCallback.SHUFFLE_PLAYLIST_PREFIX) ->
+        mediaId.removePrefix(AutoLibrarySessionCallback.SHUFFLE_PLAYLIST_PREFIX).toLongOrNull()
+            ?.let { AutoLibrarySessionCallback.PLAYLIST_PREFIX + it }
+    else -> null
+}
+
+internal fun <T> paginate(full: List<T>, page: Int, pageSize: Int): List<T> {
+    if (page < 0 || pageSize <= 0) return emptyList()
+    val from = page.toLong() * pageSize
+    if (from >= full.size) return emptyList()
+    return full.drop(from.toInt()).take(pageSize)
+}
+
 @UnstableApi
 class AutoLibrarySessionCallback(
     private val context: Context,
@@ -45,6 +86,17 @@ class AutoLibrarySessionCallback(
 
     companion object {
         const val ROOT_ID = "tsuki_root"
+        const val RECENT_ROOT_ID = "tsuki_recent_root"
+        const val QUICK_PICKS_ID = "tsuki_quick_picks"
+        const val QUICK_PICKS_PREFIX = "tsuki_quick_"
+        const val SHUFFLE_FAVORITES_ID = "tsuki_shuffle_favorites"
+        const val SHUFFLE_DOWNLOADS_ID = "tsuki_shuffle_downloads"
+        const val SHUFFLE_PLAYLIST_PREFIX = "tsuki_shuffle_playlist_"
+        const val COMMAND_AUTO_TOGGLE_FAVORITE = "com.example.tsuki.AUTO_TOGGLE_FAVORITE"
+        const val COMMAND_AUTO_TOGGLE_SHUFFLE = "com.example.tsuki.AUTO_TOGGLE_SHUFFLE"
+        const val COMMAND_AUTO_CYCLE_REPEAT = "com.example.tsuki.AUTO_CYCLE_REPEAT"
+        private const val MAX_SHUFFLE_ATTEMPTS = 5
+        private const val AUTO_ARTWORK_PX = 512
         const val FAVORITES_ID = "tsuki_favorites"
         const val RECENT_ID = "tsuki_recent"
         const val MOST_PLAYED_ID = "tsuki_most_played"
@@ -75,11 +127,43 @@ class AutoLibrarySessionCallback(
         val base = super.onConnect(session, controller)
         val commands = base.availableSessionCommands.buildUpon()
             .add(SessionCommand(TSukiPlaybackService.COMMAND_SET_AUDIO_OUTPUT, Bundle.EMPTY))
+            .add(SessionCommand(COMMAND_AUTO_TOGGLE_FAVORITE, Bundle.EMPTY))
+            .add(SessionCommand(COMMAND_AUTO_TOGGLE_SHUFFLE, Bundle.EMPTY))
+            .add(SessionCommand(COMMAND_AUTO_CYCLE_REPEAT, Bundle.EMPTY))
             .build()
+        val layout = session.customLayout.ifEmpty {
+            nowPlayingButtons(false, session.player.shuffleModeEnabled, session.player.repeatMode)
+        }
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(commands)
             .setAvailablePlayerCommands(base.availablePlayerCommands)
+            .setCustomLayout(ImmutableList.copyOf(layout))
             .build()
+    }
+
+    fun nowPlayingButtons(isFavorite: Boolean, shuffleEnabled: Boolean, repeatMode: Int): List<CommandButton> {
+        fun button(icon: Int, command: String, label: Int) = CommandButton.Builder(icon)
+            .setSessionCommand(SessionCommand(command, Bundle.EMPTY))
+            .setDisplayName(context.getString(label))
+            .build()
+        val (repeatIcon, repeatLabel) = when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE to R.string.player_repeat_one
+            Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL to R.string.player_repeat_all
+            else -> CommandButton.ICON_REPEAT_OFF to R.string.player_repeat
+        }
+        return listOf(
+            button(
+                if (isFavorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
+                COMMAND_AUTO_TOGGLE_FAVORITE,
+                R.string.common_favorite
+            ),
+            button(
+                if (shuffleEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF,
+                COMMAND_AUTO_TOGGLE_SHUFFLE,
+                R.string.common_shuffle
+            ),
+            button(repeatIcon, COMMAND_AUTO_CYCLE_REPEAT, repeatLabel)
+        )
     }
 
     override fun onCustomCommand(
@@ -116,7 +200,20 @@ class AutoLibrarySessionCallback(
             }
             return future
         }
-        return super.onCustomCommand(session, controller, customCommand, args)
+        when (customCommand.customAction) {
+            COMMAND_AUTO_TOGGLE_FAVORITE -> {
+                val track = com.example.tsuki.di.koinGet<PlayerController>().uiState.value.currentTrack
+                    ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+                return asyncFuture {
+                    com.example.tsuki.di.koinGet<FavoritesManager>().toggleFavorite(track)
+                    SessionResult(SessionResult.RESULT_SUCCESS)
+                }
+            }
+            COMMAND_AUTO_TOGGLE_SHUFFLE -> com.example.tsuki.di.koinGet<PlayerController>().toggleShuffle()
+            COMMAND_AUTO_CYCLE_REPEAT -> com.example.tsuki.di.koinGet<PlayerController>().toggleRepeat()
+            else -> return super.onCustomCommand(session, controller, customCommand, args)
+        }
+        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
     }
 
     private fun <T> asyncFuture(block: suspend () -> T): ListenableFuture<T> {
@@ -129,13 +226,6 @@ class AutoLibrarySessionCallback(
             }
         }
         return future
-    }
-
-    private fun <T> paginate(full: List<T>, page: Int, pageSize: Int): List<T> {
-        if (page < 0 || pageSize <= 0) return emptyList()
-        val from = page * pageSize
-        if (from >= full.size) return emptyList()
-        return full.drop(from).take(pageSize)
     }
 
     private fun rememberTrack(browseId: String, track: MediaTrack) {
@@ -159,7 +249,10 @@ class AutoLibrarySessionCallback(
 
     private fun syncAppQueue(items: List<MediaItem>, startIndex: Int) {
         if (items.isEmpty()) return
-        val tracks = items.mapNotNull { trackForSync(it) }
+        syncTracks(items.mapNotNull { trackForSync(it) }, startIndex)
+    }
+
+    private fun syncTracks(tracks: List<MediaTrack>, startIndex: Int) {
         if (tracks.isEmpty()) return
         Handler(Looper.getMainLooper()).post {
             runCatching { com.example.tsuki.di.koinGet<PlayerController>().syncExternalQueue(tracks, startIndex) }
@@ -168,7 +261,10 @@ class AutoLibrarySessionCallback(
 
     private fun appendAppQueue(items: List<MediaItem>) {
         if (items.isEmpty()) return
-        val tracks = items.mapNotNull { trackForSync(it) }
+        appendTracks(items.mapNotNull { trackForSync(it) })
+    }
+
+    private fun appendTracks(tracks: List<MediaTrack>) {
         if (tracks.isEmpty()) return
         Handler(Looper.getMainLooper()).post {
             runCatching { com.example.tsuki.di.koinGet<PlayerController>().appendExternalTracks(tracks) }
@@ -220,12 +316,15 @@ class AutoLibrarySessionCallback(
         }
     }
 
+    private fun artworkUri(track: MediaTrack): Uri? =
+        upgradeImageUrl(track.artworkUrl, AUTO_ARTWORK_PX)?.let(Uri::parse)
+
     private fun baseMetadata(track: MediaTrack): MediaMetadata.Builder {
         val builder = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artist)
             .setAlbumTitle(track.album.takeIf { it.isNotBlank() })
-            .setArtworkUri(track.artworkUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+            .setArtworkUri(artworkUri(track))
             .setIsPlayable(true)
             .setIsBrowsable(false)
             .setMediaType(if (track.isVideoItem) MediaMetadata.MEDIA_TYPE_VIDEO else MediaMetadata.MEDIA_TYPE_MUSIC)
@@ -237,7 +336,7 @@ class AutoLibrarySessionCallback(
     private fun browseItem(browseId: String, track: MediaTrack): MediaItem {
         val builder = MediaItem.Builder()
             .setMediaId(browseId)
-            .setMediaMetadata(baseMetadata(track).build())
+            .setMediaMetadata(baseMetadata(track).setArtworkUri(artworkUri(track) ?: folderArtwork).build())
         if (track.isLocal) {
             track.streamUrl?.takeIf { it.isNotBlank() }?.let { builder.setUri(Uri.parse(it)) }
         }
@@ -252,13 +351,19 @@ class AutoLibrarySessionCallback(
         return builder.build()
     }
 
-    private fun folderItem(id: String, title: String, subtitle: String?, mediaType: Int): MediaItem {
+    private fun folderItem(
+        id: String,
+        title: String,
+        subtitle: String?,
+        mediaType: Int,
+        artwork: Uri = folderArtwork
+    ): MediaItem {
         val builder = MediaMetadata.Builder()
             .setTitle(title)
             .setIsPlayable(false)
             .setIsBrowsable(true)
             .setMediaType(mediaType)
-            .setArtworkUri(folderArtwork)
+            .setArtworkUri(artwork)
         if (!subtitle.isNullOrBlank()) builder.setSubtitle(subtitle)
         return MediaItem.Builder()
             .setMediaId(id)
@@ -266,15 +371,115 @@ class AutoLibrarySessionCallback(
             .build()
     }
 
-    private fun rootChildren(): List<MediaItem> {
-        return listOf(
-            folderItem(FAVORITES_ID, context.getString(R.string.auto_favorites), null, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-            folderItem(RECENT_ID, context.getString(R.string.auto_recent), null, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-            folderItem(MOST_PLAYED_ID, context.getString(R.string.auto_most_played), null, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-            folderItem(PLAYLISTS_ID, context.getString(R.string.auto_playlists), null, MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
-            folderItem(LOCAL_ID, context.getString(R.string.auto_local_music), null, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-            folderItem(DOWNLOADS_ID, context.getString(R.string.auto_downloads), null, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+    private fun rootItem(id: String): MediaItem = MediaItem.Builder()
+        .setMediaId(id)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(context.getString(R.string.auto_root_title))
+                .setIsPlayable(false)
+                .setIsBrowsable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                .setArtworkUri(folderArtwork)
+                .build()
         )
+        .build()
+
+    private fun rootExtras(): Bundle = Bundle().apply {
+        putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
+        putBoolean("android.media.browse.SEARCH_SUPPORTED", true)
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
+    }
+
+    private fun rootChildren(): List<MediaItem> = AUTO_ROOT_ORDER.map { id ->
+        val title = when (id) {
+            QUICK_PICKS_ID -> R.string.auto_quick_picks
+            FAVORITES_ID -> R.string.auto_favorites
+            PLAYLISTS_ID -> R.string.auto_playlists
+            DOWNLOADS_ID -> R.string.auto_downloads
+            RECENT_ID -> R.string.auto_recent
+            MOST_PLAYED_ID -> R.string.auto_most_played
+            else -> R.string.auto_local_music
+        }
+        val type = if (id == PLAYLISTS_ID) MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+        folderItem(id, context.getString(title), null, type)
+    }
+
+    private fun playlistFolder(playlist: LocalPlaylistWithTracks): MediaItem = folderItem(
+        PLAYLIST_PREFIX + playlist.id,
+        playlist.name,
+        context.getString(R.string.auto_subtitle_songs, playlist.tracks.size),
+        MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+        playlist.tracks.firstNotNullOfOrNull { artworkUri(it) } ?: folderArtwork
+    )
+
+    private fun shuffleItem(id: String): MediaItem = MediaItem.Builder()
+        .setMediaId(id)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(context.getString(R.string.auto_shuffle_all))
+                .setIsPlayable(true)
+                .setIsBrowsable(false)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .setArtworkUri(Uri.parse("android.resource://${context.packageName}/drawable/widget_ic_shuffle"))
+                .build()
+        )
+        .build()
+
+    private fun trackPrefix(parentId: String): String = when (parentId) {
+        QUICK_PICKS_ID -> QUICK_PICKS_PREFIX
+        FAVORITES_ID -> FAVORITES_PREFIX
+        MOST_PLAYED_ID -> MOST_PREFIX
+        LOCAL_ID -> LOCAL_PREFIX
+        DOWNLOADS_ID -> DOWNLOAD_PREFIX
+        RECENT_ID, RECENT_ROOT_ID -> RECENT_PREFIX
+        else -> PLAYLIST_TRACK_PREFIX + parentId.removePrefix(PLAYLIST_PREFIX) + "_"
+    }
+
+    private suspend fun folderTracks(parentId: String): List<MediaTrack> = when (parentId) {
+        QUICK_PICKS_ID -> quickPickTracks()
+        FAVORITES_ID -> com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks()
+        RECENT_ID -> com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(100)
+        RECENT_ROOT_ID -> com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(10)
+        MOST_PLAYED_ID -> com.example.tsuki.di.koinGet<WatchHistoryManager>().getMostPlayedTracks(100, 30)
+        LOCAL_ID -> LocalAudioScanner(context).scanLocalTracks()
+        DOWNLOADS_ID -> downloadedTracks()
+        else -> parentId.takeIf { it.startsWith(PLAYLIST_PREFIX) }?.removePrefix(PLAYLIST_PREFIX)?.toLongOrNull()
+            ?.let { com.example.tsuki.di.koinGet<LocalPlaylistManager>().getPlaylist(it)?.tracks }
+            .orEmpty()
+    }
+
+    private suspend fun downloadedTracks(): List<MediaTrack> =
+        withContext(Dispatchers.IO) { com.example.tsuki.di.koinGet<DownloadEngine>().getDownloadedTracks() }
+
+    private suspend fun quickPickTracks(): List<MediaTrack> {
+        val favorites = com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks()
+        val mix = if (com.example.tsuki.di.koinGet<ConnectivityObserver>().isCurrentlyOnline()) {
+            val picks = try {
+                TsukiQuickPicksProvider(context, com.example.tsuki.di.koinGet<TSukiInnerTubeClient>())
+                    .getQuickPicks(likedTrackIds = favorites.mapTo(HashSet()) { it.videoId ?: it.id })
+            } catch (_: Exception) {
+                emptyList()
+            }
+            picks + com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(10) + favorites.take(10)
+        } else {
+            downloadedTracks() + favorites
+        }
+        return mix.filter { !it.isVideoItem }.distinctBy { it.videoId ?: it.id }.take(40)
+    }
+
+    private suspend fun shuffledTracks(mediaItems: List<MediaItem>): List<MediaTrack>? {
+        val source = mediaItems.singleOrNull()?.let { autoShuffleSource(it.mediaId) } ?: return null
+        return folderTracks(source).shuffled().takeIf { it.isNotEmpty() }
+    }
+
+    private suspend fun firstPlayable(tracks: List<MediaTrack>): IndexedValue<MediaItem>? {
+        tracks.take(MAX_SHUFFLE_ATTEMPTS).forEachIndexed { index, track ->
+            val raw = track.videoId ?: track.id
+            val uri = try { resolveStreamUri(track, raw) } catch (_: Exception) { null }
+            if (uri != null) return IndexedValue(index, playbackItem(raw, track, uri))
+        }
+        return null
     }
 
     private fun rawMatches(raw: String, tracks: List<MediaTrack>): MediaTrack? {
@@ -302,6 +507,10 @@ class AutoLibrarySessionCallback(
                     val raw = rest.substringAfter("_", "")
                     if (plId == null || raw.isEmpty()) null
                     else rawMatches(raw, com.example.tsuki.di.koinGet<LocalPlaylistManager>().getPlaylist(plId)?.tracks.orEmpty())
+                }
+                browseId.startsWith(QUICK_PICKS_PREFIX) -> {
+                    val raw = browseId.removePrefix(QUICK_PICKS_PREFIX)
+                    findEverywhere(raw) ?: rawMatches(raw, quickPickTracks())
                 }
                 browseId.startsWith(SEARCH_PREFIX) ->
                     findEverywhere(browseId.removePrefix(SEARCH_PREFIX))
@@ -442,19 +651,12 @@ class AutoLibrarySessionCallback(
         browser: MediaSession.ControllerInfo,
         params: MediaLibraryService.LibraryParams?
     ): ListenableFuture<LibraryResult<MediaItem>> {
-        val root = MediaItem.Builder()
-            .setMediaId(ROOT_ID)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(context.getString(R.string.auto_root_title))
-                    .setIsPlayable(false)
-                    .setIsBrowsable(true)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                    .setArtworkUri(folderArtwork)
-                    .build()
-            )
+        val isRecent = params?.isRecent == true
+        val rootParams = MediaLibraryService.LibraryParams.Builder()
+            .setRecent(isRecent)
+            .setExtras(rootExtras())
             .build()
-        return Futures.immediateFuture(LibraryResult.ofItem(root, params))
+        return Futures.immediateFuture(LibraryResult.ofItem(rootItem(if (isRecent) RECENT_ROOT_ID else ROOT_ID), rootParams))
     }
 
     override fun onGetChildren(
@@ -470,65 +672,17 @@ class AutoLibrarySessionCallback(
         }
         return asyncFuture {
             try {
-                val full: List<MediaItem> = when (parentId) {
-                    FAVORITES_ID -> {
-                        com.example.tsuki.di.koinGet<FavoritesManager>().getFavoriteTracks().map { t ->
-                            val bid = FAVORITES_PREFIX + (t.videoId ?: t.id)
-                            rememberTrack(bid, t)
-                            browseItem(bid, t)
-                        }
+                val full: List<MediaItem> = if (parentId == PLAYLISTS_ID) {
+                    com.example.tsuki.di.koinGet<LocalPlaylistManager>().getAllPlaylists().map { playlistFolder(it) }
+                } else {
+                    val prefix = trackPrefix(parentId)
+                    val tracks = folderTracks(parentId).map { t ->
+                        val bid = prefix + (t.videoId ?: t.id)
+                        rememberTrack(bid, t)
+                        browseItem(bid, t)
                     }
-                    RECENT_ID -> {
-                        com.example.tsuki.di.koinGet<WatchHistoryManager>().getRecentTracks(100).map { t ->
-                            val bid = RECENT_PREFIX + (t.videoId ?: t.id)
-                            rememberTrack(bid, t)
-                            browseItem(bid, t)
-                        }
-                    }
-                    MOST_PLAYED_ID -> {
-                        com.example.tsuki.di.koinGet<WatchHistoryManager>().getMostPlayedTracks(100, 30).map { t ->
-                            val bid = MOST_PREFIX + (t.videoId ?: t.id)
-                            rememberTrack(bid, t)
-                            browseItem(bid, t)
-                        }
-                    }
-                    PLAYLISTS_ID -> {
-                        com.example.tsuki.di.koinGet<LocalPlaylistManager>().getAllPlaylists().map { pl ->
-                            folderItem(
-                                PLAYLIST_PREFIX + pl.id,
-                                pl.name,
-                                context.getString(R.string.auto_subtitle_songs, pl.tracks.size),
-                                MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
-                            )
-                        }
-                    }
-                    LOCAL_ID -> {
-                        LocalAudioScanner(context).scanLocalTracks().map { t ->
-                            val bid = LOCAL_PREFIX + t.id
-                            rememberTrack(bid, t)
-                            browseItem(bid, t)
-                        }
-                    }
-                    DOWNLOADS_ID -> {
-                        withContext(Dispatchers.IO) { com.example.tsuki.di.koinGet<DownloadEngine>().getDownloadedTracks() }.map { t ->
-                            val bid = DOWNLOAD_PREFIX + (t.videoId ?: t.id)
-                            rememberTrack(bid, t)
-                            browseItem(bid, t)
-                        }
-                    }
-                    else -> {
-                        if (parentId.startsWith(PLAYLIST_PREFIX)) {
-                            val plId = parentId.removePrefix(PLAYLIST_PREFIX).toLongOrNull()
-                            if (plId == null) emptyList()
-                            else {
-                                com.example.tsuki.di.koinGet<LocalPlaylistManager>().getPlaylist(plId)?.tracks.orEmpty().map { t ->
-                                    val bid = PLAYLIST_TRACK_PREFIX + plId + "_" + (t.videoId ?: t.id)
-                                    rememberTrack(bid, t)
-                                    browseItem(bid, t)
-                                }
-                            }
-                        } else emptyList()
-                    }
+                    val shuffleId = autoShuffleIdFor(parentId)
+                    if (shuffleId != null && tracks.size >= 2) listOf(shuffleItem(shuffleId)) + tracks else tracks
                 }
                 LibraryResult.ofItemList(ImmutableList.copyOf(paginate(full, page, pageSize)), params)
             } catch (_: Exception) {
@@ -542,20 +696,11 @@ class AutoLibrarySessionCallback(
         browser: MediaSession.ControllerInfo,
         mediaId: String
     ): ListenableFuture<LibraryResult<MediaItem>> {
-        if (mediaId == ROOT_ID) {
-            val root = MediaItem.Builder()
-                .setMediaId(ROOT_ID)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(context.getString(R.string.auto_root_title))
-                        .setIsPlayable(false)
-                        .setIsBrowsable(true)
-                        .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                        .setArtworkUri(folderArtwork)
-                        .build()
-                )
-                .build()
-            return Futures.immediateFuture(LibraryResult.ofItem(root, null))
+        if (mediaId == ROOT_ID || mediaId == RECENT_ROOT_ID) {
+            return Futures.immediateFuture(LibraryResult.ofItem(rootItem(mediaId), null))
+        }
+        if (autoShuffleSource(mediaId) != null) {
+            return Futures.immediateFuture(LibraryResult.ofItem(shuffleItem(mediaId), null))
         }
         val staticFolder = rootChildren().firstOrNull { it.mediaId == mediaId }
         if (staticFolder != null) {
@@ -568,15 +713,7 @@ class AutoLibrarySessionCallback(
                     try {
                         val pl = com.example.tsuki.di.koinGet<LocalPlaylistManager>().getPlaylist(plId)
                         if (pl == null) LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE, null)
-                        else LibraryResult.ofItem(
-                            folderItem(
-                                mediaId,
-                                pl.name,
-                                context.getString(R.string.auto_subtitle_songs, pl.tracks.size),
-                                MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
-                            ),
-                            null
-                        )
+                        else LibraryResult.ofItem(playlistFolder(pl), null)
                     } catch (_: Exception) {
                         LibraryResult.ofError(LibraryResult.RESULT_ERROR_IO, null)
                     }
@@ -646,6 +783,12 @@ class AutoLibrarySessionCallback(
         startPositionMs: Long
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         return asyncFuture {
+            val shuffled = shuffledTracks(mediaItems)
+            if (shuffled != null) {
+                val first = firstPlayable(shuffled) ?: throw UnsupportedOperationException()
+                syncTracks(shuffled, first.index)
+                return@asyncFuture MediaSession.MediaItemsWithStartPosition(listOf(first.value), 0, C.TIME_UNSET)
+            }
             val resolved = mediaItems.map { resolveOne(it) }
             if (controller.packageName != context.packageName) {
                 syncAppQueue(resolved, startIndex)
@@ -660,6 +803,12 @@ class AutoLibrarySessionCallback(
         mediaItems: MutableList<MediaItem>
     ): ListenableFuture<MutableList<MediaItem>> {
         return asyncFuture {
+            val shuffled = shuffledTracks(mediaItems)
+            if (shuffled != null) {
+                val first = firstPlayable(shuffled) ?: throw UnsupportedOperationException()
+                appendTracks(shuffled.drop(first.index))
+                return@asyncFuture mutableListOf(first.value)
+            }
             val resolved = mediaItems.map { resolveOne(it) }.toMutableList()
             if (controller.packageName != context.packageName) {
                 appendAppQueue(resolved)

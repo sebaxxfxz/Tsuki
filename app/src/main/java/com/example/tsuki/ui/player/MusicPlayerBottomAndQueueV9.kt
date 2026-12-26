@@ -139,6 +139,7 @@ import com.example.tsuki.playback.audio.rememberAudioOutputDevice
 import com.example.tsuki.ui.theme.PlayerColorManager
 import com.example.tsuki.ui.theme.extractPlayerColors
 import kotlinx.coroutines.launch
+import androidx.compose.material3.ButtonGroupDefaults
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi::class)
 
@@ -158,19 +159,16 @@ internal fun V9CompactBottomBar(
     onSound: () -> Unit,
     compact: Boolean = false
 ) {
-    val queueChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 2)
-    val lyricsChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 1)
-    val soundChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = sleepActive)
-    val shuffleChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = shuffleEnabled)
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val repeatActive = repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF
-    val repeatChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = repeatActive)
+    val isCircular = controlsStyle == PlayerControlsStyle.CIRCULAR
 
     val barHeight = if (compact) 38.dp else 44.dp
-    val sideWidth = if (controlsStyle == PlayerControlsStyle.CIRCULAR) barHeight else if (compact) 48.dp else 56.dp
+    val sideWidth = if (isCircular) barHeight else if (compact) 48.dp else 56.dp
     val iconSize = if (compact) 19.dp else 20.dp
     val queueIconSize = if (compact) 19.dp else 21.dp
-    val innerWidth = if (compact) 40.dp else 46.dp
-    val innerHeight = if (compact) 30.dp else 36.dp
+    val innerWidth = if (isCircular) barHeight else if (compact) 40.dp else 46.dp
+    val dockCount = if (showSoundButton) 3 else 2
 
     Row(
         modifier = Modifier
@@ -179,149 +177,93 @@ internal fun V9CompactBottomBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        PlayerStyledActionButton(
-            controlsStyle = controlsStyle,
-            accentColor = accentColor,
-            active = selectedTab == 2,
-            wide = controlsStyle != PlayerControlsStyle.CIRCULAR,
-            onClick = onToggleQueue,
+        V9TonalIconToggleButton(
+            checked = selectedTab == 2,
+            onCheckedChange = {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onToggleQueue()
+            },
+            colors = v9IconToggleColors(controlsStyle, accentColor),
+            borderColor = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 2).border,
+            stateLabel = v9ToggleStateLabel(selectedTab == 2),
             modifier = Modifier.size(width = sideWidth, height = barHeight)
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
                 contentDescription = stringResource(R.string.common_queue),
-                tint = queueChrome.content,
                 modifier = Modifier.size(queueIconSize)
             )
         }
 
-        if (controlsStyle == PlayerControlsStyle.CIRCULAR) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.v9CircularPanel(isCircular),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (isCircular) 8.dp else ButtonGroupDefaults.ConnectedSpaceBetween)
+        ) {
+            val dockModifier = Modifier.size(width = innerWidth, height = barHeight)
+            V9TonalToggleButton(
+                checked = shuffleEnabled,
+                onClick = onShuffle,
+                shapes = v9ConnectedShapes(0, dockCount, isCircular),
+                controlsStyle = controlsStyle,
+                accentColor = accentColor,
+                stateLabel = v9ToggleStateLabel(shuffleEnabled),
+                modifier = dockModifier
             ) {
-                if (showSoundButton) {
-                    PlayerStyledActionButton(
-                        controlsStyle = controlsStyle,
-                        accentColor = accentColor,
-                        active = sleepActive,
-                        onClick = onSound,
-                        modifier = Modifier.size(barHeight)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = stringResource(R.string.player_sound),
-                            tint = soundChrome.content,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                }
-                PlayerStyledActionButton(
+                Icon(
+                    imageVector = Icons.Rounded.Shuffle,
+                    contentDescription = stringResource(R.string.common_shuffle),
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+            if (showSoundButton) {
+                V9TonalToggleButton(
+                    checked = sleepActive,
+                    onClick = onSound,
+                    shapes = v9ConnectedShapes(1, dockCount, isCircular),
                     controlsStyle = controlsStyle,
                     accentColor = accentColor,
-                    active = shuffleEnabled,
-                    onClick = onShuffle,
-                    modifier = Modifier.size(barHeight)
+                    stateLabel = if (sleepActive) stringResource(R.string.player_timer_active) else v9ToggleStateLabel(false),
+                    modifier = dockModifier
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = stringResource(R.string.common_shuffle),
-                        tint = shuffleChrome.content,
-                        modifier = Modifier.size(iconSize)
-                    )
-                }
-                PlayerStyledActionButton(
-                    controlsStyle = controlsStyle,
-                    accentColor = accentColor,
-                    active = repeatActive,
-                    onClick = onRepeat,
-                    modifier = Modifier.size(barHeight)
-                ) {
-                    Icon(
-                        imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = stringResource(R.string.player_repeat),
-                        tint = repeatChrome.content,
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = stringResource(R.string.player_sound),
                         modifier = Modifier.size(iconSize)
                     )
                 }
             }
-        } else {
-            val dockChrome = rememberPlayerChromeColors(controlsStyle, accentColor, active = false)
-            val innerShape = if (controlsStyle == PlayerControlsStyle.GLASS) RoundedCornerShape(12.dp) else CircleShape
-            Surface(
-                shape = dockChrome.wideShape,
-                color = dockChrome.container,
-                border = dockChrome.border?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
-                modifier = Modifier.height(barHeight)
+            V9TonalToggleButton(
+                checked = repeatActive,
+                onClick = onRepeat,
+                shapes = v9ConnectedShapes(dockCount - 1, dockCount, isCircular),
+                controlsStyle = controlsStyle,
+                accentColor = accentColor,
+                stateLabel = v9RepeatStateLabel(repeatMode),
+                modifier = dockModifier
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    if (showSoundButton) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = innerWidth, height = innerHeight)
-                                .clip(innerShape)
-                                .then(if (sleepActive) Modifier.background(soundChrome.container) else Modifier)
-                                .clickable(onClick = onSound),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = stringResource(R.string.player_sound),
-                                tint = soundChrome.content,
-                                modifier = Modifier.size(iconSize)
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(width = innerWidth, height = innerHeight)
-                            .clip(innerShape)
-                            .then(if (shuffleEnabled) Modifier.background(shuffleChrome.container) else Modifier)
-                            .clickable(onClick = onShuffle),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = stringResource(R.string.common_shuffle),
-                            tint = shuffleChrome.content,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(width = innerWidth, height = innerHeight)
-                            .clip(innerShape)
-                            .then(if (repeatActive) Modifier.background(repeatChrome.container) else Modifier)
-                            .clickable(onClick = onRepeat),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                            contentDescription = stringResource(R.string.player_repeat),
-                            tint = repeatChrome.content,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    contentDescription = stringResource(R.string.player_repeat),
+                    modifier = Modifier.size(iconSize)
+                )
             }
         }
 
-        PlayerStyledActionButton(
-            controlsStyle = controlsStyle,
-            accentColor = accentColor,
-            active = selectedTab == 1,
-            wide = controlsStyle != PlayerControlsStyle.CIRCULAR,
-            onClick = onToggleLyrics,
+        V9TonalIconToggleButton(
+            checked = selectedTab == 1,
+            onCheckedChange = {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onToggleLyrics()
+            },
+            colors = v9IconToggleColors(controlsStyle, accentColor),
+            borderColor = rememberPlayerChromeColors(controlsStyle, accentColor, active = selectedTab == 1).border,
+            stateLabel = v9ToggleStateLabel(selectedTab == 1),
             modifier = Modifier.size(width = sideWidth, height = barHeight)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Lyrics,
                 contentDescription = stringResource(R.string.player_lyrics_label),
-                tint = lyricsChrome.content,
                 modifier = Modifier.size(iconSize)
             )
         }

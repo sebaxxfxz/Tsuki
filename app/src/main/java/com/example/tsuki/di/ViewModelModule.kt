@@ -1,6 +1,8 @@
 package com.example.tsuki.di
 
 import org.koin.android.ext.koin.androidContext
+import com.example.tsuki.data.local.PlayerPreferences
+import com.example.tsuki.playback.audio.activeAudioOutputFlow
 import com.example.tsuki.ui.viewmodels.ArtistViewModel
 import com.example.tsuki.ui.viewmodels.ChannelViewModel
 import com.example.tsuki.ui.viewmodels.EqualizerViewModel
@@ -104,7 +106,8 @@ val viewModelModule = module {
     }
     viewModel {
         EqualizerViewModel(
-            prefs = get()
+            prefs = get(),
+            audioOutput = activeAudioOutputFlow(androidApplication(), get<PlayerPreferences>().preferredAudioOutput)
         )
     }
     viewModel {

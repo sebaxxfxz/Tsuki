@@ -42,13 +42,20 @@ import com.google.common.collect.ImmutableList
 import com.example.tsuki.MainActivity
 import com.example.tsuki.R
 import com.example.tsuki.playback.audio.AudioOutputPreference
+import com.example.tsuki.playback.audio.DeviceEqProfile
+import com.example.tsuki.playback.audio.activeAudioOutputFlow
+import com.example.tsuki.playback.audio.buildDeviceEqKey
 import com.example.tsuki.playback.audio.resolveAudioDeviceInfo
+import com.example.tsuki.playback.audio.resolveDeviceEqProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -159,11 +166,27 @@ class TSukiPlaybackService : MediaLibraryService() {
         private set
     @Volatile private var currentPreferredAudioPref: AudioOutputPreference? = null
     private var routeDeviceCallback: AudioDeviceCallback? = null
+    private val _activeDeviceEqKey = MutableStateFlow<String?>(null)
+    val activeDeviceEqKey: StateFlow<String?> = _activeDeviceEqKey.asStateFlow()
+    @Volatile private var appliedEqProfile: DeviceEqProfile? = null
     private var volumeKeys: ScreenOffVolumeKeySession? = null
     @Volatile private var isTransitioningTrack: Boolean = false
     private val transitionLock = Any()
     private var transitionWakeLock: android.os.PowerManager.WakeLock? = null
     private val transitionTimeoutRunnable = Runnable { endTrackTransition() }
+
+    @Synchronized
+    private fun applyEqProfile(profile: DeviceEqProfile) {
+        val bandCount = maxOf(profile.bandLevels.size, appliedEqProfile?.bandLevels?.size ?: 0)
+        appliedEqProfile = profile
+        runCatching {
+            repeat(bandCount) { AudioEqualizerHelper.setBandLevel(it, profile.bandLevels.getOrNull(it) ?: 0) }
+            AudioEqualizerHelper.setBassBoostStrength(profile.bassBoost)
+            AudioEqualizerHelper.setVirtualizerStrength(profile.virtualizer)
+            AudioEqualizerHelper.setOutputGainMb(profile.outputGainMb)
+            AudioEqualizerHelper.setEnabled(profile.eqEnabled)
+        }
+    }
 
     fun applyAudioOutputPreference(preference: AudioOutputPreference?, persist: Boolean): Boolean {
         val prefs = com.example.tsuki.data.local.PlayerPreferences(this)
@@ -355,6 +378,7 @@ class TSukiPlaybackService : MediaLibraryService() {
         }.setEnableDecoderFallback(true)
 
         player = ExoPlayer.Builder(this, renderersFactory)
+            .experimentalSetDynamicSchedulingEnabled(true)
             .setMediaSourceFactory(mergedMediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -368,23 +392,11 @@ class TSukiPlaybackService : MediaLibraryService() {
         val eqPrefs = com.example.tsuki.data.local.PlayerPreferences(this)
         serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-        suspend fun reapplyEq() {
-            try {
-                val enabled = eqPrefs.eqEnabled.first()
-                val bands = eqPrefs.eqBandLevels.first()
-                bands.forEachIndexed { index, level -> AudioEqualizerHelper.setBandLevel(index, level) }
-                AudioEqualizerHelper.setBassBoostStrength(eqPrefs.eqBassBoost.first())
-                AudioEqualizerHelper.setVirtualizerStrength(eqPrefs.eqVirtualizer.first())
-                AudioEqualizerHelper.setOutputGainMb(eqPrefs.eqOutputGainMb.first())
-                AudioEqualizerHelper.setEnabled(enabled)
-            } catch (_: Exception) {}
-        }
-
         val listener = object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (audioSessionId != 0) {
                     AudioEqualizerHelper.initAudioEffects(audioSessionId)
-                    serviceScope?.launch { reapplyEq() }
+                    serviceScope?.launch { appliedEqProfile?.let(::applyEqProfile) }
                 }
             }
 
@@ -419,18 +431,15 @@ class TSukiPlaybackService : MediaLibraryService() {
             }
             serviceScope?.launch {
                 combine(
-                    eqPrefs.eqEnabled,
-                    eqPrefs.eqBandLevels,
-                    eqPrefs.eqBassBoost,
-                    eqPrefs.eqVirtualizer,
-                    eqPrefs.eqOutputGainMb
-                ) { enabled, bands, bass, virt, gain ->
-                    bands.forEachIndexed { index, level -> AudioEqualizerHelper.setBandLevel(index, level) }
-                    AudioEqualizerHelper.setBassBoostStrength(bass)
-                    AudioEqualizerHelper.setVirtualizerStrength(virt)
-                    AudioEqualizerHelper.setOutputGainMb(gain)
-                    AudioEqualizerHelper.setEnabled(enabled)
-                }.collect {}
+                    activeAudioOutputFlow(this@TSukiPlaybackService, eqPrefs.preferredAudioOutput),
+                    eqPrefs.autoEqPerDeviceEnabled,
+                    eqPrefs.deviceEqProfiles,
+                    eqPrefs.globalEqProfile
+                ) { device, autoEnabled, profiles, global ->
+                    val key = buildDeviceEqKey(device)
+                    _activeDeviceEqKey.value = key
+                    resolveDeviceEqProfile(key, autoEnabled, profiles, global)
+                }.collect(::applyEqProfile)
             }
             serviceScope?.launch {
                 eqPrefs.skipSilenceEnabled.collect { enabled ->
@@ -659,37 +668,19 @@ class TSukiPlaybackService : MediaLibraryService() {
         setMediaNotificationProvider(cachingProvider)
         val controller = com.example.tsuki.di.koinGet<PlayerController>()
         serviceScope?.launch {
-            controller.uiState
-                .map { Triple(it.shuffleEnabled, it.repeatMode, it.isPlaying) }
-                .distinctUntilChanged()
-                .collect { (shuffleEnabled, repeatMode, isPlaying) ->
-                    val session = mediaLibrarySession ?: return@collect
-                    val shuffleIcon = if (shuffleEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF
-                    val repeatIcon = when (repeatMode) {
-                        Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
-                        Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
-                        else -> CommandButton.ICON_REPEAT_OFF
-                    }
-                    val playPauseIcon = if (isPlaying) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY
-                    val buttons = listOf(
-                        CommandButton.Builder(shuffleIcon)
-                            .setPlayerCommand(Player.COMMAND_SET_SHUFFLE_MODE)
-                            .build(),
-                        CommandButton.Builder(CommandButton.ICON_PREVIOUS)
-                            .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                            .build(),
-                        CommandButton.Builder(playPauseIcon)
-                            .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
-                            .build(),
-                        CommandButton.Builder(CommandButton.ICON_NEXT)
-                            .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                            .build(),
-                        CommandButton.Builder(repeatIcon)
-                            .setPlayerCommand(Player.COMMAND_SET_REPEAT_MODE)
-                            .build()
-                    )
+            val favorites = com.example.tsuki.di.koinGet<com.example.tsuki.data.local.FavoritesManager>()
+            combine(
+                controller.uiState
+                    .map { s -> Triple(s.currentTrack?.let { it.videoId ?: it.id }, s.shuffleEnabled, s.repeatMode) }
+                    .distinctUntilChanged(),
+                favorites.favoritesVersion
+            ) { state, _ -> state }
+                .collect { (trackId, shuffleEnabled, repeatMode) ->
+                    val isFavorite = trackId != null && favorites.isFavorite(trackId)
                     withContext(Dispatchers.Main) {
-                        session.setCustomLayout(buttons)
+                        mediaLibrarySession?.setCustomLayout(
+                            callback.nowPlayingButtons(isFavorite, shuffleEnabled, repeatMode)
+                        )
                     }
                 }
         }

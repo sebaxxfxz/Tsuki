@@ -557,7 +557,7 @@ internal fun PlayerLivePreviewCard(
                                 }
                             }
 
-                            AnimatedVisibility(visible = custom.showUtilityRow || custom.bottomLayout == PlayerBottomLayout.COMPACT_ONE_ROW) {
+                            run {
                                 val tileShape = when (custom.controlsStyle) {
                                     PlayerControlsStyle.CIRCULAR -> CircleShape
                                     PlayerControlsStyle.GLASS -> RoundedCornerShape(4.dp)
@@ -605,7 +605,7 @@ internal fun PlayerLivePreviewCard(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        repeat(if (custom.showUtilityRow) 2 else 1) {
+                                        run {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = if (custom.controlsStyle == PlayerControlsStyle.CIRCULAR) {
@@ -615,7 +615,7 @@ internal fun PlayerLivePreviewCard(
                                                 },
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                repeat(4) {
+                                                repeat(if (custom.showUtilityRow) 5 else 4) {
                                                     Box(
                                                         modifier = if (custom.controlsStyle == PlayerControlsStyle.CIRCULAR) {
                                                             Modifier

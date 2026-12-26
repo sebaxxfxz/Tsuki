@@ -6,17 +6,12 @@ import kotlinx.coroutines.flow.map
 import com.example.tsuki.ui.components.TsukiSharedHost
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SnackbarHost
@@ -25,7 +20,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -33,12 +27,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.R
 import com.example.tsuki.data.local.WrappedPeriodReport
@@ -51,20 +43,15 @@ import com.example.tsuki.playback.PlayerController
 import com.example.tsuki.ui.components.AccountProfileSheet
 import com.example.tsuki.ui.components.AddToPlaylistSheet
 import com.example.tsuki.ui.components.HomeRadialBackdrop
-import com.example.tsuki.ui.components.M3MotionTokens
 import com.example.tsuki.ui.components.MusicHomeSkeleton
-import com.example.tsuki.ui.components.MusicSectionHeader
 import com.example.tsuki.ui.components.OfflineBanner
 import com.example.tsuki.ui.components.TagSongSheet
-import com.example.tsuki.ui.components.TrackCard
 import com.example.tsuki.ui.components.search.MusicSearchContent
 import com.example.tsuki.ui.viewmodels.MusicFeedViewModel
 import com.example.tsuki.ui.viewmodels.MusicSearchViewModel
 import com.example.tsuki.ui.wrapped.WrappedPlayer
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
-import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +64,8 @@ fun MusicScreen(
     playerController: PlayerController? = null,
     onExpandPlayer: () -> Unit = {},
     onLoginClick: () -> Unit = {},
+    updateAvailable: Boolean = false,
+    onOpenUpdate: () -> Unit = {},
     feedViewModel: MusicFeedViewModel = koinViewModel(),
     musicSearchViewModel: MusicSearchViewModel = koinViewModel()
 ) {
@@ -132,6 +121,10 @@ fun MusicScreen(
     LaunchedEffect(currentAccountId, cookie) {
         feedViewModel.syncAccountInfoIfNeeded(currentAccountId, cookie, visitorData)
     }
+    LifecycleResumeEffect(currentAccountId, dataSaverActive) {
+        feedViewModel.refreshIfNewDay(currentAccountId, dataSaverActive)
+        onPauseOrDispose { }
+    }
     LaunchedEffect(currentAccountId) {
         feedViewModel.hydrateDiskCache(currentAccountId, dataSaverActive)
     }
@@ -184,33 +177,6 @@ fun MusicScreen(
             onTrackClick(track)
         }
     }
-
-    var currentHour: Int by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val now = Calendar.getInstance()
-            val nextHour = (now.clone() as Calendar).apply {
-                add(Calendar.HOUR_OF_DAY, 1)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 1)
-                set(Calendar.MILLISECOND, 0)
-            }
-            delay((nextHour.timeInMillis - now.timeInMillis).coerceAtLeast(1000L))
-            currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        }
-    }
-
-    val greeting = when (currentHour) {
-        in 0..5 -> stringResource(R.string.music_greeting_night)
-        in 6..11 -> stringResource(R.string.music_greeting_morning)
-        in 12..18 -> stringResource(R.string.music_greeting_afternoon)
-        else -> stringResource(R.string.music_greeting_evening)
-    }
-    val greetingName = accountInfo?.name?.trim()?.substringBefore(' ')?.takeIf { it.isNotBlank() }
-    val headerTitle = if (greetingName != null) stringResource(R.string.music_greeting_personalized, greeting, greetingName) else greeting
 
     BackHandler(enabled = searchState.isActive && openPlaylist == null && selectedArtistChannelId == null && selectedArtistId == null && selectedAlbum == null) {
         musicSearchViewModel.onClose()
@@ -324,8 +290,6 @@ fun MusicScreen(
 
     @Composable
     fun SearchPane() {
-        val searchEntrance = remember { Animatable(0f) }
-        LaunchedEffect(Unit) { searchEntrance.animateTo(1f, M3MotionTokens.spatialFast()) }
         val nowPlaying by remember(playerController) {
             playerController?.uiState
                 ?.map { (it.currentTrack?.let { track -> track.videoId ?: track.id }) to it.isPlaying }
@@ -335,10 +299,6 @@ fun MusicScreen(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    alpha = searchEntrance.value
-                    translationY = (1f - searchEntrance.value) * 20f
-                }
         ) {
             MusicSearchContent(
                 state = searchState,
@@ -456,16 +416,20 @@ fun MusicScreen(
         onRefresh = { feedViewModel.manualRefresh(dataSaverActive, isLoggedIn, cookie) },
         modifier = modifier.fillMaxSize()
     ) {
-        val effectiveHistoryTracks = remember(feedState.localHistorySnapshot, feedState.cloudHistoryTracks) { feedState.effectiveHistoryTracks }
-        val heroTracks = remember(feedState.quickPicksTracks, effectiveHistoryTracks, trendingMusic) { feedState.heroTracks(trendingMusic) }
-        val rediscoverTracks = remember(heroTracks, feedState.forgottenTracks, effectiveHistoryTracks, feedState.likedTracks, feedState.sessionRotationSeed, refreshSignal) {
-            feedState.rediscoverTracks(heroTracks, refreshSignal)
+        val heroTracks = remember(feedState, trendingMusic, recommendations, isLoggedIn) {
+            when {
+                isLoggedIn -> feedState.heroTracks(trendingMusic)
+                feedState.effectiveHistoryTracks.isNotEmpty() -> feedState.effectiveHistoryTracks.take(12)
+                else -> recommendations.take(12)
+            }
         }
-        val guestHeroTracks = remember(effectiveHistoryTracks, recommendations) {
-            if (effectiveHistoryTracks.isNotEmpty()) effectiveHistoryTracks else recommendations
+        val heroTitleRes = when {
+            isLoggedIn -> if (feedState.hasQuickPicks) R.string.music_quick_picks else R.string.music_trending_title
+            feedState.effectiveHistoryTracks.isNotEmpty() -> R.string.music_recently_played
+            else -> R.string.music_made_for_you
         }
-        val guestHeroSlice = remember(guestHeroTracks) { guestHeroTracks.take(12) }
-        val trendingSlice = remember(trendingMusic) { trendingMusic.take(20) }
+        val recentTracks = remember(feedState, heroTracks, isLoggedIn) { if (isLoggedIn) feedState.recentTracks(heroTracks) else emptyList() }
+        val shelves = remember(feedState, heroTracks, trendingMusic) { feedState.trackShelves(heroTracks, trendingMusic) }
         val showSkeleton = !feedState.hasAnyFeedContent(trendingMusic) && (feedState.isPersonalizedLoading || isLoading)
 
         Box(modifier = Modifier.fillMaxSize()) {
@@ -477,20 +441,25 @@ fun MusicScreen(
             ) {
                 item(key = "music_header", contentType = "header") {
                     MusicFeedHeader(
-                        headerTitle = headerTitle,
-                        weeklySongsCount = feedState.weeklySongsCount,
-                        headerWrappedReport = headerWrappedReport,
+                        updateAvailable = updateAvailable,
+                        onOpenUpdate = onOpenUpdate,
                         isLoggedIn = isLoggedIn,
                         accountInfo = accountInfo,
-                        onOpenWrapped = { targetReport ->
-                            dismissedWrappedWeekStart = targetReport.periodStartMs
-                            openedWrappedReport = targetReport
-                            feedViewModel.markWrappedOpened(targetReport.periodStartMs)
-                        },
                         onOpenSearch = { musicSearchViewModel.onOpen() },
                         onOpenAccount = { showAccountDialog = true },
                         onLoginClick = onLoginClick
                     )
+                }
+                headerWrappedReport?.let { report ->
+                    item(key = "music_wrapped", contentType = "wrapped") {
+                        MusicWeeklyWrappedChip(
+                            onClick = {
+                                dismissedWrappedWeekStart = report.periodStartMs
+                                openedWrappedReport = report
+                                feedViewModel.markWrappedOpened(report.periodStartMs)
+                            }
+                        )
+                    }
                 }
                 item(key = "offline_banner", contentType = "banner") {
                     OfflineBanner(visible = !isOnline)
@@ -498,57 +467,25 @@ fun MusicScreen(
                 if (showSkeleton) {
                     item(key = "music_skeleton", contentType = "skeleton") { MusicHomeSkeleton() }
                 }
-                if (isLoggedIn && !showSkeleton) {
-                    musicLoggedInFeedItems(
+                if (!showSkeleton) {
+                    musicFeedItems(
                         feedState = feedState,
                         heroTracks = heroTracks,
-                        rediscoverTracks = rediscoverTracks,
+                        heroTitleRes = heroTitleRes,
+                        recentTracks = recentTracks,
+                        shelves = shelves,
                         playlistsRowState = playlistsRowState,
                         syncLikedEnabled = syncLikedEnabled,
                         isLoggedIn = isLoggedIn,
-                        isOnline = isOnline,
-                        accountInfo = accountInfo,
                         playerController = playerController,
                         context = context,
                         onTrackClick = onTrackClick,
                         onExpandPlayer = onExpandPlayer,
                         onLoginClick = onLoginClick,
-                        onOpenAccount = { showAccountDialog = true },
                         onOpenPlaylist = { openPlaylist = it },
                         onSelectArtist = { selectedArtistId = it },
                         onSelectAlbum = { selectedAlbum = it }
                     )
-                }
-                if (!isLoggedIn) {
-                    musicGuestFeedItems(
-                        feedState = feedState,
-                        guestHeroTracks = guestHeroTracks,
-                        guestHeroSlice = guestHeroSlice,
-                        effectiveHistoryTracks = effectiveHistoryTracks,
-                        playerController = playerController,
-                        onTrackClick = onTrackClick,
-                        onExpandPlayer = onExpandPlayer,
-                        onLoginClick = onLoginClick,
-                        onOpenPlaylist = { openPlaylist = it },
-                        onSelectArtist = { selectedArtistId = it },
-                        onSelectAlbum = { selectedAlbum = it }
-                    )
-                }
-                if (trendingMusic.isNotEmpty()) {
-                    item(key = "music_trending", contentType = "tracks_row") {
-                        Column(modifier = Modifier.padding(bottom = 20.dp)) {
-                            MusicSectionHeader(label = stringResource(R.string.music_trending), title = stringResource(R.string.music_trending_title), count = trendingMusic.size, onClick = {
-                                if (playerController != null) { playerController.playQueue(trendingMusic, 0, false); onExpandPlayer() }
-                            })
-                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                itemsIndexed(trendingSlice, key = { i, track -> "trend_${track.id}_$i" }, contentType = { _, _ -> "track_card" }) { _, track ->
-                                    TrackCard(track = track, onClick = {
-                                        if (playerController != null) { playerController.playWithRadio(track, false); onExpandPlayer() } else onTrackClick(track)
-                                    })
-                                }
-                            }
-                        }
-                    }
                 }
             }
             SnackbarHost(hostState = detailSnack, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp))

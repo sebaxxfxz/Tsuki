@@ -21,6 +21,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import com.example.tsuki.ui.player.rememberReducedMotion
@@ -95,6 +96,22 @@ fun Modifier.tsukiSharedArtwork(key: String?): Modifier {
             sharedContentState = rememberSharedContentState("artwork_$key"),
             animatedVisibilityScope = visibilityScope,
             boundsTransform = SharedBoundsTransform
+        )
+    }
+}
+
+@Composable
+fun Modifier.tsukiSharedBounds(key: String, shape: Shape): Modifier {
+    val sharedScope = LocalSharedTransitionScope.current
+    val visibilityScope = LocalAnimatedVisibilityScope.current
+    if (sharedScope == null || visibilityScope == null || rememberReducedMotion()) return this
+    return with(sharedScope) {
+        this@tsukiSharedBounds.sharedBounds(
+            sharedContentState = rememberSharedContentState(key),
+            animatedVisibilityScope = visibilityScope,
+            boundsTransform = SharedBoundsTransform,
+            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+            clipInOverlayDuringTransition = OverlayClip(shape)
         )
     }
 }

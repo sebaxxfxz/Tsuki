@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_preview_surface">@android:color/system_neutral1_50</color>
+    <color name="widget_preview_primary">@android:color/system_accent1_600</color>
+    <color name="widget_preview_on_primary">@android:color/system_accent1_0</color>
+    <color name="widget_preview_primary_container">@android:color/system_accent1_100</color>
+    <color name="widget_preview_on_container">@android:color/system_accent1_900</color>
+    <color name="widget_preview_secondary_container">@android:color/system_accent2_100</color>
+    <color name="widget_preview_tertiary_container">@android:color/system_accent3_100</color>
+    <color name="widget_preview_art">@android:color/system_accent1_300</color>
+</resources>

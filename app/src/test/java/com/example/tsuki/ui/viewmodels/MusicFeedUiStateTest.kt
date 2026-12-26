@@ -38,6 +38,45 @@ class MusicFeedUiStateTest {
     }
 
     @Test
+    fun trackShelves_showEachTrackOnceAndHideThinShelves() {
+        val hero = listOf(track("h1"))
+        val state = MusicFeedUiState(
+            quickPicksTracks = hero,
+            adaptiveSections = listOf(TSukiFeedSection("Because", listOf("h1", "a", "b", "c").map(::track))),
+            similarSections = listOf(TSukiFeedSection("Thin", listOf("a", "b", "d").map(::track))),
+            personalizedSections = listOf(TSukiFeedSection("Mix", listOf("c", "d", "e", "f").map(::track)))
+        )
+        val shelves = state.trackShelves(hero, trendingMusic = listOf("e", "x", "y", "z").map(::track))
+        assertEquals(listOf("adaptive_0", "personal_0", "trending"), shelves.map { it.key })
+        val ids = shelves.flatMap { it.tracks }.map { it.id }
+        assertEquals(listOf("a", "b", "c", "d", "e", "f", "x", "y", "z"), ids)
+    }
+
+    @Test
+    fun liveHistory_updatesRecentsWithoutRemovingShelfTracks() {
+        val hero = listOf(track("h1"))
+        val state = MusicFeedUiState(
+            quickPicksTracks = hero,
+            adaptiveSections = listOf(TSukiFeedSection("Because", listOf("a", "b", "c").map(::track))),
+            liveHistoryTracks = listOf(track("a"))
+        )
+        assertEquals(listOf("a"), state.recentTracks(hero).map { it.id })
+        assertEquals(listOf("a", "b", "c"), state.trackShelves(hero, emptyList()).single().tracks.map { it.id })
+    }
+
+    @Test
+    fun recentTracks_skipsHeroAndIsNotRepeatedInRediscover() {
+        val hero = listOf(track("h1"))
+        val state = MusicFeedUiState(
+            quickPicksTracks = hero,
+            localHistorySnapshot = listOf(track("h1")) + (1..6).map { track("r$it") }
+        )
+        assertEquals(listOf("r1", "r2", "r3", "r4"), state.recentTracks(hero).map { it.id })
+        assertEquals(setOf("r5", "r6"), state.rediscoverTracks(hero).map { it.id }.toSet())
+        assertTrue(state.copy(quickPicksTracks = emptyList()).recentTracks(hero).isEmpty())
+    }
+
+    @Test
     fun rediscoverTracks_excludesTopHeroTracksAndStaysBounded() {
         val hero = (1..10).map { track("h$it") }
         val extra = (1..15).map { track("e$it") }
@@ -46,18 +85,16 @@ class MusicFeedUiStateTest {
             likedTracks = hero + extra,
             sessionRotationSeed = 42L
         )
-        val rediscover = state.rediscoverTracks(hero, refreshSignal = 0)
+        val rediscover = state.rediscoverTracks(hero)
         assertTrue(rediscover.size <= 12)
         assertTrue(rediscover.none { it.id in setOf("h1", "h2", "h3", "h4", "h5", "h6", "h7", "h8") })
         assertTrue(rediscover.any { it.id == "f1" })
     }
 
     @Test
-    fun restAndExtraPersonalized_slicesSectionsCleanly() {
+    fun hasAnyFeedContent_detectsSections() {
         val sections = (1..5).map { TSukiFeedSection("S$it", listOf(track("t$it"))) }
         val state = MusicFeedUiState(personalizedSections = sections)
-        assertEquals(listOf("S1", "S2"), state.restSections.map { it.title })
-        assertEquals(listOf("S3", "S4"), state.extraPersonalized.map { it.title })
         assertTrue(state.hasAnyFeedContent(emptyList()))
         assertFalse(
             MusicFeedUiState(

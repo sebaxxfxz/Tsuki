@@ -10,6 +10,7 @@
 package com.example.tsuki.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -23,7 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -38,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -70,9 +72,9 @@ fun QuickPicksHeroSection(
 
     val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
     val heroHeight = when {
-        screenWidth >= 840.dp -> 380.dp
-        screenWidth >= 600.dp -> 356.dp
-        else -> 332.dp
+        screenWidth >= 840.dp -> 340.dp
+        screenWidth >= 600.dp -> 320.dp
+        else -> 288.dp
     }
     val heroMaxWidth = (screenWidth - 48.dp)
         .coerceAtLeast(232.dp)
@@ -118,6 +120,11 @@ private fun CarouselItemScope.QuickPickHeroCard(
         animationSpec = M3MotionTokens.effectsDefault(),
         label = "quickPickPlayColor"
     )
+    val playCorner by animateDpAsState(
+        targetValue = if (isActivelyPlaying) 16.dp else 28.dp,
+        animationSpec = M3MotionTokens.spatialDefault(),
+        label = "quickPickPlayCorner"
+    )
     val playIconColor = if (isActive) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimary
     val playLabel = stringResource(if (isActivelyPlaying) R.string.common_pause else R.string.common_play)
     val flightSource = rememberFlightSource(track, 28f)
@@ -138,6 +145,7 @@ private fun CarouselItemScope.QuickPickHeroCard(
             model = rememberHiResImageModel(track.artworkUrl, maxPx = HERO_ARTWORK_PX),
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            alignment = BiasAlignment(0f, -0.5f),
             modifier = Modifier.fillMaxSize()
         )
 
@@ -193,8 +201,8 @@ private fun CarouselItemScope.QuickPickHeroCard(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(playCorner))
                     .background(playButtonColor)
                     .clickable(
                         onClickLabel = playLabel,

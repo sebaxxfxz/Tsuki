@@ -1,27 +1,20 @@
 package com.example.tsuki.ui.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
-import android.net.Uri
 import android.util.LruCache
-import android.view.View
-import android.widget.RemoteViews
 import androidx.core.graphics.drawable.toBitmap
-import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.updateAll
 import coil3.BitmapImage
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
-import com.example.tsuki.MainActivity
-import com.example.tsuki.R
 import com.example.tsuki.data.local.FavoritesManager
 import com.example.tsuki.data.local.WatchHistoryManager
 import com.example.tsuki.playback.PlayerController
@@ -53,7 +46,9 @@ data class TSukiWidgetState(
 data class GlanceSnapshot(
     val state: TSukiWidgetState,
     val palette: WidgetPalette,
-    val disc: Bitmap
+    val disc: Bitmap,
+    val expressiveArt: Bitmap,
+    val cover: Bitmap?
 )
 
 object TSukiWidgetManager {
@@ -98,7 +93,16 @@ object TSukiWidgetManager {
         val disc = getOrRender(key) {
             TSukiWidgetArtRenderer.renderVinylDisc(if (state.hasTrack) sourceArt else null, 360, palette.accentButton)
         }
-        return GlanceSnapshot(state, palette, disc)
+        val expressiveArt = if (state.hasTrack && sourceArt != null) {
+            getOrRender("${state.mediaId}_expr_${state.isPlaying}_v1") {
+                TSukiWidgetArtRenderer.renderExpressiveArtwork(sourceArt, 320, state.isPlaying)
+            }
+        } else {
+            getOrRender("_idle_expr_v1") {
+                TSukiWidgetArtRenderer.renderPlaceholderExpressive(320, palette.primaryGlow, palette.accentButton)
+            }
+        }
+        return GlanceSnapshot(state, palette, disc, expressiveArt, sourceArt.takeIf { state.hasTrack })
     }
 
     private fun updateGlanceWidgets(
@@ -109,17 +113,19 @@ object TSukiWidgetManager {
     ) {
         _glanceSnapshot.value = buildGlanceSnapshot(state, sourceArt, palette)
         scope.launch {
-            runCatching {
-                val glance = GlanceAppWidgetManager(context)
-                if (glance.getGlanceIds(TurntableGlanceWidget::class.java).isNotEmpty()) {
-                    TurntableGlanceWidget().updateAll(context)
-                }
-                if (glance.getGlanceIds(ListeningInsightsGlanceWidget::class.java).isNotEmpty()) {
-                    ListeningInsightsGlanceWidget().updateAll(context)
-                }
-            }
+            playerWidgets().forEach { widget -> runCatching { widget.updateAll(context) } }
         }
     }
+
+    private fun playerWidgets(): List<GlanceAppWidget> = listOf(
+        CapsuleGlanceWidget(),
+        SpotlightGlanceWidget(),
+        NowPlayingGlanceWidget(),
+        VinylGlanceWidget(),
+        TurntableGlanceWidget(),
+        ExpressivePlayerGlanceWidget(),
+        ListeningInsightsGlanceWidget()
+    )
 
     private fun providerClasses(): List<Class<*>> = listOf(
         TSukiCapsuleWidgetReceiver::class.java,
@@ -127,6 +133,7 @@ object TSukiWidgetManager {
         TSukiNowPlayingWidgetReceiver::class.java,
         TSukiVinylWidgetReceiver::class.java,
         TurntableGlanceWidgetReceiver::class.java,
+        ExpressivePlayerGlanceWidgetReceiver::class.java,
         ListeningInsightsGlanceWidgetReceiver::class.java
     )
 
@@ -291,252 +298,7 @@ object TSukiWidgetManager {
         state: TSukiWidgetState,
         sourceArt: Bitmap?
     ) {
-        val awm = AppWidgetManager.getInstance(context)
-        val palette = getPaletteForState(state, sourceArt)
-        updateGlanceWidgets(context, state, sourceArt, palette)
-
-        val capsuleIds = awm.getAppWidgetIds(ComponentName(context, TSukiCapsuleWidgetReceiver::class.java))
-        if (capsuleIds.isNotEmpty()) {
-            val views = buildCapsuleViews(context, state, sourceArt, palette)
-            awm.updateAppWidget(capsuleIds, views)
-        }
-
-        val spotlightIds = awm.getAppWidgetIds(ComponentName(context, TSukiSpotlightWidgetReceiver::class.java))
-        if (spotlightIds.isNotEmpty()) {
-            val views = buildSpotlightViews(context, state, sourceArt, palette)
-            awm.updateAppWidget(spotlightIds, views)
-        }
-
-        val nowPlayingIds = awm.getAppWidgetIds(ComponentName(context, TSukiNowPlayingWidgetReceiver::class.java))
-        if (nowPlayingIds.isNotEmpty()) {
-            val views = buildNowPlayingViews(context, state, sourceArt, palette)
-            awm.updateAppWidget(nowPlayingIds, views)
-        }
-
-        val vinylIds = awm.getAppWidgetIds(ComponentName(context, TSukiVinylWidgetReceiver::class.java))
-        if (vinylIds.isNotEmpty()) {
-            val views = buildVinylViews(context, state, sourceArt, palette)
-            awm.updateAppWidget(vinylIds, views)
-        }
-    }
-
-    private fun buildCapsuleViews(
-        context: Context,
-        state: TSukiWidgetState,
-        sourceArt: Bitmap?,
-        palette: WidgetPalette
-    ): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_tsuki_capsule)
-        bindCommonTextAndClicks(context, views, state, palette)
-
-        val bgKey = if (state.hasTrack && sourceArt != null) "${state.mediaId}_cap_bg_v3" else "_idle_cap_bg_v3"
-        val backdrop = getOrRender(bgKey) {
-            TSukiWidgetArtRenderer.renderGradientBackdrop(palette, 640, 200)
-        }
-        views.setImageViewBitmap(R.id.widget_backdrop, backdrop)
-        views.setViewVisibility(R.id.widget_backdrop, View.VISIBLE)
-
-        if (sourceArt != null && state.hasTrack) {
-            val circleArt = getOrRender("${state.mediaId}_cap_art_v3") {
-                TSukiWidgetArtRenderer.renderCircle(sourceArt, 192)
-            }
-            views.setImageViewBitmap(R.id.widget_cover, circleArt)
-            views.setViewPadding(R.id.widget_cover, 0, 0, 0, 0)
-            views.setInt(R.id.widget_cover, "setBackgroundResource", 0)
-        } else {
-            views.setImageViewResource(R.id.widget_cover, R.drawable.ic_tsuki_kanji)
-            val pad = (7 * context.resources.displayMetrics.density).toInt()
-            views.setViewPadding(R.id.widget_cover, pad, pad, pad, pad)
-            views.setInt(R.id.widget_cover, "setBackgroundResource", R.drawable.tsuki_widget_cover_bg)
-        }
-
-        views.setOnClickPendingIntent(R.id.widget_btn_prev, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_PREV, 201))
-        views.setOnClickPendingIntent(R.id.widget_btn_play, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_PLAY_PAUSE, 202))
-        views.setOnClickPendingIntent(R.id.widget_btn_next, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_NEXT, 203))
-        return views
-    }
-
-    private fun buildSpotlightViews(
-        context: Context,
-        state: TSukiWidgetState,
-        sourceArt: Bitmap?,
-        palette: WidgetPalette
-    ): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_tsuki_spotlight)
-        bindCommonTextAndClicks(context, views, state, palette)
-
-        if (sourceArt != null && state.hasTrack) {
-            val sharpArt = getOrRender("${state.mediaId}_spot_art_v3") {
-                TSukiWidgetArtRenderer.renderSquareSharp(sourceArt, 512)
-            }
-            views.setImageViewBitmap(R.id.widget_cover, sharpArt)
-            views.setViewPadding(R.id.widget_cover, 0, 0, 0, 0)
-        } else {
-            views.setImageViewResource(R.id.widget_cover, R.drawable.ic_tsuki_kanji)
-            val pad = (28 * context.resources.displayMetrics.density).toInt()
-            views.setViewPadding(R.id.widget_cover, pad, pad, pad, pad)
-        }
-
-        bindFavoriteButton(views, state.isFavorite)
-        views.setOnClickPendingIntent(R.id.widget_btn_fav, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_TOGGLE_FAVORITE, 204))
-        views.setOnClickPendingIntent(R.id.widget_btn_play, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_PLAY_PAUSE, 202))
-        return views
-    }
-
-    private fun buildNowPlayingViews(
-        context: Context,
-        state: TSukiWidgetState,
-        sourceArt: Bitmap?,
-        palette: WidgetPalette
-    ): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_tsuki_now_playing)
-        bindCommonTextAndClicks(context, views, state, palette)
-
-        views.setTextViewText(
-            R.id.widget_status,
-            context.getString(if (state.isPlaying) R.string.wd_playing else R.string.wd_paused)
-        )
-        views.setTextColor(R.id.widget_status, palette.accentText)
-
-        val bgKey = if (state.hasTrack && sourceArt != null) "${state.mediaId}_np_bg_v3" else "_idle_np_bg_v3"
-        val backdrop = getOrRender(bgKey) {
-            TSukiWidgetArtRenderer.renderGradientBackdrop(palette, 640, 340)
-        }
-        views.setImageViewBitmap(R.id.widget_backdrop, backdrop)
-        views.setViewVisibility(R.id.widget_backdrop, View.VISIBLE)
-
-        if (sourceArt != null && state.hasTrack) {
-            val roundedArt = getOrRender("${state.mediaId}_np_art_v3") {
-                TSukiWidgetArtRenderer.renderRoundedSquare(sourceArt, 240, 36f)
-            }
-            views.setImageViewBitmap(R.id.widget_cover, roundedArt)
-            views.setViewPadding(R.id.widget_cover, 0, 0, 0, 0)
-            views.setInt(R.id.widget_cover, "setBackgroundResource", 0)
-        } else {
-            views.setImageViewResource(R.id.widget_cover, R.drawable.ic_tsuki_kanji)
-            val pad = (14 * context.resources.displayMetrics.density).toInt()
-            views.setViewPadding(R.id.widget_cover, pad, pad, pad, pad)
-            views.setInt(R.id.widget_cover, "setBackgroundResource", R.drawable.tsuki_widget_cover_bg)
-        }
-
-        bindFavoriteButton(views, state.isFavorite)
-        views.setInt(
-            R.id.widget_btn_shuffle,
-            "setColorFilter",
-            if (state.shuffle) palette.accentText else 0x99FFFFFF.toInt()
-        )
-        views.setInt(
-            R.id.widget_btn_repeat,
-            "setColorFilter",
-            if (state.repeatMode != 0) palette.accentText else 0x99FFFFFF.toInt()
-        )
-
-        views.setOnClickPendingIntent(R.id.widget_btn_fav, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_TOGGLE_FAVORITE, 204))
-        views.setOnClickPendingIntent(R.id.widget_btn_shuffle, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_TOGGLE_SHUFFLE, 205))
-        views.setOnClickPendingIntent(R.id.widget_btn_prev, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_PREV, 201))
-        views.setOnClickPendingIntent(R.id.widget_btn_play, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_PLAY_PAUSE, 202))
-        views.setOnClickPendingIntent(R.id.widget_btn_next, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_NEXT, 203))
-        views.setOnClickPendingIntent(R.id.widget_btn_repeat, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_TOGGLE_REPEAT, 206))
-        return views
-    }
-
-    private fun buildVinylViews(
-        context: Context,
-        state: TSukiWidgetState,
-        sourceArt: Bitmap?,
-        palette: WidgetPalette
-    ): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_tsuki_vinyl)
-        bindCommonTextAndClicks(context, views, state, palette)
-
-        val bgKey = if (state.hasTrack && sourceArt != null) "${state.mediaId}_vin_bg_v3" else "_idle_vin_bg_v3"
-        val backdrop = getOrRender(bgKey) {
-            TSukiWidgetArtRenderer.renderGradientBackdrop(palette, 480, 480)
-        }
-        views.setImageViewBitmap(R.id.widget_backdrop, backdrop)
-        views.setViewVisibility(R.id.widget_backdrop, View.VISIBLE)
-
-        val vinylKey = if (state.hasTrack && sourceArt != null) "${state.mediaId}_vin_disc_v3" else "_idle_vin_disc_v3"
-        val vinylDisc = getOrRender(vinylKey) {
-            TSukiWidgetArtRenderer.renderVinylDisc(if (state.hasTrack) sourceArt else null, 360, palette.accentButton)
-        }
-        views.setImageViewBitmap(R.id.widget_cover, vinylDisc)
-
-        bindFavoriteButton(views, state.isFavorite)
-        views.setOnClickPendingIntent(R.id.widget_btn_fav, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_TOGGLE_FAVORITE, 204))
-        views.setOnClickPendingIntent(R.id.widget_btn_prev, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_PREV, 201))
-        views.setOnClickPendingIntent(R.id.widget_btn_play, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_PLAY_PAUSE, 202))
-        views.setOnClickPendingIntent(R.id.widget_btn_next, actionPendingIntent(context, TSukiWidgetActionReceiver.ACTION_NEXT, 203))
-        return views
-    }
-
-    private fun bindCommonTextAndClicks(
-        context: Context,
-        views: RemoteViews,
-        state: TSukiWidgetState,
-        palette: WidgetPalette
-    ) {
-        val titleText = if (state.hasTrack && state.title.isNotBlank()) {
-            state.title
-        } else {
-            context.getString(R.string.widget_idle_title)
-        }
-        val artistText = if (state.hasTrack) {
-            state.artist.ifBlank { context.getString(R.string.wd_tap_open) }
-        } else {
-            context.getString(R.string.widget_idle_subtitle)
-        }
-        views.setTextViewText(R.id.widget_title, titleText)
-        views.setTextViewText(R.id.widget_artist, artistText)
-        views.setImageViewResource(
-            R.id.widget_btn_play_icon,
-            if (state.isPlaying) R.drawable.widget_ic_pause else R.drawable.widget_ic_play
-        )
-        views.setInt(R.id.widget_btn_play_bg, "setColorFilter", palette.accentButton)
-        views.setInt(R.id.widget_btn_play_icon, "setColorFilter", palette.onAccentButton)
-
-        val openIntent = openAppPendingIntent(context)
-        views.setOnClickPendingIntent(R.id.widget_root, openIntent)
-        views.setOnClickPendingIntent(R.id.widget_text_area, openIntent)
-    }
-
-    private fun bindFavoriteButton(views: RemoteViews, isFavorite: Boolean) {
-        views.setImageViewResource(
-            R.id.widget_btn_fav,
-            if (isFavorite) R.drawable.widget_ic_favorite else R.drawable.widget_ic_favorite_border
-        )
-        views.setInt(
-            R.id.widget_btn_fav,
-            "setColorFilter",
-            if (isFavorite) 0xFFFF5277.toInt() else 0xFFFFFFFF.toInt()
-        )
-    }
-
-    private fun openAppPendingIntent(context: Context): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            action = "com.example.tsuki.action.OPEN_PLAYER"
-            data = Uri.parse("tsuki://player")
-            putExtra("open_player", true)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        return PendingIntent.getActivity(
-            context,
-            200,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun actionPendingIntent(context: Context, action: String, requestCode: Int): PendingIntent {
-        val intent = Intent(context, TSukiWidgetActionReceiver::class.java).apply {
-            this.action = action
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        updateGlanceWidgets(context, state, sourceArt, getPaletteForState(state, sourceArt))
     }
 
     private inline fun getOrRender(key: String, creator: () -> Bitmap): Bitmap {

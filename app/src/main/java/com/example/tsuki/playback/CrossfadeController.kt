@@ -908,6 +908,7 @@ class CrossfadeController(private val context: Context) {
             }
         }
         val player = ExoPlayer.Builder(context, renderersFactory)
+            .experimentalSetDynamicSchedulingEnabled(true)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)

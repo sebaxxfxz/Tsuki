@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -27,8 +28,8 @@ object UpdateNotificationHelper {
     fun showUpdateNotification(context: Context, info: UpdateInfo): Boolean {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CID, "Actualizaciones de TSuki", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Nuevas versiones de TSuki"
+            val ch = NotificationChannel(CID, context.getString(R.string.upd_notif_channel), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = context.getString(R.string.upd_notif_channel_desc)
                 setShowBadge(true)
                 enableVibration(false)
                 setSound(null, null)
@@ -65,22 +66,30 @@ object UpdateNotificationHelper {
             context, NID, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val summary = listOf("TSuki ${info.latestVersion}", info.apkSizeMb).filter { it.isNotBlank() }.joinToString(" · ")
-        val notes = releaseHighlights(info.changelog).take(5).joinToString("\n") { "• " + it.substringBefore(":").take(80) }
+        val details = listOf(info.apkSizeMb, info.releaseDate).filter { it.isNotBlank() }.joinToString(" · ")
+        val highlights = releaseHighlights(info.changelog).map { it.substringBefore(":").trim() }.filter { it.isNotBlank() }
+        val title = context.getString(R.string.upd_notif_title, info.latestVersion)
+        val summary = highlights.take(3).joinToString(" · ").ifBlank { details.ifBlank { context.getString(R.string.upd_notif_label) } }
+        val style = NotificationCompat.BigPictureStyle()
+            .bigPicture(UpdateBanner.render(context, info.latestVersion, highlights))
+            .bigLargeIcon(null as Bitmap?)
+            .setBigContentTitle(title)
+            .setSummaryText(details.ifBlank { summary })
+            .setContentDescription(summary)
         val builder = NotificationCompat.Builder(context, CID)
-            .setSmallIcon(R.drawable.media3_notification_small_icon)
+            .setSmallIcon(R.drawable.ic_tsuki_kanji)
             .setLargeIcon(context.packageManager.getApplicationIcon(context.packageName).toBitmap())
-            .setContentTitle("Actualización disponible")
+            .setContentTitle(title)
             .setContentText(summary)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(if (notes.isBlank()) summary else "$summary\n\n$notes"))
+            .setStyle(style)
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(openPend)
-            .addAction(0, "Descargar", downloadPend)
-            .addAction(0, "Novedades", changesPend)
+            .addAction(0, context.getString(R.string.upd_download), downloadPend)
+            .addAction(0, context.getString(R.string.upd_notif_notes), changesPend)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setColor(ContextCompat.getColor(context, android.R.color.system_accent1_600))
         }

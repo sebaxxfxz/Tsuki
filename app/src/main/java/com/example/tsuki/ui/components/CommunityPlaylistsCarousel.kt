@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material3.Button
@@ -51,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.example.tsuki.R
 import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.network.AudioQualityPolicy
 import com.example.tsuki.network.TSukiPlaylist
 import kotlinx.serialization.Serializable
 
@@ -75,7 +75,8 @@ fun CommunityPlaylistsCarousel(
     if (distinctEntries.isEmpty()) return
 
     val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
-    val heroHeight = 472.dp
+    val showsTracks = !AudioQualityPolicy.isActive() || distinctEntries.any { it.previewTracks.isNotEmpty() }
+    val heroHeight = if (showsTracks) 404.dp else 224.dp
     val heroMaxWidth = (screenWidth - 36.dp)
         .coerceAtLeast(304.dp)
         .coerceAtMost(444.dp)
@@ -92,6 +93,7 @@ fun CommunityPlaylistsCarousel(
         val entry = distinctEntries[index]
         CommunityPlaylistHeroCard(
             entry = entry,
+            showsTracks = showsTracks,
             onOpenPlaylist = { onOpenPlaylist(entry.playlist) },
             onPlayPlaylist = { onPlayPlaylist(entry) },
             onPlayRadio = { onPlayRadio(entry) },
@@ -104,6 +106,7 @@ fun CommunityPlaylistsCarousel(
 @Composable
 private fun CarouselItemScope.CommunityPlaylistHeroCard(
     entry: CommunityPlaylistEntry,
+    showsTracks: Boolean,
     onOpenPlaylist: () -> Unit,
     onPlayPlaylist: () -> Unit,
     onPlayRadio: () -> Unit,
@@ -112,11 +115,13 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
     val openLabel = stringResource(R.string.music_community_open_playlist)
     val coverUrl = entry.playlist.thumbnailUrl?.takeIf { it.isNotBlank() } ?: entry.previewTracks.firstOrNull()?.artworkUrl
 
+    val scheme = MaterialTheme.colorScheme
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = scheme.tertiaryContainer,
+        contentColor = scheme.onTertiaryContainer,
         modifier = Modifier
             .fillMaxSize()
-            .maskClip(RoundedCornerShape(28.dp))
+            .maskClip(MaterialTheme.shapes.extraLarge)
             .focusable()
             .clickable(onClickLabel = openLabel, onClick = onOpenPlaylist)
     ) {
@@ -156,10 +161,10 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(112.dp)
+                            .size(96.dp)
                             .tsukiSharedArtwork(entry.playlist.id)
                             .clip(RoundedCornerShape(22.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .background(scheme.onTertiaryContainer.copy(alpha = 0.12f))
                     )
 
                     Column(
@@ -170,7 +175,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                             text = entry.playlist.title,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = scheme.onTertiaryContainer,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -178,7 +183,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                             Text(
                                 text = entry.playlist.subtitle,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = scheme.onTertiaryContainer.copy(alpha = 0.8f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -186,13 +191,13 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                     }
                 }
 
-                Column(
+                if (showsTracks) Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    val tracks = entry.previewTracks.take(4)
+                    val tracks = entry.previewTracks.take(3)
                     if (tracks.isEmpty()) {
-                        repeat(4) {
+                        repeat(3) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -202,7 +207,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                        .background(scheme.onTertiaryContainer.copy(alpha = 0.12f))
                                 )
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -213,14 +218,14 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                                             .fillMaxWidth(0.68f)
                                             .height(14.dp)
                                             .clip(RoundedCornerShape(7.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                            .background(scheme.onTertiaryContainer.copy(alpha = 0.12f))
                                     )
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth(0.45f)
                                             .height(12.dp)
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
+                                            .background(scheme.onTertiaryContainer.copy(alpha = 0.08f))
                                     )
                                 }
                             }
@@ -244,7 +249,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    color = scheme.onTertiaryContainer.copy(alpha = 0.12f),
                                     modifier = Modifier.size(48.dp).then(flightSource.modifier)
                                 ) {
                                     AsyncImage(
@@ -263,7 +268,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                                         text = track.title,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        color = if (isCurrent) scheme.tertiary else scheme.onTertiaryContainer,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -275,7 +280,7 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                                     Text(
                                         text = meta,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = scheme.onTertiaryContainer.copy(alpha = 0.8f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -294,8 +299,8 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                         onClick = onPlayPlaylist,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            containerColor = scheme.tertiary,
+                            contentColor = scheme.onTertiary
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -318,30 +323,14 @@ private fun CarouselItemScope.CommunityPlaylistHeroCard(
                         onClick = onPlayRadio,
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = MaterialTheme.colorScheme.onSurface
+                            containerColor = scheme.onTertiaryContainer.copy(alpha = 0.12f),
+                            contentColor = scheme.onTertiaryContainer
                         ),
                         modifier = Modifier.size(50.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Sensors,
                             contentDescription = stringResource(R.string.pld_start_radio_playlist),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = onOpenPlaylist,
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier.size(50.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = openLabel,
                             modifier = Modifier.size(22.dp)
                         )
                     }

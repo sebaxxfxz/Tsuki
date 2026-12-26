@@ -7,8 +7,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -53,6 +51,8 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -360,30 +360,6 @@ fun MusicHomeSkeleton(modifier: Modifier = Modifier) {
         label = "pulse"
     )
     Column(modifier = modifier.padding(bottom = 24.dp)) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            repeat(3) {
-                Box(
-                    Modifier
-                        .size(width = 92.dp, height = 32.dp)
-                        .graphicsLayer { alpha = pulseState.value }
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                )
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-        Box(
-            Modifier
-                .padding(horizontal = 16.dp)
-                .size(width = 160.dp, height = 18.dp)
-                .graphicsLayer { alpha = pulseState.value }
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-        )
-        Spacer(Modifier.height(10.dp))
         Box(
             Modifier
                 .padding(horizontal = 16.dp)
@@ -400,7 +376,7 @@ fun MusicHomeSkeleton(modifier: Modifier = Modifier) {
             items(3, contentType = { "skeleton_hero" }) { _ ->
                 Box(
                     Modifier
-                        .size(width = 260.dp, height = 340.dp)
+                        .size(width = 312.dp, height = 288.dp)
                         .graphicsLayer { alpha = pulseState.value }
                         .clip(CardHeroShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
@@ -436,11 +412,8 @@ fun MusicHomeSkeleton(modifier: Modifier = Modifier) {
 
 @Composable
 fun MusicSectionHeader(
-    label: String,
     title: String,
     modifier: Modifier = Modifier,
-    count: Int? = null,
-    sublabel: String? = null,
     onClick: (() -> Unit)? = null
 ) {
     Row(
@@ -449,29 +422,16 @@ fun MusicSectionHeader(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 58.dp)
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                label.uppercase(),
-                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp, fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
                 title,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp),
+                style = MaterialTheme.typography.titleLargeEmphasized,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() }
             )
-            if (sublabel != null) {
-                Text(
-                    text = sublabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
         if (onClick != null) {
             FilledTonalIconButton(
@@ -483,146 +443,10 @@ fun MusicSectionHeader(
                 )
             ) {
                 Icon(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = stringResource(R.string.common_see_all),
+                    Icons.Rounded.PlayArrow,
+                    contentDescription = stringResource(R.string.music_play_all),
                     modifier = Modifier.size(20.dp)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-fun AccountPlaylistsHeader(
-    avatarUrl: String?,
-    accountName: String?,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!avatarUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = rememberAvatarImageModel(avatarUrl),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    accountName?.take(1)?.uppercase() ?: "U",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                stringResource(R.string.music_sub_yt_playlists),
-                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp, fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                accountName ?: stringResource(R.string.home_account_connected),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                stringResource(R.string.home_manage_account),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (onClick != null) {
-            Icon(
-                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-    }
-}
-
-@Composable
-fun MusicHeroCard(
-    track: MediaTrack,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = CardHeroShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier
-            .size(width = 260.dp, height = 340.dp)
-            .m3PressBounce(targetScale = 0.97f, onClick = onClick)
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = rememberHiResImageModel(track.artworkUrl, compact = true),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.30f to Color.Transparent,
-                                0.58f to Color.Black.copy(alpha = 0.22f),
-                                1f to Color.Black.copy(alpha = 0.88f)
-                            )
-                        )
-                    )
-            )
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(16.dp)
-            ) {
-                Text(
-                    track.title,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, lineHeight = 20.sp),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.size(4.dp))
-                Text(
-                    track.artist,
-                    color = Color.White.copy(alpha = 0.86f),
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!track.viewCountText.isNullOrBlank()) {
-                    Spacer(Modifier.size(2.dp))
-                    Text(
-                        track.viewCountText ?: "",
-                        color = Color.White.copy(alpha = 0.66f),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1
-                    )
-                }
             }
         }
     }
