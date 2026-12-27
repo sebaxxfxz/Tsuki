@@ -11,6 +11,7 @@
   </p>
 
   <p>
+    <a href="https://sebaxxfxz.github.io/TSuki/"><b>Website</b></a> ·
     <a href="#screenshots"><b>Screenshots</b></a> ·
     <a href="#download"><b>Download</b></a> ·
     <a href="#features"><b>Features</b></a> ·

@@ -11,6 +11,7 @@
   </p>
 
   <p>
+    <a href="https://sebaxxfxz.github.io/TSuki/"><b>Web</b></a> ·
     <a href="#capturas"><b>Capturas</b></a> ·
     <a href="#descargar"><b>Descargar</b></a> ·
     <a href="#caracteristicas"><b>Características</b></a> ·
