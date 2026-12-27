@@ -1,0 +1,73 @@
+name: Bug report
+description: Report a crash or unexpected behavior in TSuki / Reportar un fallo en TSuki
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy notice:** Do **not** paste cookies, auth tokens, API keys, or backup files (`.zip` / `.json`). Backups can contain account credentials.
+        > *Puedes escribir este reporte en inglés o en español. No pegues cookies, tokens ni copias de seguridad.*
+
+  - type: input
+    id: version
+    attributes:
+      label: TSuki version
+      description: Version shown in Settings (e.g. 4.9.7).
+      placeholder: "4.9.7"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: variant
+    attributes:
+      label: Build variant
+      description: Which flavor are you using?
+      options:
+        - full
+        - foss
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device model
+      placeholder: "Pixel 8 / Galaxy S23 / ..."
+    validations:
+      required: true
+
+  - type: input
+    id: android_version
+    attributes:
+      label: Android version
+      placeholder: "Android 15"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps to trigger the issue.
+      placeholder: |
+        1. Open...
+        2. Tap...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What actually happened (include sanitized logs or screenshots if helpful, without cookies or tokens).
+    validations:
+      required: true

@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an improvement or new feature / Sugerir una mejora o nueva función
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        *You can write this request in English or Spanish. / Puedes escribir esta sugerencia en inglés o en español.*
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem or limitation are you running into?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the solution or feature you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative approaches you have thought about (optional).
+    validations:
+      required: false
