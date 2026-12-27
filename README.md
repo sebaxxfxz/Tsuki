@@ -95,10 +95,12 @@ Requires Android 7.0 or later. Pick the APK for your device:
 
 | File | Devices |
 | :--- | :--- |
-| `app-arm64-v8a-release.apk` | **Recommended.** Almost all current phones (64-bit). |
-| `app-armeabi-v7a-release.apk` | Older 32-bit phones. |
-| `app-x86_64-release.apk` | Emulators and x86_64 devices. |
-| `app-universal-release.apk` | Any of the above. Larger; use it if you are not sure which one to pick. |
+| `TSuki-v<version>-full-arm64-v8a.apk` | **Recommended.** Almost all current phones (64-bit). |
+| `TSuki-v<version>-full-armeabi-v7a.apk` | Older 32-bit phones. |
+| `TSuki-v<version>-full-x86_64.apk` | Emulators and x86_64 devices. |
+| `TSuki-v<version>-full-universal.apk` | Any of the above. Larger; use it if you are not sure which one to pick. |
+
+The `foss` files (`TSuki-v<version>-foss-*.apk`) are the variant without Discord.
 
 ---
 
@@ -109,18 +111,22 @@ Requires Android 7.0 or later. Pick the APK for your device:
 ### Playback
 - **Ad-free:** streaming from YouTube Music, with NewPipeExtractor as a fallback.
 - **Crossfade and AutoMix:** equal-power or gapless transitions. AutoMix analyzes beats and vocals on the device, using models that are downloaded separately.
+- **Casting:** playback to Google Cast (`full` only), DLNA and FCast devices.
 - **Music and video:** video up to 1080p, subtitles, SponsorBlock and Return YouTube Dislike.
-- **Editable queue:** reorder with gestures and let radio continue when it ends.
-- **Android Auto**, background playback, sleep timer and offline downloads.
+- **Editable queue and AI filter:** reorder with gestures, let radio continue when it ends, and filter out AI-generated music in automatic queues, recommendations and radios.
+- **Offline and smart downloads:** download manager, daily smart downloads over Wi-Fi and playlists kept available offline.
+- **Android Auto**, background playback and sleep timer.
 
 ### Lyrics and discovery
-- **Word-by-word karaoke** with Enhanced LRC and TTML.
+- **Word-by-word karaoke** with Enhanced LRC and TTML, plus translation (Google, or Gemini with your own key) and romanization.
 - **Several lyrics sources**, including LRCLIB, BetterLyrics, KuGou and YouTube, plus a built-in editor.
-- **Song recognition** for music playing around you, with history.
+- **Radio builder:** create a radio from 1 to 5 artists or songs with variety and mood, and save it as a playlist.
+- **Song recognition** for music playing around you, from any app with a floating bubble, and history.
 - **YouTube subscriptions, Shorts and comments** without leaving the app.
 
 ### Sound
-- **Equalizer** with profiles, and AutoEQ per output device.
+- **Equalizer and DSP:** profiles, per-device AutoEQ, crossfeed, stereo width, reverb, vocal reduction and 8D audio.
+- **Bit-Perfect output** for compatible DACs (Android 14 or later), plus Bluetooth codec and stream details.
 - **Bass Boost, Virtualizer** and volume normalization.
 - **Speed and pitch** in real time.
 
@@ -128,13 +134,15 @@ Requires Android 7.0 or later. Pick the APK for your device:
 - **Multiple Google accounts** with quick switching.
 - **Playlists, likes and local music** in one place.
 - **Import** from Spotify (JSON, CSV, M3U) and ArchiveTune ZIP backups.
-- **Selective backup** to ZIP or JSON.
+- **Selective and automatic backups** to ZIP or JSON.
 
 ### Customization
 - **Material 3 Expressive** with light, dark and OLED themes.
 - **Configurable player:** animated backgrounds, styles, controls and artwork.
-- **AOD mode**, widgets, alternative icons and shareable stats cards.
+- **AOD mode**, turntable, listening stats and expressive player widgets, alternative icons and shareable stats cards.
 - **Optional Discord Rich Presence.**
+
+See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
 ---
 
