@@ -17,6 +17,13 @@ Model weights are not bundled in the APK.
 
 TSuki is distributed under the same license; see `LICENSE`.
 
+## Website (`docs/`)
+
+| Project | Copyright holder | Use | License | Source |
+| --- | --- | --- | --- | --- |
+| Google Sans Flex | The Google Sans Flex Authors | Typeface | SIL OFL 1.1, see `docs/fonts/OFL.txt` | https://github.com/googlefonts/googlesans-flex |
+| Material Symbols | Google LLC | Icons | Apache-2.0 | https://github.com/google/material-design-icons |
+
 ## MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
