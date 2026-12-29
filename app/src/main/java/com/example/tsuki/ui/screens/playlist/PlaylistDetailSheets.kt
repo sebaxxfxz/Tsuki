@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -20,6 +21,8 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Crop
@@ -66,6 +69,8 @@ internal fun PlaylistDockMenuSheet(
     hasCustomCover: Boolean,
     isLocalPlaylist: Boolean,
     showOpenInYtm: Boolean,
+    isSavedToLibrary: Boolean,
+    onToggleSave: (() -> Unit)?,
     onDismiss: () -> Unit,
     onStartRadio: () -> Unit,
     onAddAllToQueue: () -> Unit,
@@ -88,6 +93,7 @@ internal fun PlaylistDockMenuSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -101,6 +107,13 @@ internal fun PlaylistDockMenuSheet(
                 modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
             )
             SoundSheetCard {
+                if (onToggleSave != null) {
+                    SoundSheetRow(
+                        if (isSavedToLibrary) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        stringResource(if (isSavedToLibrary) R.string.pld_saved_playlist else R.string.pld_save_playlist),
+                        onClick = onToggleSave
+                    )
+                }
                 SoundSheetRow(Icons.Rounded.Radio, stringResource(R.string.pld_start_radio_playlist), onClick = onStartRadio)
                 SoundSheetRow(Icons.AutoMirrored.Rounded.QueueMusic, stringResource(R.string.pld_add_all), onClick = onAddAllToQueue)
                 SoundSheetRow(Icons.Rounded.Share, stringResource(R.string.pld_share), onClick = onShare)
@@ -187,7 +200,7 @@ internal fun PlaylistTrackActionsSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 32.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,

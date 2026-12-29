@@ -38,10 +38,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -98,6 +101,7 @@ import com.example.tsuki.ui.components.TsukiSelectSheet
 import com.example.tsuki.ui.components.rememberHiResImageModel
 import com.example.tsuki.ui.viewmodels.PlaylistDetailViewModel
 import com.example.tsuki.ui.viewmodels.PlaylistSort
+import com.example.tsuki.ui.viewmodels.canSavePlaylist
 import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 import sh.calvin.reorderable.ReorderableItem
@@ -250,6 +254,14 @@ fun PlaylistDetailScreen(
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/playlist?list=${playlist.id}"))) }
     }
 
+    val onToggleSave: (() -> Unit)? = if (canSavePlaylist(playlist.id, state.isLocalPlaylist, state.tracks.isNotEmpty())) {
+        {
+            viewModel.toggleSaveRemotePlaylist(playlist, innerTubeClient, cookie, visitorData, dataSyncId) { saved ->
+                Toast.makeText(context, context.getString(if (saved) R.string.pld_saved_toast else R.string.pld_unsaved_toast), Toast.LENGTH_SHORT).show()
+            }
+        }
+    } else null
+
     Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -282,7 +294,7 @@ fun PlaylistDetailScreen(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
         )
         PullToRefreshBox(isRefreshing = state.isLoading, onRefresh = { retryKey++ }, modifier = Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 150.dp)) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 150.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())) {
                 item(key = "hero") {
                     val meta = if (state.tracks.isEmpty()) "" else listOf(
                         pluralStringResource(R.plurals.songs_count, state.tracks.size, state.tracks.size),
@@ -308,6 +320,9 @@ fun PlaylistDetailScreen(
                         playEnabled = state.tracks.isNotEmpty(),
                         allDownloaded = allDownloaded,
                         isDownloading = state.isBatchDownloading,
+                        isSaved = state.isSavedToLibrary,
+                        isSaving = state.isSavingPlaylist,
+                        onToggleSave = onToggleSave,
                         onPlay = { startPlayback(state.visibleTracks("", sortMode), 0, shuffle = false) },
                         onShuffle = { startPlayback(state.tracks, 0, shuffle = true) },
                         onDownload = {
@@ -514,6 +529,8 @@ fun PlaylistDetailScreen(
                 hasCustomCover = state.coverFile != null,
                 isLocalPlaylist = state.isLocalPlaylist,
                 showOpenInYtm = !state.isLocalPlaylist && playlist.id != "LM" && !playlist.id.startsWith("mood:"),
+                isSavedToLibrary = state.isSavedToLibrary,
+                onToggleSave = onToggleSave?.let { toggle -> { showDockMenu = false; toggle() } },
                 onDismiss = { showDockMenu = false },
                 onStartRadio = {
                     showDockMenu = false

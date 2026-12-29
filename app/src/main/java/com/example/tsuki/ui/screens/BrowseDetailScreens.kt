@@ -42,9 +42,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -475,7 +478,7 @@ fun AlbumDetailScreen(
                     ).joinToString(" · ")
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(bottom = 120.dp),
+                        contentPadding = PaddingValues(bottom = 120.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                         modifier = Modifier.fillMaxSize().m3ContentReveal()
                     ) {
                         item(key = "album_header") {
@@ -742,7 +745,7 @@ fun ArtistDetailScreen(
 
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(bottom = 120.dp),
+                        contentPadding = PaddingValues(bottom = 120.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                         modifier = Modifier.fillMaxSize().m3ContentReveal()
                     ) {
                         item(key = "artist_hero") {
@@ -1066,7 +1069,7 @@ fun PlaylistDetailScreen(
             current.isNotEmpty() -> {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(bottom = 120.dp),
+                    contentPadding = PaddingValues(bottom = 120.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                     modifier = Modifier.fillMaxSize().m3ContentReveal()
                 ) {
                     item(key = "playlist_header") {

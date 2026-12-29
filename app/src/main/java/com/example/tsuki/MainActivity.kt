@@ -21,6 +21,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -42,14 +43,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -205,6 +209,15 @@ class MainActivity : ComponentActivity() {
                 com.example.tsuki.data.local.DarkModeSetting.LIGHT -> false
                 com.example.tsuki.data.local.DarkModeSetting.DARK -> true
                 else -> isSystemDark
+            }
+            LaunchedEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { darkTheme },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF),
+                        android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)
+                    ) { darkTheme }
+                )
             }
             CompositionLocalProvider(
                 LocalThumbCornerDp provides thumbCornerDp,
@@ -627,7 +640,10 @@ fun TSukiMainScreen(playerController: PlayerController) {
         if (!isMusicPlaying || playerState.currentTrack == null) {
             if (!playerSheetState.isDismissedOrDismissing) playerSheetState.dismiss()
         } else {
-            if (playerSheetState.isDismissedOrDismissing) playerSheetState.collapseSoft()
+            if (playerSheetState.isDismissedOrDismissing) {
+                isMiniPlayerMinimized = false
+                playerSheetState.collapseSoft()
+            }
         }
     }
 
@@ -693,15 +709,16 @@ fun TSukiMainScreen(playerController: PlayerController) {
         playerController.mediaController?.pause()
     }
 
-    BackHandler(enabled = isPlayerExpanded && isVideoPlaying) {
-        minimizeToCornerPip()
+    val startDestination = if (musicOnly) TSukiDestination.MUSIC else TSukiDestination.HOME
+    BackHandler(enabled = effectiveDestination != startDestination) {
+        currentDestination = startDestination
     }
-    BackHandler(enabled = screenStack.isNotEmpty()) {
-        popScreen()
+    if (screenStack.isNotEmpty()) {
+        BackHandler { popScreen() }
     }
 
     LaunchedEffect(playerState.isVideoMode) {
-        if (playerState.isVideoMode && !playerSheetState.isCollapsed) {
+        if (playerState.isVideoMode && playerSheetState.isExpandedOrExpanding) {
             playerSheetState.collapseImmediate()
         }
     }
@@ -807,8 +824,11 @@ fun TSukiMainScreen(playerController: PlayerController) {
                     isMiniPlayerMinimized = false
                 }
             }
-            LaunchedEffect(currentDestination) {
+            LaunchedEffect(currentDestination, playerState.currentTrack?.id, playerState.queueSourceTitle) {
                 isMiniPlayerMinimized = false
+                feedScrolledDownPx = 0f
+                awaitingFurtherScrollDown = false
+                furtherScrollDownPx = 0f
             }
             val latestAutoMin by rememberUpdatedState(playerCustom.miniPlayerAutoMinimizeOnScroll)
             val latestMusicPlaying by rememberUpdatedState(isMusicPlaying)
@@ -956,7 +976,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                 localTracks = localTracks,
                                 downloadedTracks = downloadedTracks,
                                 playerController = playerController,
-                                onExpandPlayer = { playerSheetState.expandSoft() },
+                                onExpandPlayer = { playerSheetState.expandSoft(); videoDisplayMode = VideoDisplayMode.HIDDEN },
                                 onSettingsClick = { currentDestination = TSukiDestination.SETTINGS },
                                 initialSection = libraryInitialSection,
                                 onTrackClick = { track, queue ->
@@ -1129,6 +1149,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                                 .height(totalCollapsedBound),
                             contentAlignment = Alignment.TopCenter
                         ) {
@@ -1359,6 +1380,9 @@ fun TSukiMainScreen(playerController: PlayerController) {
                 )
             )
         ) {
+            BackHandler(enabled = isPlayerExpanded && isVideoPlaying) {
+                minimizeToCornerPip()
+            }
             PlayerScreen(
                 track = playerState.currentTrack,
                 isPlaying = playerState.isPlaying,

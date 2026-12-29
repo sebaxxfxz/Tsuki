@@ -67,8 +67,12 @@ data class PlaylistDetailUiState(
     val isBatchDownloading: Boolean = false,
     val batchProgressText: String = "",
     val suggestionPool: List<MediaTrack> = emptyList(),
-    val isLoadingSuggestions: Boolean = false
+    val isLoadingSuggestions: Boolean = false,
+    val savedLocalId: Long? = null,
+    val isSavingPlaylist: Boolean = false
 ) {
+    val isSavedToLibrary: Boolean get() = savedLocalId != null
+
     fun visibleTracks(query: String, sortMode: PlaylistSort): List<MediaTrack> {
         val q = query.trim().lowercase()
         val filtered = if (q.isEmpty()) tracks else tracks.filter {
@@ -178,6 +182,42 @@ class PlaylistDetailViewModel(
         sortPrefs.edit().putString(playlistId, sort.name).apply()
     }
 
+    private val savedPlaylistPrefs = application.getSharedPreferences("saved_remote_playlists", Context.MODE_PRIVATE)
+
+    private suspend fun findSavedLocalId(remoteId: String): Long? = withContext(Dispatchers.IO) {
+        resolveSavedLocalId(savedPlaylistPrefs.all, remoteId)?.takeIf { localManager.getPlaylist(it) != null }
+    }
+
+    fun toggleSaveRemotePlaylist(
+        playlist: TSukiPlaylist,
+        innerTubeClient: TSukiInnerTubeClient,
+        cookie: String?,
+        visitorData: String?,
+        dataSyncId: String?,
+        onDone: (Boolean) -> Unit
+    ) {
+        val cur = _uiState.value
+        if (cur.isSavingPlaylist || !canSavePlaylist(playlist.id, cur.isLocalPlaylist, cur.tracks.isNotEmpty())) return
+        _uiState.update { it.copy(isSavingPlaylist = true) }
+        viewModelScope.launch {
+            val key = normalizedPlaylistId(playlist.id)
+            val existingId = findSavedLocalId(playlist.id)
+            val newId = if (existingId == null) {
+                localManager.createPlaylist(cur.displayTitle.ifBlank { playlist.title }, cur.tracks)
+                    .also { savedPlaylistPrefs.edit().putLong(key, it).apply() }
+            } else {
+                localManager.deletePlaylist(existingId)
+                savedPlaylistPrefs.edit().remove(key).apply()
+                null
+            }
+            _uiState.update { it.copy(savedLocalId = newId, isSavingPlaylist = false) }
+            onDone(newId != null)
+            if (!cookie.isNullOrBlank() && !key.startsWith("MPRE")) {
+                innerTubeClient.setPlaylistRating(key, newId != null, cookie, visitorData, dataSyncId)
+            }
+        }
+    }
+
     fun loadCover(playlistId: String) {
         viewModelScope.launch {
             val (file, stamp) = withContext(Dispatchers.IO) {
@@ -253,9 +293,11 @@ class PlaylistDetailViewModel(
             val localCheck = if (playlist.id != "LM" && localId != null) {
                 withContext(Dispatchers.IO) { runCatching { localManager.getPlaylist(localId) }.getOrNull() }
             } else null
+            val savedLocalId = if (canSavePlaylist(playlist.id, localCheck != null, loaded.isNotEmpty())) findSavedLocalId(playlist.id) else null
             _uiState.update { cur ->
                 cur.copy(
                     isLocalPlaylist = localCheck != null,
+                    savedLocalId = savedLocalId,
                     displayTitle = localCheck?.name ?: cur.displayTitle.ifBlank { playlist.title },
                     tracks = localCheck?.tracks ?: loaded,
                     loadFailed = failed,

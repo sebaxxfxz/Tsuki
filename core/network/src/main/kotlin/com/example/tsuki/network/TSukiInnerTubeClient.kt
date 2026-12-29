@@ -193,6 +193,7 @@ class TSukiInnerTubeClient() :
     ): List<TSukiAccountChannel> = browseClient.fetchAccountSubscriptions(cookie, visitorData, dataSyncId)
     override suspend fun setChannelSubscribed(channelId: String, subscribe: Boolean, cookie: String, visitorData: String?, dataSyncId: String?): Boolean = browseClient.setChannelSubscribed(channelId, subscribe, cookie, visitorData, dataSyncId)
     override suspend fun setVideoRating(videoId: String, rating: String, cookie: String, visitorData: String?, dataSyncId: String?): Boolean = browseClient.setVideoRating(videoId, rating, cookie, visitorData, dataSyncId)
+    suspend fun setPlaylistRating(playlistId: String, liked: Boolean, cookie: String, visitorData: String? = null, dataSyncId: String? = null): Boolean = browseClient.setPlaylistRating(playlistId, liked, cookie, visitorData, dataSyncId)
     override suspend fun setLikedVideo(videoId: String, liked: Boolean, cookie: String, visitorData: String?): Boolean = browseClient.setLikedVideo(videoId, liked, cookie, visitorData)
     suspend fun createYTMPlaylist(
         title: String,

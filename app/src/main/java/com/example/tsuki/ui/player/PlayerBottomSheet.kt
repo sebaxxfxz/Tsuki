@@ -124,15 +124,17 @@ fun PlayerBottomSheet(
             val showContent by remember(state) {
                 derivedStateOf { (state.progress > 0.02f && !state.isCollapsed) || state.targetAnchor == EXPANDED_ANCHOR }
             }
-            PredictiveBackHandler(enabled = state.isExpandedOrExpanding && backHandlerEnabled) { events ->
-                try {
-                    events.collect { event -> state.updateInteractiveProgress(1f - event.progress * 0.45f) }
-                    state.isDragging = false
-                    state.collapse()
-                } catch (cancellation: CancellationException) {
-                    state.isDragging = false
-                    state.expand()
-                    throw cancellation
+            if (showContent) {
+                PredictiveBackHandler(enabled = state.isExpandedOrExpanding && backHandlerEnabled) { events ->
+                    try {
+                        events.collect { event -> state.updateInteractiveProgress(1f - event.progress * 0.45f) }
+                        state.isDragging = false
+                        state.collapse()
+                    } catch (cancellation: CancellationException) {
+                        state.isDragging = false
+                        state.expand()
+                        throw cancellation
+                    }
                 }
             }
             if (showScrim) {

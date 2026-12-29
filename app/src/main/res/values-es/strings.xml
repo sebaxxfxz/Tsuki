@@ -335,6 +335,10 @@
     <string name="pld_playlist_downloaded">Playlist descargada</string>
     <string name="pld_download_playlist">Descargar playlist</string>
     <string name="pld_drag_reorder">Arrastrar para reordenar</string>
+    <string name="pld_save_playlist">Guardar playlist</string>
+    <string name="pld_saved_playlist">Guardada en la biblioteca</string>
+    <string name="pld_saved_toast">Playlist guardada en tu biblioteca</string>
+    <string name="pld_unsaved_toast">Playlist quitada de tu biblioteca</string>
     <string name="set_title">Configuración</string>
     <string name="set_search_hint">Buscar en configuración…</string>
     <string name="set_no_results">No se encontraron ajustes</string>

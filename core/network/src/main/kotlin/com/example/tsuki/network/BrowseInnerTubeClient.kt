@@ -972,16 +972,42 @@ suspend fun setVideoRating(
     cookie: String,
     visitorData: String? = null,
     dataSyncId: String? = null
+): Boolean {
+    val endpoint = when (rating.uppercase()) {
+        "LIKE" -> "like/like"
+        "DISLIKE" -> "like/dislike"
+        else -> "like/removelike"
+    }
+    return postRating(endpoint, "videoId", videoId, cookie, visitorData, dataSyncId)
+}
+
+suspend fun setPlaylistRating(
+    playlistId: String,
+    liked: Boolean,
+    cookie: String,
+    visitorData: String? = null,
+    dataSyncId: String? = null
+): Boolean = postRating(
+    if (liked) "like/like" else "like/removelike",
+    "playlistId",
+    playlistId.removePrefix("VL"),
+    cookie,
+    visitorData,
+    dataSyncId
+)
+
+private suspend fun postRating(
+    endpoint: String,
+    targetKey: String,
+    targetId: String,
+    cookie: String,
+    visitorData: String?,
+    dataSyncId: String?
 ): Boolean = withContext(Dispatchers.IO) {
-    if (cookie.isBlank() || videoId.isBlank()) return@withContext false
+    if (cookie.isBlank() || targetId.isBlank()) return@withContext false
     try {
         val sapisidHash = http.buildSapisidHash(cookie, YT_ORIGIN) ?: return@withContext false
         val cleanSyncId = dataSyncId?.substringBefore("||")?.takeIf { it.isNotBlank() }
-        val endpoint = when (rating.uppercase()) {
-            "LIKE" -> "like/like"
-            "DISLIKE" -> "like/dislike"
-            else -> "like/removelike"
-        }
         val body = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
@@ -998,7 +1024,7 @@ suspend fun setVideoRating(
                     }
                 }
             }
-            putJsonObject("target") { put("videoId", videoId) }
+            putJsonObject("target") { put(targetKey, targetId) }
         }
         val response = http.httpClient.post("${YT_API_BASE}$endpoint") {
             contentType(ContentType.Application.Json)
@@ -1023,7 +1049,7 @@ suspend fun setVideoRating(
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: Exception) {
-        Log.w(INNERTUBE_TAG, "setVideoRating failed: ${e.message}")
+        Log.w(INNERTUBE_TAG, "$endpoint $targetKey failed: ${e.message}")
         false
     }
 }

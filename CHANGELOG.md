@@ -2,6 +2,16 @@
 
 Notable changes to TSuki. Older versions are described in [GitHub Releases](https://github.com/sebaxxfxz/TSuki/releases).
 
+## 4.9.8 (2026-12-29)
+
+### Added
+- Save playlists created by others to your Library (and sync likes with YouTube Music when signed in).
+
+### Fixed
+- Pressing Back from a video opened from search now returns to search results instead of Home.
+- MiniPlayer playback bar no longer stays hidden when starting a playlist.
+- Improved 3-button navigation support: synced system bar contrast, bottom/landscape insets across Shorts, sheets and lists, and Back navigation to the home tab.
+
 ## 4.9.7
 
 ### Fixed

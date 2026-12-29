@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -23,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.ui.text.style.TextAlign
 import com.example.tsuki.R
@@ -51,6 +55,9 @@ internal fun PlaylistHeader(
     playEnabled: Boolean,
     allDownloaded: Boolean,
     isDownloading: Boolean,
+    isSaved: Boolean,
+    isSaving: Boolean,
+    onToggleSave: (() -> Unit)?,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     onDownload: () -> Unit,
@@ -111,7 +118,7 @@ internal fun PlaylistHeader(
         Spacer(Modifier.height(16.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (onToggleSave != null) 8.dp else 12.dp)
         ) {
             FilledTonalIconButton(onClick = onDownload, enabled = playEnabled, modifier = Modifier.size(56.dp)) {
                 if (isDownloading) {
@@ -123,7 +130,12 @@ internal fun PlaylistHeader(
                     )
                 }
             }
-            Button(onClick = onPlay, enabled = playEnabled, modifier = Modifier.width(168.dp).height(64.dp)) {
+            Button(
+                onClick = onPlay,
+                enabled = playEnabled,
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                modifier = Modifier.weight(1f, fill = false).width(168.dp).height(64.dp)
+            ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                 Text(stringResource(R.string.common_play), style = MaterialTheme.typography.titleMedium, maxLines = 1)
@@ -138,6 +150,19 @@ internal fun PlaylistHeader(
                 modifier = Modifier.size(56.dp)
             ) {
                 Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.common_shuffle))
+            }
+            if (onToggleSave != null) {
+                FilledTonalIconToggleButton(
+                    checked = isSaved,
+                    onCheckedChange = { onToggleSave() },
+                    enabled = !isSaving,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Icon(
+                        if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = stringResource(R.string.pld_save_playlist)
+                    )
+                }
             }
         }
     }
