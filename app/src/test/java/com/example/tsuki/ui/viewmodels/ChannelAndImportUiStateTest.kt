@@ -38,6 +38,17 @@ class ChannelAndImportUiStateTest {
     }
 
     @Test
+    fun channelStatNumber_keepsCountAndUnitWithoutLabel() {
+        assertEquals("1,23 M", channelStatNumber("1,23 M de suscriptores"))
+        assertEquals("1.2M", channelStatNumber("1.2M subscribers"))
+        assertEquals("15 mil", channelStatNumber("15 mil suscriptores"))
+        assertEquals("12", channelStatNumber("12 videos"))
+        assertEquals("5", channelStatNumber("5 miembros"))
+        assertEquals("1.234.567", channelStatNumber("1.234.567 vistas"))
+        assertEquals("Sin datos", channelStatNumber("Sin datos"))
+    }
+
+    @Test
     fun importPlaylistMapper_preMatches11CharVideoIdsAndKeepsOthersPending() {
         val songs = listOf(
             ImportedSong(title = "Known", artists = listOf("Artist A"), videoId = "dQw4w9WgXcQ"),

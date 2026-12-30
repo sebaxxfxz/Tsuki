@@ -1,101 +1,55 @@
 package com.example.tsuki.ui.screens
 
-import androidx.compose.ui.draw.clipToBounds
-import com.example.tsuki.ui.components.parallaxHeaderImage
-import com.example.tsuki.ui.components.parallaxTopBarTitle
-import com.example.tsuki.ui.components.tsukiSharedArtwork
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.res.pluralStringResource
-import com.example.tsuki.search.SearchQueryPolicy
-import com.example.tsuki.ui.components.search.HighlightedText
-import com.example.tsuki.ui.components.search.TsukiSearchField
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.tsuki.R
-import com.example.tsuki.data.local.TSukiChannelSubscription
-import com.example.tsuki.data.local.TSukiSubscriptionRepository
+import com.example.tsuki.data.local.normalizedPlaylistId
 import com.example.tsuki.domain.model.MediaTrack
 import com.example.tsuki.network.TSukiInnerTubeClient
 import com.example.tsuki.network.TSukiInnerTubeClient.ChannelTabKind
-import com.example.tsuki.playback.PlayerController
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.example.tsuki.search.SearchQueryPolicy
+import com.example.tsuki.ui.components.parallaxTopBarScrim
+import com.example.tsuki.ui.components.parallaxTopBarTitle
+import com.example.tsuki.ui.components.search.TsukiSearchField
+import kotlinx.coroutines.flow.filter
+
+private val ChannelHeaderScrollHeight = 200.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,10 +58,10 @@ fun ChannelScreen(
     channelName: String?,
     subscriberText: String?,
     avatarUrl: String?,
-    playerController: PlayerController?,
     onPlayVideo: (MediaTrack, List<MediaTrack>) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onPlayPlaylistTrack: ((MediaTrack, List<MediaTrack>, String) -> Unit)? = null,
     viewModel: com.example.tsuki.ui.viewmodels.ChannelViewModel = org.koin.compose.viewmodel.koinViewModel(key = "ch_$channelId")
 ) {
     val innerTube = viewModel.innerTube
@@ -117,86 +71,55 @@ fun ChannelScreen(
     LaunchedEffect(channelId) { viewModel.bindChannel(channelId) }
 
     val metadata = state.metadata
-    val aboutDetails = state.aboutDetails
-    val isLoadingAbout = state.isLoadingAbout
     val selectedTabKind = state.selectedTabKind
-    val videos = state.videos
-    val videosContinuation = state.videosContinuation
-    val isLoadingVideos = state.isLoadingVideos
-    val isLoadingMoreVideos = state.isLoadingMoreVideos
-    val videoSortChips = state.videoSortChips
-    val selectedVideoSort = state.selectedVideoSort
     var channelSearchQuery by rememberSaveable(channelId) { mutableStateOf("") }
+    var isSearchOpen by rememberSaveable(channelId) { mutableStateOf(false) }
     var autoSearchPagesLoaded by remember(channelId, channelSearchQuery) { mutableStateOf(0) }
-
-    val shorts = state.shorts
-    val shortsContinuation = state.shortsContinuation
-    val isLoadingShorts = state.isLoadingShorts
-    val isLoadingMoreShorts = state.isLoadingMoreShorts
-    val shortsLoaded = state.shortsLoaded
-
-    val liveVideos = state.liveVideos
-    val liveContinuation = state.liveContinuation
-    val isLoadingLive = state.isLoadingLive
-    val isLoadingMoreLive = state.isLoadingMoreLive
-    val liveLoaded = state.liveLoaded
-
-    val playlists = state.playlists
-    val playlistsContinuation = state.playlistsContinuation
-    val isLoadingPlaylists = state.isLoadingPlaylists
-    val isLoadingMorePlaylists = state.isLoadingMorePlaylists
-    val playlistsLoaded = state.playlistsLoaded
-
-    val isSubscribed = state.isSubscribed
     var openChannelPlaylist by remember(channelId) { mutableStateOf<TSukiInnerTubeClient.ChannelPlaylist?>(null) }
 
-    BackHandler {
-        if (openChannelPlaylist != null) openChannelPlaylist = null else onBack()
+    fun closeSearch() {
+        isSearchOpen = false
+        channelSearchQuery = ""
     }
 
-    val visibleTabs = state.visibleTabs
+    BackHandler {
+        when {
+            openChannelPlaylist != null -> openChannelPlaylist = null
+            isSearchOpen -> closeSearch()
+            else -> onBack()
+        }
+    }
 
     LaunchedEffect(channelId, selectedTabKind, metadata?.aboutContinuationToken) {
         viewModel.ensureTabLoaded(selectedTabKind)
     }
 
-    fun loadMoreVideos() = viewModel.loadMoreVideos()
-    fun selectVideoSort(chip: TSukiInnerTubeClient.ChannelSortChip) = viewModel.selectVideoSort(chip)
-    fun loadMoreShorts() = viewModel.loadMoreShorts()
-    fun loadMoreLive() = viewModel.loadMoreLive()
-    fun loadMorePlaylists() = viewModel.loadMorePlaylists()
-
-    val rawName = metadata?.title ?: channelName ?: ""
-    val isRawNameInvalid = rawName.startsWith("UC") && rawName.length >= 20
-    val effectiveName = state.effectiveName(channelName)
+    val unknownName = stringResource(R.string.chan_title_fallback)
+    val effectiveName = state.effectiveName(channelName, unknownName)
     val effectiveAvatar = metadata?.avatarUrl?.takeIf { it.isNotBlank() } ?: avatarUrl?.takeIf { it.isNotBlank() }
     val effectiveSubs = metadata?.subscriberText ?: subscriberText ?: ""
-    val banner = metadata?.bannerUrl
-    val mergedAboutDescription = aboutDetails?.description?.takeIf { it.isNotBlank() } ?: metadata?.description
     val listState = rememberLazyListState()
 
-    val shouldPaginateCurrentTab by remember {
+    val isNearListEnd by remember(listState) {
         derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = listState.layoutInfo.totalItemsCount
-            if (total <= 0 || lastVisible < total - 3) false
-            else when (selectedTabKind) {
-                ChannelTabKind.VIDEOS -> channelSearchQuery.isBlank() && videosContinuation != null && !isLoadingMoreVideos
-                ChannelTabKind.SHORTS -> shortsContinuation != null && !isLoadingMoreShorts
-                ChannelTabKind.LIVE -> liveContinuation != null && !isLoadingMoreLive
-                ChannelTabKind.PLAYLISTS -> playlistsContinuation != null && !isLoadingMorePlaylists
-                else -> false
-            }
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 3
         }
+    }
+    val pageToken = when (selectedTabKind) {
+        ChannelTabKind.VIDEOS -> state.videosContinuation.takeIf { channelSearchQuery.isBlank() }
+        ChannelTabKind.SHORTS -> state.shortsContinuation
+        ChannelTabKind.LIVE -> state.liveContinuation
+        ChannelTabKind.PLAYLISTS -> state.playlistsContinuation
+        else -> null
     }
 
     LaunchedEffect(selectedTabKind) {
-        if (selectedTabKind != ChannelTabKind.VIDEOS && channelSearchQuery.isNotEmpty()) {
-            channelSearchQuery = ""
-        }
+        if (selectedTabKind != ChannelTabKind.VIDEOS) closeSearch()
     }
 
-    val filteredChannelVideos = remember(videos, channelSearchQuery) {
+    val filteredChannelVideos = remember(state.videos, channelSearchQuery) {
         state.filteredVideos(channelSearchQuery)
     }
 
@@ -204,32 +127,35 @@ fun ChannelScreen(
         channelId,
         selectedTabKind,
         channelSearchQuery,
-        videos.size,
-        videosContinuation,
-        isLoadingMoreVideos,
+        state.videos.size,
+        state.videosContinuation,
+        state.isLoadingMoreVideos,
         autoSearchPagesLoaded
     ) {
         val activeSearch = selectedTabKind == ChannelTabKind.VIDEOS &&
             SearchQueryPolicy.canSearch(channelSearchQuery)
         if (activeSearch &&
             filteredChannelVideos.size < 30 &&
-            videosContinuation != null &&
-            !isLoadingMoreVideos &&
+            state.videosContinuation != null &&
+            !state.isLoadingMoreVideos &&
             autoSearchPagesLoaded < 5
         ) {
             autoSearchPagesLoaded += 1
-            loadMoreVideos()
+            viewModel.loadMoreVideos()
         }
     }
 
-    LaunchedEffect(shouldPaginateCurrentTab) {
-        if (!shouldPaginateCurrentTab) return@LaunchedEffect
-        when (selectedTabKind) {
-            ChannelTabKind.VIDEOS -> loadMoreVideos()
-            ChannelTabKind.SHORTS -> loadMoreShorts()
-            ChannelTabKind.LIVE -> loadMoreLive()
-            ChannelTabKind.PLAYLISTS -> loadMorePlaylists()
-            else -> {}
+    LaunchedEffect(selectedTabKind, pageToken) {
+        if (pageToken == null) return@LaunchedEffect
+        withFrameNanos {}
+        snapshotFlow { isNearListEnd }.filter { it }.collect {
+            when (selectedTabKind) {
+                ChannelTabKind.VIDEOS -> viewModel.loadMoreVideos()
+                ChannelTabKind.SHORTS -> viewModel.loadMoreShorts()
+                ChannelTabKind.LIVE -> viewModel.loadMoreLive()
+                ChannelTabKind.PLAYLISTS -> viewModel.loadMorePlaylists()
+                else -> {}
+            }
         }
     }
 
@@ -239,591 +165,155 @@ fun ChannelScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        if (isRawNameInvalid || effectiveName.isBlank()) "Canal" else effectiveName,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.parallaxTopBarTitle(listState, 180.dp)
-                    )
+                    if (isSearchOpen) {
+                        TsukiSearchField(
+                            query = channelSearchQuery,
+                            placeholder = stringResource(R.string.chan_search),
+                            isLoading = state.isLoadingMoreVideos && channelSearchQuery.isNotBlank(),
+                            onQueryChange = { channelSearchQuery = it },
+                            onSubmit = {},
+                            onClear = { channelSearchQuery = "" }
+                        )
+                    } else {
+                        Text(
+                            text = effectiveName.ifBlank { unknownName },
+                            style = MaterialTheme.typography.titleLargeEmphasized,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.parallaxTopBarTitle(listState, ChannelHeaderScrollHeight)
+                        )
+                    }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { if (isSearchOpen) closeSearch() else onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                actions = {
+                    if (!isSearchOpen) {
+                        IconButton(onClick = {
+                            isSearchOpen = true
+                            viewModel.selectTab(ChannelTabKind.VIDEOS)
+                        }) {
+                            Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.chan_search))
+                        }
+                        IconButton(onClick = {
+                            val send = Intent(Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, "https://www.youtube.com/channel/$channelId")
+                            context.startActivity(Intent.createChooser(send, effectiveName))
+                        }) {
+                            Icon(Icons.Rounded.Share, contentDescription = stringResource(R.string.common_share))
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                modifier = Modifier.parallaxTopBarScrim(
+                    listState,
+                    ChannelHeaderScrollHeight,
+                    MaterialTheme.colorScheme.surfaceContainer
                 )
             )
         }
     ) { innerPadding ->
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 48.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding()),
+            contentPadding = PaddingValues(bottom = 148.dp + innerPadding.calculateBottomPadding())
         ) {
-            item(key = "channel_header") {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(110.dp)
-                            .clipToBounds()
-                            .parallaxHeaderImage(listState)
-                    ) {
-                        if (!banner.isNullOrBlank()) {
-                            AsyncImage(
-                                model = com.example.tsuki.ui.components.rememberBannerImageModel(banner),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(
-                                                MaterialTheme.colorScheme.primaryContainer,
-                                                MaterialTheme.colorScheme.tertiaryContainer
-                                            )
-                                        )
-                                    )
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .offset(y = (-24).dp)
-                    ) {
-                        com.example.tsuki.ui.components.ChannelAvatar(
-                            avatarUrl = effectiveAvatar,
-                            channelName = effectiveName,
-                            size = 72.dp,
-                            modifier = Modifier.tsukiSharedArtwork(channelId)
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = effectiveName,
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            metadata?.handle?.takeIf { it.isNotBlank() }?.let { handle ->
-                                Text(
-                                    text = handle,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (effectiveSubs.isNotBlank()) {
-                                    Text(
-                                        text = effectiveSubs,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (!metadata?.videoCountText.isNullOrBlank()) {
-                                    Text(
-                                        text = "• ${metadata?.videoCountText}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+            if (!isSearchOpen) {
+                item(key = "channel_header", contentType = "header") {
+                    ChannelHeader(
+                        channelId = channelId,
+                        name = effectiveName,
+                        handle = metadata?.handle,
+                        stats = listOfNotNull(effectiveSubs, metadata?.videoCountText)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" • "),
+                        avatarUrl = effectiveAvatar,
+                        bannerUrl = metadata?.bannerUrl,
+                        isSubscribed = state.isSubscribed,
+                        listState = listState,
+                        onToggleSubscription = {
+                            val nextSub = !state.isSubscribed
+                            val subName = effectiveName.ifBlank { unknownName }
+                            viewModel.toggleSubscription(channelId, subName, effectiveAvatar ?: "", nextSub) { ok ->
+                                Toast.makeText(
+                                    context,
+                                    when {
+                                        !ok -> context.getString(R.string.chan_subscribe_error)
+                                        nextSub -> context.getString(R.string.vid_subscribed_to, subName)
+                                        else -> context.getString(R.string.vid_unsubscribed)
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
-                        Button(
-                            onClick = {
-                                val nextSub = !isSubscribed
-                                viewModel.toggleSubscription(channelId, effectiveName.ifBlank { "Canal" }, effectiveAvatar ?: "", nextSub) { ok ->
-                                    Toast.makeText(
-                                        context,
-                                        if (!ok) "Error al sincronizar suscripción"
-                                        else if (nextSub) context.getString(R.string.vid_subscribed_to, effectiveName.ifBlank { "Canal" })
-                                        else context.getString(R.string.vid_unsubscribed),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isSubscribed) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary,
-                                contentColor = if (isSubscribed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary
-                            ),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(if (isSubscribed) stringResource(R.string.vid_subscribed) else stringResource(R.string.vid_subscribe), style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                    mergedAboutDescription?.takeIf { it.isNotBlank() }?.let { desc ->
-                        Text(
-                            text = desc.replace('\n', ' '),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .offset(y = (-14).dp)
-                                .clickable { viewModel.selectTab(ChannelTabKind.ABOUT) }
-                                .padding(horizontal = 16.dp, vertical = 2.dp)
-                        )
-                    }
+                    )
                 }
             }
 
-            item(key = "tabs") {
-                val selectedIdx = visibleTabs.indexOf(selectedTabKind).coerceAtLeast(0)
-                PrimaryScrollableTabRow(
-                    selectedTabIndex = selectedIdx,
-                    edgePadding = 16.dp,
-                    containerColor = MaterialTheme.colorScheme.background,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.offset(y = (-8).dp)
-                ) {
-                    visibleTabs.forEach { kind ->
-                        val titleText = when (kind) {
-                            ChannelTabKind.HOME -> stringResource(R.string.chan_home)
-                            ChannelTabKind.VIDEOS -> stringResource(R.string.chan_videos)
-                            ChannelTabKind.SHORTS -> "Shorts"
-                            ChannelTabKind.LIVE -> "Directos"
-                            ChannelTabKind.PLAYLISTS -> stringResource(R.string.chan_playlists)
-                            ChannelTabKind.ABOUT -> stringResource(R.string.chan_about)
-                        }
-                        Tab(
-                            selected = selectedTabKind == kind,
-                            onClick = { viewModel.selectTab(kind) },
-                            text = { Text(titleText) }
-                        )
-                    }
-                }
+            item(key = "tabs", contentType = "tabs") {
+                ChannelTabSelector(tabs = state.visibleTabs, selected = selectedTabKind, onSelect = viewModel::selectTab)
             }
 
             when (selectedTabKind) {
-                ChannelTabKind.HOME -> {
-                    val shelves = metadata?.homeShelves.orEmpty()
-                    if (shelves.isNotEmpty()) {
-                        shelves.forEachIndexed { shelfIdx, shelf ->
-                            item(key = "shelf_hdr_$shelfIdx") {
-                                Text(
-                                    text = shelf.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                )
-                            }
-                            if (shelf.isShortsShelf) {
-                                item(key = "shelf_shorts_$shelfIdx") {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        itemsIndexed(shelf.tracks, key = { i, t -> "hs_${shelfIdx}_${t.id}_$i" }) { _, short ->
-                                            ChannelShortCard(
-                                                short = short,
-                                                onClick = { onPlayVideo(short, shelf.tracks) },
-                                                modifier = Modifier.width(120.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                itemsIndexed(
-                                    shelf.tracks.take(4),
-                                    key = { idx, video -> "hs_v_${shelfIdx}_${video.id}_$idx" }
-                                ) { _, video ->
-                                    ChannelVideoRow(video = video, onClick = { onPlayVideo(video, shelf.tracks) })
-                                }
-                            }
-                        }
-                    } else if (videos.isNotEmpty()) {
-                        item(key = "home_hero") {
-                            ChannelVideoRow(video = videos.first(), onClick = {
-                                onPlayVideo(videos.first(), videos)
-                            })
-                        }
-                        if (videos.size > 1) {
-                            item(key = "recent_title") {
-                                Text(
-                                    "Videos recientes",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                )
-                            }
-                            itemsIndexed(videos.drop(1).take(9), key = { index, video -> "home_${video.id}_$index" }) { _, video ->
-                                ChannelVideoRow(video = video, onClick = { onPlayVideo(video, videos) })
-                            }
-                        }
-                    } else if (isLoadingVideos) {
-                        item(key = "home_loading") {
-                            Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
-                            }
-                        }
+                ChannelTabKind.HOME -> channelHomeSection(state, onPlayVideo)
+                ChannelTabKind.VIDEOS -> channelVideosSection(
+                    state = state,
+                    videos = filteredChannelVideos,
+                    query = channelSearchQuery,
+                    onSelectSort = viewModel::selectVideoSort,
+                    onLoadMore = viewModel::loadMoreVideos,
+                    onPlayVideo = onPlayVideo
+                )
+                ChannelTabKind.SHORTS -> channelShortsSection(state, viewModel::loadMoreShorts, onPlayVideo)
+                ChannelTabKind.LIVE -> channelLiveSection(state, viewModel::loadMoreLive, onPlayVideo)
+                ChannelTabKind.PLAYLISTS -> channelPlaylistsSection(state, viewModel::loadMorePlaylists) { openChannelPlaylist = it }
+                ChannelTabKind.ABOUT -> channelAboutSection(
+                    metadata = metadata,
+                    details = state.aboutDetails,
+                    subscriberText = effectiveSubs,
+                    isLoading = state.isLoadingAbout,
+                    onOpenLink = { url ->
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        } catch (_: Exception) {}
                     }
-                }
-
-                ChannelTabKind.VIDEOS -> {
-                    item(key = "channel_search") {
-                        TsukiSearchField(
-                            query = channelSearchQuery,
-                            placeholder = stringResource(R.string.chan_search),
-                            isLoading = isLoadingMoreVideos && channelSearchQuery.isNotBlank(),
-                            onQueryChange = { channelSearchQuery = it },
-                            onSubmit = {},
-                            onClear = { channelSearchQuery = "" },
-                            autoFocus = false,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        )
-                    }
-                    if (videoSortChips.isNotEmpty()) {
-                        item(key = "video_sort_chips") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                itemsIndexed(videoSortChips, key = { idx, chip -> "${chip.title}_$idx" }) { _, chip ->
-                                    FilterChip(
-                                        selected = selectedVideoSort == chip.title,
-                                        onClick = { selectVideoSort(chip) },
-                                        label = { Text(chip.title) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    val filteredVideos = filteredChannelVideos
-                    if (channelSearchQuery.isNotBlank() && videos.isNotEmpty()) {
-                        item(key = "channel_search_count") {
-                            Text(
-                                text = pluralStringResource(
-                                    R.plurals.search_channel_results_count,
-                                    filteredVideos.size,
-                                    filteredVideos.size
-                                ),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                    if (isLoadingVideos && videos.isEmpty()) {
-                        item(key = "loading") {
-                            Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
-                            }
-                        }
-                    } else if (videos.isEmpty()) {
-                        item(key = "empty") {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                Text(stringResource(R.string.chan_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    } else if (filteredVideos.isEmpty()) {
-                        item(key = "no_results") {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = stringResource(R.string.search_channel_empty),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    } else {
-                        itemsIndexed(filteredVideos, key = { index, video -> "vid_${video.id}_$index" }) { _, video ->
-                            ChannelVideoRow(
-                                video = video,
-                                highlightQuery = channelSearchQuery,
-                                onClick = { onPlayVideo(video, filteredVideos) }
-                            )
-                        }
-                        if (isLoadingMoreVideos) {
-                            item(key = "loading_more_videos") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                                }
-                            }
-                        } else if (videosContinuation != null && channelSearchQuery.isBlank()) {
-                            item(key = "load_more_videos_btn") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    FilledTonalButton(onClick = { loadMoreVideos() }) {
-                                        Text(stringResource(R.string.home_show_more))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                ChannelTabKind.SHORTS -> {
-                    if (isLoadingShorts && shorts.isEmpty()) {
-                        item(key = "shorts_loading") {
-                            Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
-                            }
-                        }
-                    } else if (shorts.isEmpty()) {
-                        item(key = "shorts_empty") {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                Text("Sin Shorts disponibles", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    } else {
-                        val rows = shorts.chunked(3)
-                        itemsIndexed(rows, key = { idx, pair -> "shorts_row_${idx}_${pair.firstOrNull()?.id}" }) { _, rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowItems.forEach { short ->
-                                    ChannelShortCard(
-                                        short = short,
-                                        onClick = { onPlayVideo(short, shorts) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(3 - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                        if (isLoadingMoreShorts) {
-                            item(key = "shorts_loading_more") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                                }
-                            }
-                        } else if (shortsContinuation != null) {
-                            item(key = "shorts_load_more_btn") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    FilledTonalButton(onClick = { loadMoreShorts() }) {
-                                        Text("Cargar más")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                ChannelTabKind.LIVE -> {
-                    if (isLoadingLive && liveVideos.isEmpty()) {
-                        item(key = "live_loading") {
-                            Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
-                            }
-                        }
-                    } else if (liveVideos.isEmpty()) {
-                        item(key = "live_empty") {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                Text("Sin directos disponibles", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    } else {
-                        itemsIndexed(liveVideos, key = { index, video -> "live_${video.id}_$index" }) { _, video ->
-                            ChannelVideoRow(video = video, onClick = { onPlayVideo(video, liveVideos) })
-                        }
-                        if (isLoadingMoreLive) {
-                            item(key = "live_loading_more") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                                }
-                            }
-                        } else if (liveContinuation != null) {
-                            item(key = "live_load_more_btn") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    FilledTonalButton(onClick = { loadMoreLive() }) {
-                                        Text("Cargar más")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                ChannelTabKind.PLAYLISTS -> {
-                    if (isLoadingPlaylists && playlists.isEmpty()) {
-                        item(key = "playlists_loading") {
-                            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
-                            }
-                        }
-                    } else if (playlists.isEmpty()) {
-                        item(key = "playlists_empty") {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                Text(stringResource(R.string.chan_no_lists), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    } else {
-                        itemsIndexed(playlists, key = { idx, pl -> "pl_${pl.id}_$idx" }) { _, playlist ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(onClick = { openChannelPlaylist = playlist })
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.size(width = 120.dp, height = 68.dp)
-                                ) {
-                                    AsyncImage(
-                                        model = com.example.tsuki.ui.components.rememberListImageModel(playlist.thumbnailUrl),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(
-                                        playlist.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    playlist.videoCountText?.takeIf { it.isNotBlank() }?.let {
-                                        Text(
-                                            it,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (isLoadingMorePlaylists) {
-                            item(key = "playlists_loading_more") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                                }
-                            }
-                        } else if (playlistsContinuation != null) {
-                            item(key = "playlists_load_more_btn") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    FilledTonalButton(onClick = { loadMorePlaylists() }) {
-                                        Text("Cargar más")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                ChannelTabKind.ABOUT -> {
-                    item(key = "about") {
-                        val effectiveViewCount = aboutDetails?.viewCountText ?: metadata?.viewCountText
-                        val effectiveJoined = aboutDetails?.joinedDateText ?: metadata?.joinedDateText
-                        val effectiveCountry = aboutDetails?.country ?: metadata?.country
-                        val effectiveLinks = aboutDetails?.links?.takeIf { it.isNotEmpty() } ?: metadata?.links.orEmpty()
-                        val effectiveVideoCount = aboutDetails?.videoCountText ?: metadata?.videoCountText
-
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier.fillMaxWidth().padding(16.dp)
-                        ) {
-                            if (isLoadingAbout && mergedAboutDescription.isNullOrBlank()) {
-                                Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                }
-                            }
-                            AboutBlock(
-                                stringResource(R.string.chan_description),
-                                mergedAboutDescription ?: stringResource(R.string.chan_no_desc)
-                            )
-                            if (effectiveSubs.isNotBlank()) {
-                                AboutBlock(stringResource(R.string.chan_subscribers), effectiveSubs)
-                            }
-                            if (!effectiveVideoCount.isNullOrBlank()) {
-                                AboutBlock(stringResource(R.string.chan_videos_stat), effectiveVideoCount)
-                            }
-                            if (!effectiveViewCount.isNullOrBlank()) {
-                                AboutBlock("Vistas totales", effectiveViewCount)
-                            }
-                            if (!effectiveJoined.isNullOrBlank()) {
-                                AboutBlock("Se unió", effectiveJoined)
-                            }
-                            if (!effectiveCountry.isNullOrBlank()) {
-                                AboutBlock("País", effectiveCountry)
-                            }
-                            if (effectiveLinks.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        "ENLACES",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    effectiveLinks.forEach { link ->
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    try {
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url)))
-                                                    } catch (_: Exception) {}
-                                                }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Link,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = link.title,
-                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = link.url.removePrefix("https://").removePrefix("http://"),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             }
         }
     }
 
     openChannelPlaylist?.let { playlist ->
+        val playlistKey = normalizedPlaylistId(playlist.id)
+        LaunchedEffect(playlist.id) { viewModel.refreshSavedPlaylist(playlist.id) }
         ChannelPlaylistSheet(
             playlist = playlist,
             innerTube = innerTube,
-            playerController = playerController,
-            onDismiss = { openChannelPlaylist = null }
+            isSaved = playlistKey in state.savedRemotePlaylistIds,
+            isSaving = playlistKey in state.savingPlaylistIds,
+            onToggleSave = { tracks ->
+                viewModel.toggleSaveChannelPlaylist(playlist, tracks) { saved ->
+                    Toast.makeText(
+                        context,
+                        context.getString(if (saved) R.string.pld_saved_toast else R.string.pld_unsaved_toast),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onPlayTrack = { track, list, title ->
+                if (onPlayPlaylistTrack != null) onPlayPlaylistTrack(track, list, title) else onPlayVideo(track, list)
+            },
+            onDismiss = { openChannelPlaylist = null },
+            onTracksLoaded = { loaded ->
+                viewModel.updatePlaylistThumbnailIfMissing(
+                    playlist.id,
+                    loaded.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
+                )
+            }
         )
     }
 }
-

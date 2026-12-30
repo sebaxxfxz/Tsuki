@@ -213,4 +213,34 @@ class VideoSearchParserTest {
         assertEquals("ymei0DFQZMU", (page.items.first() as VideoSearchItem.Video).track.videoId)
         assertNull(page.continuation)
     }
+
+    @Test
+    fun playlistParsersNormalizeThumbnailsAndReadThumbnailRenderer() {
+        val page = client.parseVideoSearchPage(
+            Json.parseToJsonElement(
+                """
+                {"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [
+                  {"itemSectionRenderer": {"contents": [
+                    {"lockupViewModel": {
+                      "contentId": "PL1", "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                      "metadata": {"lockupMetadataViewModel": {"title": {"content": "Uno"}}},
+                      "contentImage": {"collectionThumbnailViewModel": {"primaryThumbnail": {"thumbnailViewModel": {
+                        "image": {"sources": [{"url": "//i.ytimg.com/1.jpg", "width": 480}]}
+                      }}}}
+                    }},
+                    {"playlistRenderer": {
+                      "playlistId": "PL2", "title": {"simpleText": "Dos"},
+                      "thumbnailRenderer": {"playlistVideoThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "//i.ytimg.com/2.jpg"}]}}}
+                    }}
+                  ]}}
+                ]}}}}}
+                """
+            )
+        )
+
+        assertEquals(
+            listOf("https://i.ytimg.com/1.jpg", "https://i.ytimg.com/2.jpg"),
+            page.items.map { (it as VideoSearchItem.Playlist).playlist.thumbnailUrl }
+        )
+    }
 }

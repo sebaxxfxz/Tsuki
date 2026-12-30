@@ -196,7 +196,7 @@ fun parseUserPlaylistsFromContinuation(response: JsonElement): List<TSukiPlaylis
                     val id = pid.removePrefix("VL")
                     if (id in AUTO_LIST_IDS) return@let
                     val title = r["title"]?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content ?: return@let
-                    val thumb = r["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+                    val thumb = extractPlaylistRendererThumbnail(r)
                     out.add(TSukiPlaylist(id, title, "", thumb))
                 }
             }
@@ -265,7 +265,7 @@ fun parseUserPlaylists(response: JsonElement): List<TSukiPlaylist> {
             val thumb = renderer["thumbnail"]?.jsonObject?.get("musicThumbnailRenderer")?.jsonObject
                 ?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
                 ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
-            playlists.add(TSukiPlaylist(id, title, subtitle, thumb))
+            playlists.add(TSukiPlaylist(id, title, subtitle, ImageUrlPolicy.normalizeImageUrl(thumb)))
         }
     } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
@@ -275,12 +275,14 @@ fun parseUserPlaylists(response: JsonElement): List<TSukiPlaylist> {
 }
 
 fun extractTwoRowThumbnail(renderer: JsonObject): String? =
-    renderer["thumbnailRenderer"]?.jsonObject?.get("musicThumbnailRenderer")?.jsonObject
-        ?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
-        ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
-        ?: renderer["thumbnail"]?.jsonObject?.get("musicThumbnailRenderer")?.jsonObject
+    ImageUrlPolicy.normalizeImageUrl(
+        renderer["thumbnailRenderer"]?.jsonObject?.get("musicThumbnailRenderer")?.jsonObject
             ?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
             ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+            ?: renderer["thumbnail"]?.jsonObject?.get("musicThumbnailRenderer")?.jsonObject
+                ?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
+                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+    )
 
 
 fun parseWebGridFeedResponse(root: JsonObject, isContinuation: Boolean): ForYouPage {

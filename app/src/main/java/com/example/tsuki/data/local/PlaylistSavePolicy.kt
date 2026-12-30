@@ -1,4 +1,4 @@
-package com.example.tsuki.ui.viewmodels
+package com.example.tsuki.data.local
 
 internal fun normalizedPlaylistId(playlistId: String): String = playlistId.removePrefix("VL")
 

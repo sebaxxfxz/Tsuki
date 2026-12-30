@@ -101,7 +101,7 @@ import com.example.tsuki.ui.components.TsukiSelectSheet
 import com.example.tsuki.ui.components.rememberHiResImageModel
 import com.example.tsuki.ui.viewmodels.PlaylistDetailViewModel
 import com.example.tsuki.ui.viewmodels.PlaylistSort
-import com.example.tsuki.ui.viewmodels.canSavePlaylist
+import com.example.tsuki.data.local.canSavePlaylist
 import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 import sh.calvin.reorderable.ReorderableItem

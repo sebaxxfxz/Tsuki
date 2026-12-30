@@ -776,11 +776,17 @@ fun HomeScreen(
                         channelName = channel.name,
                         subscriberText = channel.subscriberText,
                         avatarUrl = channel.avatarUrl,
-                        playerController = playerController,
                         onPlayVideo = { video, queue ->
                             if (playerController != null) {
                                 viewModel.onTrackClicked(video)
                                 playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), playAsVideo = true)
+                                onExpandPlayer()
+                            }
+                        },
+                        onPlayPlaylistTrack = { video, queue, title ->
+                            if (playerController != null) {
+                                viewModel.onTrackClicked(video)
+                                playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), playAsVideo = true, queueTitle = title)
                                 onExpandPlayer()
                             }
                         },

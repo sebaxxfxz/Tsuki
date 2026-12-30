@@ -225,12 +225,7 @@ fun parsePlaylistRenderer(renderer: JsonObject): TSukiPlaylist? {
                 if (count.all { it.isDigit() }) "$count videos" else count
             }
         )
-        val thumb = renderer["thumbnails"]?.jsonArray?.firstOrNull()?.jsonObject
-            ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
-            ?.get("url")?.jsonPrimitive?.contentOrNull
-            ?: renderer["thumbnail"]?.jsonObject
-                ?.get("thumbnails")?.jsonArray?.lastOrNull()?.jsonObject
-                ?.get("url")?.jsonPrimitive?.contentOrNull
+        val thumb = extractPlaylistRendererThumbnail(renderer)
         TSukiPlaylist(
             id = playlistId,
             title = title,
@@ -258,32 +253,8 @@ fun parseLockupPlaylist(lockup: JsonObject): TSukiPlaylist? {
                 part.jsonObject["text"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
                     ?.trim()?.takeIf { it.isNotBlank() }
             }
-        val contentImage = lockup["contentImage"]?.jsonObject
-        val thumb = contentImage?.get("collectionThumbnailViewModel")?.jsonObject
-            ?.get("primaryThumbnail")?.jsonObject
-            ?.get("thumbnailViewModel")?.jsonObject
-            ?.get("image")?.jsonObject
-            ?.get("sources")?.jsonArray
-            ?.maxByOrNull { it.jsonObject["width"]?.jsonPrimitive?.intOrNull ?: 0 }
-            ?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
-            ?: contentImage?.get("thumbnailViewModel")?.jsonObject
-                ?.get("image")?.jsonObject
-                ?.get("sources")?.jsonArray
-                ?.maxByOrNull { it.jsonObject["width"]?.jsonPrimitive?.intOrNull ?: 0 }
-                ?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
-        val badgeCount = contentImage?.get("collectionThumbnailViewModel")?.jsonObject
-            ?.get("primaryThumbnail")?.jsonObject
-            ?.get("thumbnailViewModel")?.jsonObject
-            ?.get("overlays")?.jsonArray.orEmpty()
-            .flatMap { ov ->
-                ov.jsonObject["thumbnailOverlayBadgeViewModel"]?.jsonObject
-                    ?.get("thumbnailBadges")?.jsonArray.orEmpty()
-            }
-            .mapNotNull { b ->
-                b.jsonObject["thumbnailBadgeViewModel"]?.jsonObject
-                    ?.get("text")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-            }
-            .firstOrNull()
+        val thumb = extractLockupPlaylistThumbnail(lockup)
+        val badgeCount = extractLockupPlaylistBadgeCount(lockup)
         val subtitle = (metaTexts.take(2) + listOfNotNull(badgeCount))
             .distinct()
             .joinToString(" • ")

@@ -102,7 +102,8 @@ val viewModelModule = module {
             localManager = get(),
             playerPrefs = get(),
             syncStore = get(),
-            autoQueueHelper = get()
+            autoQueueHelper = get(),
+            savedPlaylists = get()
         )
     }
     viewModel {
@@ -134,7 +135,9 @@ val viewModelModule = module {
     viewModel {
         ChannelViewModel(
             innerTube = get(),
-            subscriptionRepo = get()
+            subscriptionRepo = get(),
+            savedPlaylists = get(),
+            authManager = get()
         )
     }
     viewModel {

@@ -265,7 +265,6 @@ fun collectRenderersByName(root: JsonElement?, rendererName: String, depth: Int 
         is JsonObject -> {
             root[rendererName]?.jsonObject?.let { found.add(it) }
             for ((_, value) in root) {
-                if (value is JsonObject && value.containsKey(rendererName)) continue
                 found.addAll(collectRenderersByName(value, rendererName, depth + 1))
             }
         }

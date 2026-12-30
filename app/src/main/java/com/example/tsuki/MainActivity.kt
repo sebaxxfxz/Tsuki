@@ -637,13 +637,13 @@ fun TSukiMainScreen(playerController: PlayerController) {
         expandedBound = screenHeight
     )
     LaunchedEffect(isMusicPlaying, playerState.currentTrack) {
-        if (!isMusicPlaying || playerState.currentTrack == null) {
-            if (!playerSheetState.isDismissedOrDismissing) playerSheetState.dismiss()
-        } else {
-            if (playerSheetState.isDismissedOrDismissing) {
-                isMiniPlayerMinimized = false
-                playerSheetState.collapseSoft()
-            }
+        val hasTrack = playerState.currentTrack != null
+        val isSheetDismissed = playerSheetState.isDismissedOrDismissing
+        if (com.example.tsuki.playback.shouldRestoreMiniPlayer(isMusicPlaying, hasTrack, isSheetDismissed)) {
+            isMiniPlayerMinimized = false
+            playerSheetState.collapseSoft()
+        } else if (!isSheetDismissed && (!isMusicPlaying || !hasTrack)) {
+            playerSheetState.dismiss()
         }
     }
 
@@ -654,7 +654,14 @@ fun TSukiMainScreen(playerController: PlayerController) {
         val dest = cur.getStringExtra("destination") ?: cur.data?.lastPathSegment
         if (dest != null) {
             if (playerSheetState.isExpanded) playerSheetState.collapseSoft()
-            videoDisplayMode = VideoDisplayMode.HIDDEN
+            val active = playerController.uiState.value
+            videoDisplayMode = com.example.tsuki.playback.resolveVideoDisplayOnPlayback(
+                currentMode = VideoDisplayMode.HIDDEN,
+                hasTrack = active.currentTrack != null,
+                isVideoMode = active.isVideoMode,
+                isPlaying = active.isPlaying,
+                isOverlayOpen = true
+            )
             when (dest) {
                 "HOME" -> currentDestination = if (musicOnly) TSukiDestination.MUSIC else TSukiDestination.HOME
                 "MUSIC", "SEARCH" -> currentDestination = TSukiDestination.MUSIC
@@ -693,20 +700,37 @@ fun TSukiMainScreen(playerController: PlayerController) {
         }
         pendingOpenPlayer = false
     }
-    LaunchedEffect(playerState.currentTrack?.id, playerState.isVideoMode, playerState.isPlaying) {
-        if (playerState.currentTrack != null &&
-            playerState.isVideoMode &&
-            playerState.isPlaying &&
-            videoDisplayMode == VideoDisplayMode.HIDDEN
-        ) {
-            videoDisplayMode = if (isOverlayOpen) VideoDisplayMode.CORNER_PIP else VideoDisplayMode.EXPANDED
+    var closedPipTrackId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(playerState.currentTrack?.id, playerState.isVideoMode, playerState.isPlaying, videoDisplayMode) {
+        val active = playerController.uiState.value
+        if (!active.isPlaying) closedPipTrackId = null
+        val resolved = com.example.tsuki.playback.resolveVideoDisplayOnPlayback(
+            currentMode = videoDisplayMode,
+            hasTrack = active.currentTrack != null && active.currentTrack.id != closedPipTrackId,
+            isVideoMode = active.isVideoMode,
+            isPlaying = active.isPlaying,
+            isOverlayOpen = isOverlayOpen
+        )
+        if (resolved != videoDisplayMode) {
+            videoDisplayMode = resolved
             playerSheetState.collapseImmediate()
         }
     }
 
+    fun expandActivePlayer() {
+        videoDisplayMode = com.example.tsuki.playback.expandedVideoDisplayMode(playerController.uiState.value.isVideoMode)
+        if (videoDisplayMode == VideoDisplayMode.EXPANDED) {
+            playerSheetState.collapseImmediate()
+        } else {
+            isMiniPlayerMinimized = false
+            playerSheetState.expandSoft()
+        }
+    }
+
     fun closeCornerPip() {
+        closedPipTrackId = playerController.uiState.value.currentTrack?.id
         videoDisplayMode = VideoDisplayMode.HIDDEN
-        playerController.mediaController?.pause()
+        if (playerController.isLoadPending) playerController.stopAndClearPlayback() else playerController.mediaController?.pause()
     }
 
     val startDestination = if (musicOnly) TSukiDestination.MUSIC else TSukiDestination.HOME
@@ -916,15 +940,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                 HomeScreen(
                                     viewModel = homeViewModel,
                                     playerController = playerController,
-                                    onExpandPlayer = {
-                                        if (playerController.uiState.value.isVideoMode) {
-                                            videoDisplayMode = VideoDisplayMode.EXPANDED
-                                            playerSheetState.collapseImmediate()
-                                        } else {
-                                            playerSheetState.expandSoft()
-                                            videoDisplayMode = VideoDisplayMode.HIDDEN
-                                        }
-                                    },
+                                    onExpandPlayer = { expandActivePlayer() },
                                     onPersonalizationClick = { navigateTo(Screen.Personalization) },
                                     onShortClick = { tracks, index ->
                                         navigateTo(Screen.Shorts(tracks, index))
@@ -938,7 +954,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                 recommendations = recommendations,
                                 isLoading = isLoadingMusic,
                                 playerController = playerController,
-                                onExpandPlayer = { playerSheetState.expandSoft(); videoDisplayMode = VideoDisplayMode.HIDDEN },
+                                onExpandPlayer = { expandActivePlayer() },
                                 onLoginClick = { navigateTo(Screen.Login) },
                                 updateAvailable = availableUpdate != null,
                                 onOpenUpdate = { activeUpdateInfo = availableUpdate },
@@ -960,15 +976,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
 
                             TSukiDestination.SUBSCRIPTIONS -> SubscriptionsScreen(
                                 playerController = playerController,
-                                onExpandPlayer = {
-                                    if (playerController.uiState.value.isVideoMode) {
-                                        videoDisplayMode = VideoDisplayMode.EXPANDED
-                                        playerSheetState.collapseImmediate()
-                                    } else {
-                                        playerSheetState.expandSoft()
-                                        videoDisplayMode = VideoDisplayMode.HIDDEN
-                                    }
-                                },
+                                onExpandPlayer = { expandActivePlayer() },
                                 onExploreClick = { currentDestination = if (musicOnly) TSukiDestination.MUSIC else TSukiDestination.HOME }
                             )
 
@@ -976,7 +984,7 @@ fun TSukiMainScreen(playerController: PlayerController) {
                                 localTracks = localTracks,
                                 downloadedTracks = downloadedTracks,
                                 playerController = playerController,
-                                onExpandPlayer = { playerSheetState.expandSoft(); videoDisplayMode = VideoDisplayMode.HIDDEN },
+                                onExpandPlayer = { expandActivePlayer() },
                                 onSettingsClick = { currentDestination = TSukiDestination.SETTINGS },
                                 initialSection = libraryInitialSection,
                                 onTrackClick = { track, queue ->

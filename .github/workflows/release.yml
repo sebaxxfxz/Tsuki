@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check tag matches versionName
+        run: grep -qF "versionName = \"$GITHUB_REF_NAME\"" app/build.gradle.kts
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.TSUKI_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.TSUKI_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TSUKI_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TSUKI_KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::Missing secret for $v"; exit 1; }
+          done
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/tsuki.jks"
+          # Backslashes are escape characters in .properties files.
+          printf 'TSUKI_KEYSTORE_PATH=%s\nTSUKI_KEYSTORE_PASSWORD=%s\nTSUKI_KEY_ALIAS=%s\nTSUKI_KEY_PASSWORD=%s\n' \
+            "$RUNNER_TEMP/tsuki.jks" "${STORE_PASSWORD//\\/\\\\}" "${KEY_ALIAS//\\/\\\\}" "${KEY_PASSWORD//\\/\\\\}" > local.properties
+
+      - name: Build signed APKs
+        run: ./gradlew :app:assembleFossRelease :app:assembleFullRelease -PuniversalApk --no-daemon --stacktrace
+
+      - name: Verify signatures and collect assets
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          mkdir dist
+          for flavor in foss full; do
+            for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+              apk="dist/TSuki-v$GITHUB_REF_NAME-$flavor-$abi.apk"
+              cp "app/build/outputs/apk/$flavor/release/app-$flavor-$abi-release.apk" "$apk"
+              "$apksigner" verify --print-certs "$apk" | grep -q fac072b46e4c286e67743ebdfe887c776ce542fea7fd7c1393d0598334e983fe \
+                || { echo "::error::$apk is not signed with the TSuki release key"; exit 1; }
+            done
+          done
+          cd dist && sha256sum *.apk > SHA256SUMS.txt
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "TSuki $GITHUB_REF_NAME" --generate-notes

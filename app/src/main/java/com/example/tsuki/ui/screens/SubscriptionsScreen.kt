@@ -813,10 +813,15 @@ fun SubscriptionsScreen(
                 channelName = channel.name,
                 subscriberText = channel.subscriberText,
                 avatarUrl = channel.avatarUrl,
-                playerController = playerController,
                 onPlayVideo = { video, queue ->
                     if (playerController != null) {
                         playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), playAsVideo = true)
+                        onExpandPlayer()
+                    }
+                },
+                onPlayPlaylistTrack = { video, queue, title ->
+                    if (playerController != null) {
+                        playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), playAsVideo = true, queueTitle = title)
                         onExpandPlayer()
                     }
                 },

@@ -250,10 +250,13 @@ fun MusicScreen(
             channelName = selectedArtistChannelName,
             subscriberText = selectedArtistChannelSubs,
             avatarUrl = selectedArtistChannelAvatar,
-            playerController = playerController,
             onPlayVideo = { track, list ->
                 val idx = list.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                 playerController?.playQueue(list, idx, playAsVideo = true)
+                onExpandPlayer()
+            },
+            onPlayPlaylistTrack = { track, list, title ->
+                playerController?.playQueue(list, list.indexOf(track).coerceAtLeast(0), playAsVideo = false, queueTitle = title)
                 onExpandPlayer()
             },
             onBack = clearChannel

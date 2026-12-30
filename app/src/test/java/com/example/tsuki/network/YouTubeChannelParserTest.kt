@@ -381,4 +381,105 @@ class YouTubeChannelParserTest {
         assertEquals(1, shortsPage.tracks.size)
         assertTrue(shortsPage.tracks[0].isShort)
     }
+
+    private fun channelPlaylists(items: String) =
+        TSukiInnerTubeClient.getInstance().parseChannelPlaylists(Json.parseToJsonElement("""{"items":[$items]}"""))
+
+    @Test
+    fun parseChannelPlaylists_extractsCollectionThumbnailAndBadgeFromLockupViewModel() {
+        val playlist = channelPlaylists(
+            """
+            {"lockupViewModel": {
+              "contentId": "PLmixeo", "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+              "contentImage": {"collectionThumbnailViewModel": {"primaryThumbnail": {"thumbnailViewModel": {
+                "image": {"sources": [
+                  {"url": "//i.ytimg.com/vi/a/big.jpg", "width": 480},
+                  {"url": "//i.ytimg.com/vi/a/small.jpg", "width": 168}
+                ]},
+                "overlays": [{"thumbnailOverlayBadgeViewModel": {"thumbnailBadges": [
+                  {"thumbnailBadgeViewModel": {"text": "18 videos"}}
+                ]}}]
+              }}}},
+              "metadata": {"lockupMetadataViewModel": {
+                "title": {"content": "MIXEO"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                  {"metadataParts": [{"text": {"content": "Ver lista de reproducción completa"}}]}
+                ]}}
+              }}
+            }},
+            {"lockupViewModel": {
+              "contentId": "abcdefghijk", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+              "metadata": {"lockupMetadataViewModel": {"title": {"content": "Video"}}}
+            }}
+            """
+        ).single()
+
+        assertEquals("https://i.ytimg.com/vi/a/big.jpg", playlist.thumbnailUrl)
+        assertEquals("18 videos", playlist.videoCountText)
+    }
+
+    @Test
+    fun parseChannelPlaylists_fallsBackToWatchEndpointVideoIdWhenContentImageMissing() {
+        val playlist = channelPlaylists(
+            """
+            {"lockupViewModel": {
+              "contentId": "PLhouse",
+              "metadata": {"lockupMetadataViewModel": {"title": {"content": "HOUSE"}}},
+              "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"videoId": "dQw4w9WgXcQ"}}}}}
+            }}
+            """
+        ).single()
+
+        assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", playlist.thumbnailUrl)
+    }
+
+    @Test
+    fun parseChannelPlaylists_extractsGridPlaylistRendererVariants() {
+        val playlists = channelPlaylists(
+            """
+            {"gridPlaylistRenderer": {
+              "playlistId": "PL1", "title": {"runs": [{"text": "Uno"}]},
+              "thumbnails": [{"thumbnails": [{"url": "//i.ytimg.com/1.jpg"}]}],
+              "videoCountText": {"runs": [{"text": "12"}, {"text": " videos"}]}
+            }},
+            {"gridPlaylistRenderer": {
+              "playlistId": "PL2", "title": {"simpleText": "Dos"},
+              "thumbnailRenderer": {"playlistVideoThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "//i.ytimg.com/2.jpg"}]}}},
+              "videoCountShortText": {"simpleText": "7"}
+            }}
+            """
+        )
+
+        assertEquals(listOf("https://i.ytimg.com/1.jpg", "https://i.ytimg.com/2.jpg"), playlists.map { it.thumbnailUrl })
+        assertEquals(listOf("12 videos", "7 videos"), playlists.map { it.videoCountText })
+    }
+
+    @Test
+    fun parseChannelPlaylists_extractsLegacyPlaylistRendererAndDeduplicatesPreferringThumbnail() {
+        val playlist = channelPlaylists(
+            """
+            {"playlistRenderer": {"playlistId": "PLdup", "title": {"simpleText": "Dup"}}},
+            {"compactPlaylistRenderer": {
+              "playlistId": "PLdup", "title": {"simpleText": "Dup"},
+              "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/dup.jpg"}]}
+            }}
+            """
+        ).single()
+
+        assertEquals("https://i.ytimg.com/dup.jpg", playlist.thumbnailUrl)
+    }
+
+    @Test
+    fun parseChannelPlaylists_findsLockupNestedDirectlyInsideAnotherObject() {
+        val playlist = channelPlaylists(
+            """
+            {"richItemRenderer": {"content": {"lockupViewModel": {
+              "contentId": "PLnested",
+              "metadata": {"lockupMetadataViewModel": {"title": {"content": "Anidada"}}}
+            }}}}
+            """
+        ).single()
+
+        assertEquals("PLnested", playlist.id)
+    }
 }

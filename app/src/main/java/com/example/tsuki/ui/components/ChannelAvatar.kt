@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -33,7 +34,8 @@ fun ChannelAvatar(
     excludeArtworkUrl: String? = null,
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    fontSize: TextUnit = (size.value * 0.42f).coerceIn(11f, 28f).sp
+    fontSize: TextUnit = (size.value * 0.42f).coerceIn(11f, 28f).sp,
+    shape: Shape = CircleShape
 ) {
     val normalizedUrl = remember(avatarUrl, excludeArtworkUrl) {
         val norm = ImageUrlPolicy.normalizeImageUrl(avatarUrl)
@@ -44,7 +46,7 @@ fun ChannelAvatar(
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
+            .clip(shape)
             .background(containerColor),
         contentAlignment = Alignment.Center
     ) {

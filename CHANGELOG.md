@@ -2,6 +2,19 @@
 
 Notable changes to TSuki. Older versions are described in [GitHub Releases](https://github.com/sebaxxfxz/TSuki/releases).
 
+## 4.9.9 (2026-12-30)
+
+### Added
+- Redesigned video channel screen in Material 3 Expressive: new header, icon section selector, featured video, two-column playlists and an About section with stats.
+- Search and share a channel from the top bar.
+- Save a channel's playlists to your Library.
+
+### Fixed
+- Channel playlists now show their cover and video count instead of an empty dark block.
+- Channel sections load more items automatically when scrolling.
+- Changing the video order in a channel no longer mixes results from the previous order.
+- Closing the floating video no longer brings it back while the same video is loading.
+
 ## 4.9.8 (2026-12-29)
 
 ### Added

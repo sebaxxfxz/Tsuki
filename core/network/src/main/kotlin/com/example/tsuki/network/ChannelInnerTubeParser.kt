@@ -78,37 +78,55 @@ fun findPlaylistsTabEndpoint(root: JsonElement?): Pair<String, String?>? {
     } catch (_: Exception) { null }
 }
 
+private val PLAYLIST_LOCKUP_TYPES = setOf(
+    "LOCKUP_CONTENT_TYPE_PLAYLIST",
+    "LOCKUP_CONTENT_TYPE_PODCAST",
+    "LOCKUP_CONTENT_TYPE_MIX",
+    "LOCKUP_CONTENT_TYPE_ALBUM"
+)
+
 fun parseChannelPlaylists(root: JsonElement): List<TSukiInnerTubeClient.ChannelPlaylist> {
     val playlists = mutableListOf<TSukiInnerTubeClient.ChannelPlaylist>()
     try {
         InnerTubeJson.collectRenderersByName(root, "lockupViewModel").forEach { lockup ->
+            val contentType = lockup["contentType"]?.jsonPrimitive?.contentOrNull
+            if (contentType != null && contentType !in PLAYLIST_LOCKUP_TYPES) return@forEach
             val playlistId = lockup["contentId"]?.jsonPrimitive?.content ?: return@forEach
             val metadata = lockup["metadata"]?.jsonObject?.get("lockupMetadataViewModel")?.jsonObject
             val title = metadata?.get("title")?.jsonObject?.get("content")?.jsonPrimitive?.content ?: return@forEach
-            val thumb = lockup["contentImage"]?.jsonObject?.get("thumbnailViewModel")?.jsonObject
-                ?.get("image")?.jsonObject?.get("sources")?.jsonArray
-                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
             val parts = metadata?.get("metadata")?.jsonObject?.get("contentMetadataViewModel")?.jsonObject
                 ?.get("metadataRows")?.jsonArray.orEmpty()
                 .flatMap { row -> row.jsonObject["metadataParts"]?.jsonArray.orEmpty() }
                 .mapNotNull { it.jsonObject["text"]?.jsonObject?.get("content")?.jsonPrimitive?.content }
-            playlists.add(TSukiInnerTubeClient.ChannelPlaylist(playlistId.removePrefix("VL"), title, thumb, parts.lastOrNull()))
+            val videos = extractLockupPlaylistBadgeCount(lockup)
+                ?: parts.firstOrNull { !it.contains("completa", ignoreCase = true) && !it.contains("full playlist", ignoreCase = true) }
+                ?: parts.lastOrNull()
+            playlists.add(
+                TSukiInnerTubeClient.ChannelPlaylist(
+                    playlistId.removePrefix("VL"), title, extractLockupPlaylistThumbnail(lockup), videos
+                )
+            )
         }
-        InnerTubeJson.collectRenderersByName(root, "gridPlaylistRenderer").forEach { g ->
-            val playlistId = g["playlistId"]?.jsonPrimitive?.content ?: return@forEach
-            val title = g["title"]?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
-                ?.get("text")?.jsonPrimitive?.content ?: return@forEach
-            val thumb = g["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
-                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
-            val videos = g["videoCountText"]?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject
-                ?.get("text")?.jsonPrimitive?.content
-            playlists.add(TSukiInnerTubeClient.ChannelPlaylist(playlistId.removePrefix("VL"), title, thumb, videos))
-        }
+        listOf("gridPlaylistRenderer", "playlistRenderer", "compactPlaylistRenderer")
+            .flatMap { InnerTubeJson.collectRenderersByName(root, it) }
+            .forEach { renderer ->
+                val playlistId = renderer["playlistId"]?.jsonPrimitive?.content ?: return@forEach
+                val title = InnerTubeJson.extractRunsOrSimpleText(renderer["title"]?.jsonObject) ?: return@forEach
+                val videos = InnerTubeJson.extractRunsOrSimpleText(renderer["videoCountText"]?.jsonObject)
+                    ?: InnerTubeJson.extractRunsOrSimpleText(renderer["videoCountShortText"]?.jsonObject)
+                    ?: renderer["videoCount"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val countText = videos?.let { if (it.all(Char::isDigit)) "$it videos" else it }
+                playlists.add(
+                    TSukiInnerTubeClient.ChannelPlaylist(
+                        playlistId.removePrefix("VL"), title, extractPlaylistRendererThumbnail(renderer), countText
+                    )
+                )
+            }
     } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
         Log.w(INNERTUBE_TAG, "parseChannelPlaylists error: ${e.message}")
     }
-    return playlists.distinctBy { it.id }
+    return playlists.groupBy { it.id }.values.map { same -> same.firstOrNull { it.thumbnailUrl != null } ?: same.first() }
 }
 
 

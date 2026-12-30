@@ -1259,6 +1259,9 @@ class PlayerController(
     }
 
 
+    val isLoadPending: Boolean
+        get() = playJob?.isActive == true || pendingRetryJob?.isActive == true || waitingForNetworkMediaId != null
+
     fun stopAndClearPlayback() {
         TSukiPlaybackService.instance?.endTrackTransition()
         TSukiPlaybackService.instance?.onUserManualPause()

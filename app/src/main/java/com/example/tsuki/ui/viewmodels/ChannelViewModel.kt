@@ -3,9 +3,14 @@ package com.example.tsuki.ui.viewmodels
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.tsuki.auth.YouTubeAuthManager
+import com.example.tsuki.data.local.SavedRemotePlaylistStore
+import com.example.tsuki.data.local.normalizedPlaylistId
+import com.example.tsuki.data.local.canSavePlaylist
 import com.example.tsuki.data.local.TSukiChannelSubscription
 import com.example.tsuki.data.local.TSukiSubscriptionRepository
 import com.example.tsuki.domain.model.MediaTrack
+import com.example.tsuki.network.ImageUrlPolicy
 import com.example.tsuki.network.TSukiInnerTubeClient
 import com.example.tsuki.network.TSukiInnerTubeClient.ChannelTabKind
 import com.example.tsuki.search.SearchQueryPolicy
@@ -17,6 +22,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val statNumberRegex = Regex("^\\d[\\d.,\\s\\u00A0\\u202F]*(?:(?:mil\\s?M|mil|[KMBkmb])\\b)?")
+
+internal fun channelStatNumber(text: String): String =
+    statNumberRegex.find(text.trim())?.value?.trim() ?: text
 
 @Immutable
 data class ChannelUiState(
@@ -46,7 +56,9 @@ data class ChannelUiState(
     val isLoadingPlaylists: Boolean = false,
     val isLoadingMorePlaylists: Boolean = false,
     val playlistsLoaded: Boolean = false,
-    val isSubscribed: Boolean = false
+    val isSubscribed: Boolean = false,
+    val savedRemotePlaylistIds: Set<String> = emptySet(),
+    val savingPlaylistIds: Set<String> = emptySet()
 ) {
     val visibleTabs: List<ChannelTabKind>
         get() {
@@ -72,18 +84,20 @@ data class ChannelUiState(
         }
     }
 
-    fun effectiveName(fallbackChannelName: String?): String {
+    fun effectiveName(fallbackChannelName: String?, unknownName: String = "Canal"): String {
         val rawName = metadata?.title ?: fallbackChannelName ?: ""
         val isRawNameInvalid = rawName.startsWith("UC") && rawName.length >= 20
         return if (rawName.isBlank() || isRawNameInvalid) {
-            if (metadata != null || !isLoadingVideos) "Canal" else ""
+            if (metadata != null || !isLoadingVideos) unknownName else ""
         } else rawName
     }
 }
 
 class ChannelViewModel(
     val innerTube: TSukiInnerTubeClient,
-    private val subscriptionRepo: TSukiSubscriptionRepository
+    private val subscriptionRepo: TSukiSubscriptionRepository,
+    private val savedPlaylists: SavedRemotePlaylistStore,
+    private val authManager: YouTubeAuthManager
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ChannelUiState())
@@ -211,9 +225,9 @@ class ChannelViewModel(
                 runCatching { innerTube.fetchChannelTabPage(channelId, ChannelTabKind.VIDEOS, null, chip.continuationToken) }.getOrNull()
             }
             _uiState.update {
-                if (it.channelId == channelId) it.copy(
+                if (it.channelId == channelId && it.selectedVideoSort == chip.title) it.copy(
                     videos = page?.tracks ?: it.videos,
-                    videosContinuation = page?.continuation ?: it.videosContinuation,
+                    videosContinuation = if (page != null) page.continuation else it.videosContinuation,
                     isLoadingVideos = false
                 ) else it
             }
@@ -231,6 +245,7 @@ class ChannelViewModel(
                 val page = withContext(Dispatchers.IO) { innerTube.fetchChannelTabPage(channelId, ChannelTabKind.VIDEOS, null, token) }
                 _uiState.update { cur ->
                     if (cur.channelId != channelId) cur
+                    else if (cur.videosContinuation != token) cur.copy(isLoadingMoreVideos = false)
                     else {
                         val existing = cur.videos.map { it.id }.toSet()
                         cur.copy(videos = cur.videos + page.tracks.filterNot { it.id in existing }, videosContinuation = page.continuation, isLoadingMoreVideos = false)
@@ -305,6 +320,53 @@ class ChannelViewModel(
             } catch (_: Exception) {
                 _uiState.update { it.copy(isLoadingMorePlaylists = false) }
             }
+        }
+    }
+
+    private fun ChannelUiState.withSaved(key: String, saved: Boolean): ChannelUiState =
+        copy(savedRemotePlaylistIds = if (saved) savedRemotePlaylistIds + key else savedRemotePlaylistIds - key)
+
+    fun refreshSavedPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            val saved = savedPlaylists.findSavedLocalId(playlistId) != null
+            _uiState.update { it.withSaved(normalizedPlaylistId(playlistId), saved) }
+        }
+    }
+
+    fun updatePlaylistThumbnailIfMissing(playlistId: String, artworkUrl: String?) {
+        val thumbnail = ImageUrlPolicy.normalizeImageUrl(artworkUrl) ?: return
+        val key = normalizedPlaylistId(playlistId)
+        _uiState.update { cur ->
+            cur.copy(playlists = cur.playlists.map {
+                if (it.thumbnailUrl.isNullOrBlank() && normalizedPlaylistId(it.id) == key) it.copy(thumbnailUrl = thumbnail) else it
+            })
+        }
+    }
+
+    fun toggleSaveChannelPlaylist(
+        playlist: TSukiInnerTubeClient.ChannelPlaylist,
+        tracks: List<MediaTrack>,
+        onDone: (Boolean) -> Unit
+    ) {
+        val key = normalizedPlaylistId(playlist.id)
+        if (key in _uiState.value.savingPlaylistIds || !canSavePlaylist(playlist.id, isLocalPlaylist = false, hasTracks = tracks.isNotEmpty())) return
+        _uiState.update { it.copy(savingPlaylistIds = it.savingPlaylistIds + key) }
+        viewModelScope.launch {
+            val account = authManager.activeAccount.value
+            val saved = try {
+                val allTracks = if (savedPlaylists.findSavedLocalId(playlist.id) == null) {
+                    val full = runCatching {
+                        innerTube.fetchPlaylistTracks(playlist.id, account?.cookie.orEmpty(), account?.visitorData, account?.dataSyncId)
+                    }.getOrDefault(emptyList())
+                    if (full.size > tracks.size) full else tracks
+                } else tracks
+                (savedPlaylists.toggleSave(playlist.id, playlist.title, allTracks) != null)
+                    .also { saved -> _uiState.update { it.withSaved(key, saved) } }
+            } finally {
+                _uiState.update { it.copy(savingPlaylistIds = it.savingPlaylistIds - key) }
+            }
+            onDone(saved)
+            savedPlaylists.syncRating(playlist.id, saved, account?.cookie, account?.visitorData, account?.dataSyncId)
         }
     }
 

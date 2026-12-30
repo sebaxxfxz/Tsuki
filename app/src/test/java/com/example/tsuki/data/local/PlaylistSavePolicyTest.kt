@@ -1,4 +1,4 @@
-package com.example.tsuki.ui.viewmodels
+package com.example.tsuki.data.local
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,5 +31,16 @@ class PlaylistSavePolicyTest {
         assertEquals(7L, resolveSavedLocalId(saved, "VLPLabc"))
         assertNull(resolveSavedLocalId(saved, "PLother"))
         assertNull(resolveSavedLocalId(saved, "PLbad"))
+    }
+
+    @Test
+    fun channelPlaylists_shareSavedStateWithDetailScreen() {
+        listOf("PLchannel", "OLAK5uy_album").forEach { id ->
+            assertTrue(canSavePlaylist(id, isLocalPlaylist = false, hasTracks = true))
+            val savedFromChannel = mapOf(normalizedPlaylistId(id) to 3L)
+            assertEquals(3L, resolveSavedLocalId(savedFromChannel, "VL$id"))
+            val savedFromDetail = mapOf(normalizedPlaylistId("VL$id") to 4L)
+            assertEquals(4L, resolveSavedLocalId(savedFromDetail, id))
+        }
     }
 }

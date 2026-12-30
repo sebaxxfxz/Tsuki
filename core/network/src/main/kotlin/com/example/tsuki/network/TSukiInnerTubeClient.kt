@@ -275,6 +275,7 @@ class TSukiInnerTubeClient() :
     fun sanitizeDataSyncId(dataSyncId: String?): String? = http.sanitizeDataSyncId(dataSyncId)
     fun parseChannelMetadata(response: JsonElement, fallbackName: String): ChannelMetadata = ChannelInnerTubeParser.parseChannelMetadata(response, fallbackName)
     fun parseChannelAboutResponse(root: JsonObject): ChannelMetadata = ChannelInnerTubeParser.parseChannelAboutResponse(root)
+    fun parseChannelPlaylists(root: JsonElement): List<ChannelPlaylist> = ChannelInnerTubeParser.parseChannelPlaylists(root)
     fun parseChannelTabResponse(
         root: JsonObject,
         tab: ChannelTabKind,

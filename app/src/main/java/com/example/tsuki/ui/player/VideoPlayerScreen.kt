@@ -1688,9 +1688,12 @@ fun VideoPlayerScreen(
                 subscriberText = channelMetadata?.subscriberText,
                 avatarUrl = channelMetadata?.avatarUrl?.takeIf { it.isNotBlank() }
                     ?: track?.channelThumbnailUrl?.takeIf { it.isNotBlank() },
-                playerController = playerController,
                 onPlayVideo = { video, queue ->
                     playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), true)
+                },
+                onPlayPlaylistTrack = { video, queue, title ->
+                    playerController.playQueue(queue, queue.indexOf(video).coerceAtLeast(0), playAsVideo = true, queueTitle = title)
+                    showChannelSheet = false
                 },
                 onBack = { showChannelSheet = false }
             )

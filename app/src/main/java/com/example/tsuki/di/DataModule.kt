@@ -20,6 +20,7 @@ import com.example.tsuki.data.local.LyricsDatabase
 import com.example.tsuki.data.local.PlayerPreferences
 import com.example.tsuki.data.local.QueuePersistenceManager
 import com.example.tsuki.data.local.RecognitionHistoryManager
+import com.example.tsuki.data.local.SavedRemotePlaylistStore
 import com.example.tsuki.data.local.SearchHistoryStore
 import com.example.tsuki.data.local.TSukiSubscriptionRepository
 import com.example.tsuki.data.local.TrackTagsManager
@@ -79,6 +80,7 @@ val dataModule = module {
             get<com.example.tsuki.playback.DownloadEngine>().syncMissingInBackground(tracks)
         }
     }
+    single { SavedRemotePlaylistStore(androidContext(), get(), get()) }
     single { LyricsDatabase(get()) }
     single { QueuePersistenceManager(androidContext()) }
     single { RecognitionHistoryManager(get()) }
