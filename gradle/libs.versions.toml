@@ -35,7 +35,7 @@ room = "2.8.5"
 koinBom = "4.2.2"
 paging = "3.5.3"
 onnxruntime = "1.20.0"
-playServicesCast = "22.3.1"
+playServicesCast = "23.0.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
